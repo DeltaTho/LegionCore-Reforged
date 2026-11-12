@@ -56,6 +56,9 @@ namespace Connection_Patcher
         // Every Blizzard URL is pointed here. Port 1 on loopback is refused immediately
         // and needs no DNS lookup.
         std::string const DeadHost = "http://127.0.0.1:1";
+
+        // bnetserver's CDN service, at its default CdnService.BindIP and CdnService.Port
+        std::string const CdnServiceHost = "http://127.0.0.1:1120";
     }
 
     std::vector<KnownClient> const& GetKnownClients()
@@ -140,7 +143,9 @@ namespace Connection_Patcher
             table.push_back(std::move(spec));
         }
 
-        table.push_back(Text("Update", "CDN list", "http://%s.patch.battle.net:1119/%s/cdns", DeadHost + "/%s/%s/cdns"));
+        // The client won't start without a CDN list (and the patch-service files it then fetches), so this one
+        // goes to bnetserver's CDN service (CdnService.* in bnetserver.conf), which only names itself as CDN.
+        table.push_back(Text("Update", "CDN list", "http://%s.patch.battle.net:1119/%s/cdns", CdnServiceHost + "/%s/%s/cdns"));
         table.push_back(Text("Update", "Depot", "http://${region}.depot.battle.net:1119/${hash}.${usage}", DeadHost + "/${region}/${hash}.${usage}"));
         {
             // Starts on a 16-byte boundary right after a table of 0x0F bytes rather than
@@ -156,6 +161,18 @@ namespace Connection_Patcher
         table.push_back(Text("Web", "Presale product requirements",
             "https://nydus.battle.net/WoW/%s/client/product-requirements-presale?targetRegion=%s", DeadHost + "/WoW/%s/?r=%s"));
         table.push_back(Text("Web", "Nydus base", "https://nydus.battle.net/WoW/", DeadHost + "/WoW/"));
+
+        // Knowledge-base links. Not only opened when clicked: the client fetched the US one at startup (2026-11-12).
+        table.push_back(Text("Web", "Support KB (US)", "http://support.worldofwarcraft.com/kb/", DeadHost + "/kb/"));
+        table.push_back(Text("Web", "Support KB (KR)", "http://support.worldofwarcraft.co.kr/kb/", DeadHost + "/kb/"));
+        table.push_back(Text("Web", "Support KB (EU)", "http://support.wow-europe.com/kb/", DeadHost + "/kb/"));
+        table.push_back(Text("Web", "Support KB (CN)", "http://cn.kbase.blizzard.com/kb/wow/", DeadHost + "/kb/wow/"));
+        table.push_back(Text("Web", "Support KB (TW)", "http://support.worldofwarcraft.co.kr/kbtw/", DeadHost + "/kbtw/"));
+
+        // The login screen's server alert: the engine looks up the SERVER_ALERT_URL global string
+        // (http://launcher.worldofwarcraft.com/alert in GlobalStrings.db2) and fetches it at startup, before cached
+        // hotfixes apply, so the server-side hotfix alone can't stop it. A tag that doesn't exist leaves it no URL.
+        table.push_back(Text("Web", "Server alert URL tag", "SERVER_ALERT_URL", "SERVER_ALERT_NUL"));
 
         table.push_back(Text("Shop", "Checkout loading", "https://www.battle.net/shop/simplecheckout/loading", DeadHost + "/shop/loading"));
         table.push_back(Text("Shop", "Checkout navbar", "https://www.battle.net/shop/simplecheckout/navbar", DeadHost + "/shop/navbar"));
