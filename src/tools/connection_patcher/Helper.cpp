@@ -17,7 +17,7 @@
  */
 
 #include "Helper.hpp"
-#include "Patterns/Common.hpp"
+#include <stdexcept>
 
 namespace Connection_Patcher
 {
@@ -90,7 +90,7 @@ namespace Connection_Patcher
 
         uint32_t GetBuildNumber(std::vector<unsigned char> const& binary)
         {
-            std::set<size_t> offsets = SearchOffset(binary, Patterns::Common::BinaryVersion());
+            std::set<size_t> offsets = SearchOffset(binary, { 0x3C, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6F, 0x6E, 0x3E }) /* "<Version>" */;
 
             if (!offsets.empty())
             {

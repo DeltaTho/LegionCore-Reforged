@@ -19,6 +19,7 @@
 #ifndef CONNECTION_PATCHER_PATCHES_COMMON_HPP
 #define CONNECTION_PATCHER_PATCHES_COMMON_HPP
 
+#include <string>
 #include <vector>
 
 namespace Connection_Patcher
@@ -27,7 +28,6 @@ namespace Connection_Patcher
     {
         struct Common
         {
-            static std::vector<unsigned char> Portal() { return { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }; }
             static std::vector<unsigned char> Modulus()
             {
                 return
@@ -51,7 +51,6 @@ namespace Connection_Patcher
                 };
             }
             static std::string VersionsFile() { return "trinity6.github.io/%s/%s/build/versi"; };
-            static std::vector<unsigned char> CertBundleUrl() { return { 'h', 't', 't', 'p', 's', ':', '/', '/', 't', 'r', 'i', 'n', 'i', 't', 'y', '6', '.', 'g', 'i', 't', 'h', 'u', 'b', '.', 'i', 'o', '/', 'B', 'n', 'e', 't', '/', 'z', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', '/', 'c', 'l', 'i', 'e', 'n', 't', '/', 'b', 'g', 's', '-', 'k', 'e', 'y', '-', 'f', 'i', 'n', 'g', 'e', 'r', 'p', 'r', 'i', 'n', 't' }; }
             static std::string CertificateBundle()
             {
                 return

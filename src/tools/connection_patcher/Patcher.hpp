@@ -20,32 +20,49 @@
 #define CONNECTION_PATCHER_PATCHER_HPP
 
 #include "Helper.hpp"
+#include "PatchTable.hpp"
 
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <string>
+#include <vector>
 
 namespace Connection_Patcher
 {
+    struct PatchResult
+    {
+        PatchSpec const* Spec = nullptr;
+        std::vector<std::size_t> Offsets; // matches found in the unpatched binary
+        std::size_t WriteLength = 0;      // bytes written at each offset
+        std::vector<std::string> Errors;  // empty means the patch can be applied
+    };
+
     class Patcher
     {
     public:
         Patcher(boost::filesystem::path file);
 
-        void Patch(std::vector<unsigned char> const& bytes, std::vector<unsigned char> const& pattern);
-        void Finish(boost::filesystem::path out);
+        // Finds and validates every patch against the unpatched binary without changing it.
+        // Checks match counts, lengths, placeholders, bounds and overlaps between patches.
+        std::vector<PatchResult> Plan(std::vector<PatchSpec> const& table) const;
+
+        // Applies a plan. Throws, changing nothing, if any entry has errors.
+        void Apply(std::vector<PatchResult> const& plan);
+
+        // Writes the binary to `out` via a temporary file. Refuses to overwrite the input.
+        void Finish(boost::filesystem::path const& out) const;
+
         Constants::BinaryTypes GetType() const { return binaryType; }
         std::vector<unsigned char> const& GetBinary() const { return binary; }
+        std::string GetSha256() const;
 
     private:
         void ReadFile();
-        void WriteFile(boost::filesystem::path const& path);
 
         boost::filesystem::path filePath;
         std::vector<unsigned char> binary;
         Constants::BinaryTypes binaryType;
-
-
     };
 }
 
