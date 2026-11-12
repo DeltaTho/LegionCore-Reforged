@@ -30,6 +30,7 @@
 #include "DatabaseLoader.h"
 #include "GitRevision.h"
 #include "IpNetwork.h"
+#include "CdnService.h"
 #include "LoginRESTService.h"
 #include "MySQLThreading.h"
 #include "ProcessPriority.h"
@@ -171,6 +172,16 @@ int main(int argc, char** argv)
     }
 
     std::shared_ptr<void> sLoginServiceHandle(nullptr, [](void*) { sLoginService.Stop(); });
+
+    // Stands in for Blizzard's patch/CDN servers, so the client starts without contacting them
+    CdnService cdnService;
+    if (sConfigMgr->GetBoolDefault("CdnService.Enabled", false) && !cdnService.Start(ioContext.get()))
+    {
+        TC_LOG_ERROR("server.bnetserver", "Failed to initialize CDN service");
+        return 1;
+    }
+
+    std::shared_ptr<void> cdnServiceHandle(nullptr, [&cdnService](void*) { cdnService.Stop(); });
 
     // Get the list of realms for the server
     sRealmList->Initialize(*ioContext, sConfigMgr->GetIntDefault("RealmsStateUpdateDelay", 10));

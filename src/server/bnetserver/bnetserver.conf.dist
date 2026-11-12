@@ -62,6 +62,33 @@ LoginREST.ExternalAddress=127.0.0.1
 LoginREST.LocalAddress=127.0.0.1
 
 #
+#    CdnService.Enabled
+#        Description: Answer the client's patch-service requests ("cdns" list, patch archive indexes,
+#                     patch manifest, missing data files) here instead of at Blizzard. The connection
+#                     patcher points the client's "cdns" URL at http://127.0.0.1:1120, so with the
+#                     patched client this must be on, at that address and port.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+#
+#    CdnService.BindIP
+#        Description: IP address the CDN service listens on and names as the client's only CDN.
+#        Default:     "127.0.0.1"
+#
+#    CdnService.Port
+#        Description: TCP port of the CDN service (plain HTTP).
+#        Default:     1120
+#
+#    CdnService.DataDir
+#        Description: Root of a CDN-layout mirror of the client build (the folder holding tpr/wow/config,
+#                     tpr/wow/data and tpr/wow/patch). Only files below tpr/ are served.
+#        Default:     "" - (Only the "cdns" list is served)
+
+CdnService.Enabled = 0
+CdnService.BindIP = "127.0.0.1"
+CdnService.Port = 1120
+CdnService.DataDir = ""
+
+#
 #
 #    BindIP
 #        Description: Bind auth server to IP/hostname
