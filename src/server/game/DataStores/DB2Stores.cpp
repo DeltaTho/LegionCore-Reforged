@@ -1178,7 +1178,7 @@ uint32 DB2Manager::LoadStores(std::string const& dataPath, uint32 defaultLocale)
     //LOAD_DB2(sGarrUiAnimClassInfoStore);
     //LOAD_DB2(sGarrUiAnimRaceInfoStore);
     LOAD_DB2(sGemPropertiesStore);
-    //LOAD_DB2(sGlobalStringsStore);
+    LOAD_DB2(sGlobalStringsStore);   // loaded so its hotfixes (launcher/legal URLs) reach the client
     LOAD_DB2(sGlyphBindableSpellStore);
     //LOAD_DB2(sGlyphExclusiveCategoryStore);
     LOAD_DB2(sGlyphPropertiesStore);
