@@ -1201,10 +1201,14 @@ class spell_hun_blink_strikes : public SpellScriptLoader
 
             void HandleOnCast()
             {
-                Creature* caster = GetCaster()->ToCreature();
+                // Claw, Bite and Smack are also cast by wild creatures (SmartAI, spell1-8), which have no owner
+                Creature* caster = GetCaster() ? GetCaster()->ToCreature() : nullptr;
                 Unit* target = GetExplTargetUnit();
+                if (!caster || !target || caster->HasCreatureSpellCooldown(130393))
+                    return;
+
                 Unit* owner = caster->GetAnyOwner();
-                if (!caster || !target || caster->HasCreatureSpellCooldown(130393) || !owner->HasAura(130392))
+                if (!owner || !owner->HasAura(130392))
                     return;
 
                 if (!caster->IsWithinMeleeRange(target))
