@@ -15,6 +15,9 @@ enum TirisfalRecruitment
     SPELL_RIDE_VEHICLE_HARDCODED    = 46598,
 
     SAY_DARNELL_HELLO_AGAIN         = 0,
+    SAY_DARNELL_KNOW_THE_WAY        = 1,
+    SAY_DARNELL_STILL_HERE          = 2,
+    SAY_DARNELL_HERE_HE_IS          = 3,
     SAY_DARNELL_GET_MOVING          = 4,
     SAY_DARNELL_CORPSES_AHEAD       = 5,
 
@@ -28,11 +31,27 @@ enum TirisfalRecruitment
     DATA_DARNELL_QUEST              = 4,     // the quest he was summoned for
 
     POINT_DARNELL_CORPSE            = 49340,
+    POINT_DARNELL_GUIDE_FIRST       = 1,        // 1..7: the nodes of DarnellGuidePath
 
     EVENT_DARNELL_CORPSES_AHEAD     = 1,
     EVENT_DARNELL_FOLLOW            = 2,
     EVENT_DARNELL_FETCH_TIMEOUT     = 3,
+    EVENT_DARNELL_GUIDE_START       = 4,
+    EVENT_DARNELL_GUIDE_RESUME      = 5,
 };
+
+// Beyond the Graves: from Caretaker Caice down to Deathguard Saltain (TDB 4.4.2 / 12.1.0 waypoint path 394697)
+static Position const DarnellGuidePath[] =
+{
+    { 1692.47f, 1653.24f, 130.32f  },
+    { 1697.4f,  1653.9f,  128.853f },
+    { 1721.26f, 1635.62f, 121.33f  },
+    { 1765.12f, 1602.03f, 109.536f },
+    { 1798.01f, 1591.83f, 101.371f },
+    { 1847.36f, 1587.73f, 93.1582f },
+    { 1860.15f, 1601.41f, 94.6695f },
+};
+static uint32 const DarnellGuidePathSize = sizeof(DarnellGuidePath) / sizeof(DarnellGuidePath[0]);
 
 // The player's Darnell, if he is there and not on his way out
 static Creature* GetActiveDarnell(Unit* owner)
@@ -79,6 +98,7 @@ struct npc_darnel_q26800 : public ScriptedAI
     ObjectGuid corpseGuid;
     bool leaving = false;
     uint32 summonQuest = 0;
+    uint32 guideNode = 0;       // Beyond the Graves: the node he is running to (POINT_DARNELL_GUIDE_FIRST..), 0 when not guiding
 
     Player* GetOwnerPlayer() const
     {
@@ -110,8 +130,11 @@ struct npc_darnel_q26800 : public ScriptedAI
 
     void Reset() override
     {
-        // evade: he goes back to following his owner (CreatureAI::EnterEvadeMode), so a fetch is over
+        // evade: he goes back to following his owner (CreatureAI::EnterEvadeMode), so a fetch is over; a guide run he was on
+        // goes on from the node he was running to (ours: a mob attacking him mid-run would otherwise end it)
         ReleaseCorpse();
+        if (guideNode)
+            events.ScheduleEvent(EVENT_DARNELL_GUIDE_RESUME, 2000);
     }
 
     void IsSummonedBy(Unit* summoner) override
@@ -133,8 +156,15 @@ struct npc_darnel_q26800 : public ScriptedAI
                 events.ScheduleEvent(EVENT_DARNELL_CORPSES_AHEAD, 6000);
             }
         }
-        else if (greet)
-            Talk(SAY_DARNELL_HELLO_AGAIN, ownerGuid);
+        else
+        {
+            if (greet)
+                Talk(SAY_DARNELL_HELLO_AGAIN, ownerGuid);
+
+            // he leads the way only from Caice's terrace; summoned anywhere else (a relog on the way) he just follows
+            if (HasQuestInLog(player, QUEST_BEYOND_THE_GRAVES) && me->GetDistance(DarnellGuidePath[0]) < 30.0f)
+                events.ScheduleEvent(EVENT_DARNELL_GUIDE_START, 4000);
+        }
     }
 
     void SetGUID(ObjectGuid const& guid, int32 id) override
@@ -170,11 +200,34 @@ struct npc_darnel_q26800 : public ScriptedAI
 
     void MovementInform(uint32 type, uint32 id) override
     {
-        if (type != POINT_MOTION_TYPE || id != POINT_DARNELL_CORPSE)
+        if (type != POINT_MOTION_TYPE)
             return;
 
-        PickUpCorpse();
-        events.ScheduleEvent(EVENT_DARNELL_FOLLOW, 1000);
+        if (id == POINT_DARNELL_CORPSE)
+        {
+            PickUpCorpse();
+            events.ScheduleEvent(EVENT_DARNELL_FOLLOW, 1000);
+            return;
+        }
+
+        if (id < POINT_DARNELL_GUIDE_FIRST || id >= POINT_DARNELL_GUIDE_FIRST + DarnellGuidePathSize)
+            return;
+
+        // TDB: line 2 at node 5, line 3 at node 7 (the last one, beside Saltain)
+        uint32 node = id - POINT_DARNELL_GUIDE_FIRST + 1;
+        if (node == 5)
+            Talk(SAY_DARNELL_STILL_HERE, ownerGuid);
+
+        if (node == DarnellGuidePathSize)
+        {
+            guideNode = 0;
+            Talk(SAY_DARNELL_HERE_HE_IS, ownerGuid);
+            events.ScheduleEvent(EVENT_DARNELL_FOLLOW, 4000);
+            return;
+        }
+
+        guideNode = id + 1;
+        me->GetMotionMaster()->MovePoint(id + 1, DarnellGuidePath[node]);
     }
 
     // The corpse goes on his back as a copy only his owner sees, the corpse on the ground goes away (and comes back on
@@ -265,6 +318,25 @@ struct npc_darnel_q26800 : public ScriptedAI
                 case EVENT_DARNELL_FETCH_TIMEOUT:
                     ReleaseCorpse();
                     FollowOwner();
+                    break;
+                case EVENT_DARNELL_GUIDE_START:
+                    Talk(SAY_DARNELL_KNOW_THE_WAY, ownerGuid);
+                    me->SetWalk(false);
+                    me->GetMotionMaster()->Clear(false);
+                    guideNode = POINT_DARNELL_GUIDE_FIRST;
+                    me->GetMotionMaster()->MovePoint(POINT_DARNELL_GUIDE_FIRST, DarnellGuidePath[0]);
+                    break;
+                case EVENT_DARNELL_GUIDE_RESUME:
+                    if (!guideNode)
+                        break;
+                    if (me->isInCombat())
+                    {
+                        events.ScheduleEvent(EVENT_DARNELL_GUIDE_RESUME, 2000);
+                        break;
+                    }
+                    me->SetWalk(false);
+                    me->GetMotionMaster()->Clear(false);
+                    me->GetMotionMaster()->MovePoint(guideNode, DarnellGuidePath[guideNode - POINT_DARNELL_GUIDE_FIRST]);
                     break;
                 default:
                     break;
