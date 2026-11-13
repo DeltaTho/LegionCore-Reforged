@@ -3444,13 +3444,18 @@ public:
                 switch (spell->Id)
                 {
                     case 100:
+                    case 122:       // Frost Nova (Magic Training)
                     case 172:
                     case 589:
+                    case 2098:      // Run Through (Eviscerate before 7.0)
                     case 8921:
                     case 20271:
                     case 73899:
+                    case 100780:    // Tiger Palm (7.3.5 id; 100787 is not in 7.3.5)
                     case 100787:
                     case 118215:
+                    case 193455:    // Cobra Shot, the 7.3.5 level-1 hunter shot (The Thrill of the Hunt)
+                    case 196819:    // Eviscerate (Stab!)
                     {
                         player->KilledMonsterCredit(44175, ObjectGuid::Empty);
                         break;
