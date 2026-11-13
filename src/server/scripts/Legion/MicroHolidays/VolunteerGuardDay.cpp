@@ -6,7 +6,18 @@
 enum eSpells
 {
     SPELL_VOLUNTEER_CITY_GUARD_HORDE = 231163,
-    SPELL_VOLUNTEER_CITY_GUARD_ALLIANCE = 231193
+    SPELL_VOLUNTEER_CITY_GUARD_ALLIANCE = 231193,
+
+    SPELL_DEATHGUARD_ELITE_STRIKE    = 14516,
+    SPELL_DEATHGUARD_ELITE_HAMSTRING = 9080
+};
+
+enum eVolunteerGuardDay
+{
+    NPC_DEATHGUARD_ELITE = 7980,
+
+    EVENT_GUARD_STRIKE    = 1,
+    EVENT_GUARD_HAMSTRING = 2
 };
 
 enum eClasses
@@ -24,6 +35,60 @@ enum eClasses
 struct npc_volunteer_guard_day : public ScriptedAI
 {
     npc_volunteer_guard_day(Creature* creature) : ScriptedAI(creature) {}
+
+    EventMap events;
+
+    void Reset() override
+    {
+        events.Reset();
+    }
+
+    // Deathguard Elite (Tirisfal Glades, Undercity): Strike and Hamstring, as TDB 4.4.2 and 12.1.0 smart_scripts 7980
+    // ids 2-3. The other guards of this script keep plain melee.
+    void EnterCombat(Unit* /*who*/) override
+    {
+        if (me->GetEntry() != NPC_DEATHGUARD_ELITE)
+            return;
+
+        events.RescheduleEvent(EVENT_GUARD_STRIKE, urand(5000, 7000));
+        events.RescheduleEvent(EVENT_GUARD_HAMSTRING, 1000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_GUARD_STRIKE:
+                    DoCastVictim(SPELL_DEATHGUARD_ELITE_STRIKE);
+                    events.RescheduleEvent(EVENT_GUARD_STRIKE, urand(7000, 10000));
+                    break;
+                case EVENT_GUARD_HAMSTRING:
+                    // only in melee range, as TDB's 0-5 yd range event; checked again every second otherwise
+                    if (me->getVictim() && me->IsWithinMeleeRange(me->getVictim()))
+                    {
+                        DoCastVictim(SPELL_DEATHGUARD_ELITE_HAMSTRING);
+                        events.RescheduleEvent(EVENT_GUARD_HAMSTRING, urand(12000, 16000));
+                    }
+                    else
+                        events.RescheduleEvent(EVENT_GUARD_HAMSTRING, 1000);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
 
     void ReceiveEmote(Player* player, uint32 textEmote) override
     {
