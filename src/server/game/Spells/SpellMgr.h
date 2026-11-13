@@ -752,8 +752,8 @@ struct SpellArea
     int32  auraSpell;                                       // spell aura must be applied for spell apply)if possitive) and it must not be applied in other case
     uint32 raceMask;                                        // can be applied only to races
     Gender gender;                                          // can be applied only to gender
-    uint32 questStartStatus;                                // QuestStatus that quest_start must have in order to keep the spell
-    uint32 questEndStatus;                                  // QuestStatus that the quest_end must have in order to keep the spell (if the quest_end's status is different than this, the spell will be dropped)
+    uint32 questStartStatus;                                // bitmask (1 << QuestStatus) of the statuses quest_start must be in to keep the spell
+    uint32 questEndStatus;                                  // bitmask (1 << QuestStatus) of the statuses quest_end must be in to keep the spell (allowed statuses; any other status drops it)
     bool autocast;                                          // if true then auto applied at area enter, in other case just allowed to cast
     int32 classmask;                                        // can be applied only to class
     uint32 active_event;                                    // can be applied only if current event active

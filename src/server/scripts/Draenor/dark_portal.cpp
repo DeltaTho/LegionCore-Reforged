@@ -2217,10 +2217,12 @@ public:
 };
 
 // Ambient scene "Iron Grunts pushing prisoners toward the portal" (spell 163341 = SPELL_AURA_ACTIVATE_SCENE).
-// spell_area removes this spell on its own when Q34393 is rewarded (quest_end=34393, quest_end_status=66).
+// No spell_area row handles it: the old row (quest_end=34393, quest_end_status=66) was deleted by
+// 2026_03_07_06_spell_area_163341_remove.sql. Under the core's reading (66 = allowed statuses complete/rewarded) that
+// row had applied the scene only once Q34393 was complete or rewarded; it never removed it at the reward.
 // This script keeps it until Q34420 (Into the Portal) is rewarded:
 //   - OnMapChanged  : applies the spell on arrival on map 1265 (if Q34420 is not rewarded)
-//   - OnQuestReward : reapplies it on Q34393 (undoes the spell_area removal)
+//   - OnQuestReward : on Q34393, re-applies it if it is missing (e.g. lost on a relog outside map 1265)
 //                     removes the spell on Q34420
 class playerscript_wod_portal_ambient : public PlayerScript
 {
@@ -2231,7 +2233,7 @@ public:
     {
         MAP_WOD_INTRO       = 1265,
         SPELL_AMBIENT_SCENE = 163341,   // SPELL_AURA_ACTIVATE_SCENE — grunts/prisoners
-        QUEST_34393         = 34393,    // Portal Energy (spell_area removes 163341 when it is rewarded)
+        QUEST_34393         = 34393,    // Portal Energy
         QUEST_STOP          = 34420,    // Into the Portal → end of the scene
     };
 
@@ -2252,7 +2254,7 @@ public:
         switch (quest->GetQuestId())
         {
             case QUEST_34393:
-                // spell_area just removed 163341; put it back until Q34420.
+                // Keep 163341 until Q34420: re-applies it if it is missing.
                 if (!player->IsQuestRewarded(QUEST_STOP))
                     player->CastSpell(player, SPELL_AMBIENT_SCENE, true);
                 break;

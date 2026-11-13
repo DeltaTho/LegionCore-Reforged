@@ -1180,11 +1180,11 @@ bool SpellArea::IsFitToRequirements(Player const* player, uint32 newZone, uint32
                 return false;
         }
 
-        if (questStart)                              // not in expected required quest state
+        if (questStart)                              // quest_start_status: bitmask of the statuses quest_start must be in
             if (((questStartStatus & (1 << player->GetQuestStatus(questStart))) == 0))
                 return false;
 
-        if (questEnd)                                // not in expected forbidden quest state
+        if (questEnd)                                // quest_end_status: bitmask of the statuses quest_end must be in (allowed, not forbidden)
             if ((questEndStatus & (1 << player->GetQuestStatus(questEnd))) == 0)
                 return false;
 
