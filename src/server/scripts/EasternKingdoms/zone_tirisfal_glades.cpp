@@ -513,10 +513,77 @@ class spell_summon_darnel_q26800_aura : public AuraScript
     }
 };
 
+enum TirisfalDaughtersEmbrace
+{
+    NPC_LILIAN_VOSS_GUARDIAN        = 66185,
+};
+
+// 73306 - Summon Lilian Voss (Guardian). Lieutenant Sanders casts it on accepting A Daughter's Embrace, and spell_area casts it on
+// accepting, on login and on entering Tirisfal while the quest is incomplete (her action list is the quest's only credit, and she is
+// not saved). Legion does not unsummon an earlier summon of the same slot, so: a live Lilian near the player stays and no second one
+// comes; one who died or was left behind is sent away and replaced.
+class spell_summon_lilian_voss_guardian : public SpellScript
+{
+    PrepareSpellScript(spell_summon_lilian_voss_guardian);
+
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
+
+        // Ours: no Lilian for a dead owner. Her death row (66185/0/4) recasts this triggered, and a triggered cast passes a dead
+        // caster: if she dies in the update right after her owner, she would come back at the corpse and follow the ghost. The
+        // aura is taken off again (RemoveDeadOwnerAura), so the cast after the resurrection (UpdateZone) is not skipped: the
+        // Ghost aura's own removal casts this while the player is not yet alive (Player::ResurrectPlayer).
+        if (!caster->IsAlive())
+        {
+            PreventHitDefaultEffect(effIndex);
+            return;
+        }
+
+        bool keep = false;
+        std::list<Creature*> stale;
+        for (ObjectGuid const& guid : *caster->GetSummonList(NPC_LILIAN_VOSS_GUARDIAN))
+        {
+            if (Creature* lilian = ObjectAccessor::GetCreature(*caster, guid))
+            {
+                if (!keep && lilian->IsAlive() && lilian->IsWithinDistInMap(caster, 50.0f))
+                    keep = true;
+                else
+                    stale.push_back(lilian);
+            }
+        }
+
+        if (keep)
+        {
+            PreventHitDefaultEffect(effIndex);
+            return;
+        }
+
+        for (Creature* lilian : stale)
+            lilian->DespawnOrUnsummon();
+    }
+
+    void RemoveDeadOwnerAura()
+    {
+        if (Unit* caster = GetCaster())
+            if (!caster->IsAlive())
+                caster->RemoveAurasDueToSpell(GetSpellInfo()->Id);
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_summon_lilian_voss_guardian::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+        AfterHit += SpellHitFn(spell_summon_lilian_voss_guardian::RemoveDeadOwnerAura);
+    }
+};
+
 void AddSC_tirisfal_glades()
 {
     RegisterCreatureAI(npc_darnel_q26800);
     RegisterCreatureAI(npc_scarlet_corpse_q26800);
     RegisterCreatureAI(npc_deathguard_saltain);
     RegisterSpellAndAuraScriptPair(spell_summon_darnel_q26800, spell_summon_darnel_q26800_aura);
+    RegisterSpellScript(spell_summon_lilian_voss_guardian);
 }
