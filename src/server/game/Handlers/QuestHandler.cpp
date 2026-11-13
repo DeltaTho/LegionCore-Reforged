@@ -490,16 +490,10 @@ void WorldSession::HandleQuestGiverChooseReward(WorldPackets::Quest::QuestGiverC
                     // Send next quest
                     if (Quest const* nextQuest = _player->GetNextQuest(packet.QuestGiverGUID, quest))
                     {
+                        // AddQuestAndCheckCompletion runs the quest giver's OnQuestAccept and AI sQuestAccept itself;
+                        // calling them here as well ran every accept script twice (two summons, every line said twice)
                         if (nextQuest->IsAutoAccept() && _player->CanAddQuest(nextQuest, true) && _player->CanTakeQuest(nextQuest, true))
-                        {
-                            if (creatureQGiver)
-                            {
-                                sScriptMgr->OnQuestAccept(_player, creatureQGiver, nextQuest);
-                                creatureQGiver->AI()->sQuestAccept(_player, nextQuest);
-                            }
-
                             _player->AddQuestAndCheckCompletion(nextQuest, object);
-                        }
 
                         // Previous quest has been rewarded via popup. The player may now accept the follow quest from himself.
                         if (object->IsPlayer() && quest->HasFlag(QUEST_FLAGS_AUTOCOMPLETE) && !nextQuest->IsAutoAccept())
