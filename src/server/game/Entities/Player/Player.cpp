@@ -34593,8 +34593,10 @@ void Player::ActivateTalentGroup(ChrSpecializationEntry const* spec)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHARACTER_ACTIONS_SPEC);
     stmt->setUInt64(0, GetGUIDLow());
     stmt->setUInt8(1, GetActiveTalentGroup());
-    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
-        _LoadActions(result);
+    // Always reload, as TrinityCore: a spec with no saved bar starts empty. Skipping the reload kept the previous spec's
+    // buttons on screen without saving them for this spec (they were UNCHANGED), so they vanished at the next login.
+    // The previous spec's bar was saved at the start of this function.
+    _LoadActions(CharacterDatabase.Query(stmt));
 
     SendActionButtons(1);
     InitialPowers();
