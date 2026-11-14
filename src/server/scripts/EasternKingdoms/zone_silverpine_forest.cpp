@@ -2431,6 +2431,386 @@ struct npc_silverpine_fenris_keep_actor : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override { }
 };
 
+/*######
+## Lordaeron (27098); Lady Sylvanas Windrunner 44365 (High Command and the Sepulcher)
+######*/
+
+enum Lordaeron
+{
+    QUEST_LORDAERON                             = 27098,
+
+    NPC_SYLVANAS_LORDAERON                      = 45051,
+    NPC_FORSAKEN_WARHORSE_LORDAERON             = 45057,
+
+    SPELL_SUMMON_SYLVANAS_AND_HORSE             = 84128,
+    SPELL_RIDE_VEHICLE_HARDCODED_LORDAERON      = 46598,
+
+    EVENT_LORDAERON_WAIT_FOR_RIDER              = 1,
+    EVENT_LORDAERON_TALK                        = 3,
+    EVENT_LORDAERON_TALK_DONE                   = 4,
+    EVENT_LORDAERON_FINISH                      = 5,
+    EVENT_LORDAERON_BOARD                       = 6,
+
+    // Point ids of the ride are this plus the index in the route
+    POINT_LORDAERON_ROUTE                       = 100
+};
+
+// Where Summon Sylvanas + Horse brings them (spell_target_position): beside Sylvanas at Forsaken High Command
+Position const LordaeronStartPos = { 1381.35f, 1040.73f, 54.4004f };
+
+// The ride to the Sepulcher. Nothing was sniffed: the nodes follow the flight path from Forsaken High Command to the Sepulcher (TaxiPath
+// 2436) at its flight height, and the ground height under them is taken when the ride starts
+Position const LordaeronRoute[] =
+{
+    { 1364.59f, 1018.76f,  63.5146f },
+    { 1339.20f, 1014.64f,  65.9663f },
+    { 1322.84f, 1013.92f,  67.7506f },
+    { 1305.81f, 1031.70f,  69.7352f },
+    { 1278.24f, 1066.53f,  72.4136f },
+    { 1199.84f, 1156.39f,  72.4136f },
+    { 1097.92f, 1229.40f,  71.4961f },
+    {  994.83f, 1303.97f,  61.7403f },
+    {  898.08f, 1349.14f,  78.4122f },
+    {  844.41f, 1370.97f,  81.4349f },
+    {  796.46f, 1357.22f,  81.4349f },
+    {  739.80f, 1358.21f,  83.0237f },
+    {  649.94f, 1359.79f,  97.9831f },
+    {  594.89f, 1391.85f, 117.8470f },
+    {  556.30f, 1449.92f, 122.5310f },
+    {  517.38f, 1496.27f, 134.1770f },
+    {  493.86f, 1521.97f, 137.7760f },
+    {  505.00f, 1558.00f, 135.0000f }
+};
+
+// How long each of Sylvanas' 22 lines lasts before the next one
+uint32 const LordaeronTextDelays[] =
+{
+    6000, 6000, 9000, 5000, 7000, 8000, 10000, 11000, 11000, 7000, 6000, 11000, 6000, 12000, 14000, 10000, 12000, 6000, 8000, 14000, 5000, 6000
+};
+uint32 const LordaeronTextCount = sizeof(LordaeronTextDelays) / sizeof(LordaeronTextDelays[0]);
+
+float const LordaeronMaxStep            = 30.0f;
+// The horse goes on to the next step this close to the current one, so that it never stops on the way
+float const LordaeronStepLead           = 8.0f;
+float const WarhorseLordaeronSpeedRate  = 1.0f;
+float const SylvanasLordaeronSpeedRate  = 1.1f;
+
+enum ToForsakenForwardCommand
+{
+    QUEST_TO_FORSAKEN_FORWARD_COMMAND           = 27290,
+
+    SPELL_FLIGHT_OF_THE_VALKYR_FORWARD_COMMAND  = 84695,
+
+    GOSSIP_MENU_SYLVANAS                        = 11823,
+    GOSSIP_OPTION_FORWARD_COMMAND               = 1
+};
+
+// Where Flight of the Val'kyr (84695) summons Arthura (spell_target_position): beside Sylvanas at the Sepulcher
+Position const ForwardCommandSepulcherPos = { 505.193f, 1574.03f, 132.098f };
+
+// 44365 - Lady Sylvanas Windrunner (Forsaken High Command and the Sepulcher)
+// Legion's own SmartAI rows play The Warchief Cometh through her (Grand Executor Mortuus sets her data): this AI derives from SmartAI
+// and passes every hook on to those rows first (the template keeps AIName SmartAI, which SmartScript::IsSmart checks).
+// At Forsaken High Command she takes the player to the Sepulcher on accepting Lordaeron, and again when spoken to while the ride
+// is unfinished (the player left the horse, died or logged out). At the Sepulcher her option (menu 11823, shown while To Forsaken
+// Forward Command is in the log) calls Arthura, Flight of the Val'kyr. Rise, Forsaken's Agatha comes from Bond of the Val'kyr's
+// spell_area rows, not from her.
+struct npc_silverpine_sylvanas_windrunner_high_command : public SmartAI
+{
+    npc_silverpine_sylvanas_windrunner_high_command(Creature* creature) : SmartAI(creature) { }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        SmartAI::sQuestAccept(player, quest);
+
+        if (quest->GetQuestId() == QUEST_LORDAERON)
+            StartLordaeron(player);
+    }
+
+    // Also fires when the player opens her quest window (QuestHandler calls sGossipHello there too)
+    void sGossipHello(Player* player) override
+    {
+        SmartAI::sGossipHello(player);
+
+        if (player->GetQuestStatus(QUEST_LORDAERON) == QUEST_STATUS_INCOMPLETE)
+            StartLordaeron(player);
+    }
+
+    // To Forsaken Forward Command: "Arthura will escort you to Forward Command. Tell me when you are ready and I will send you on
+    // your way." The quest has no objectives, so it is complete as soon as it is accepted.
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        SmartAI::sGossipSelect(player, menuId, gossipListId);
+
+        if (menuId != GOSSIP_MENU_SYLVANAS || gossipListId != GOSSIP_OPTION_FORWARD_COMMAND)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+
+        QuestStatus status = player->GetQuestStatus(QUEST_TO_FORSAKEN_FORWARD_COMMAND);
+        if ((status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_INCOMPLETE) && player->IsAlive() && !player->GetVehicle()
+            && !player->isInFlight() && me->GetExactDist2d(ForwardCommandSepulcherPos.GetPositionX(), ForwardCommandSepulcherPos.GetPositionY()) < 40.0f)
+            player->CastSpell(player, SPELL_FLIGHT_OF_THE_VALKYR_FORWARD_COMMAND, true);
+    }
+
+private:
+    void StartLordaeron(Player* player)
+    {
+        // Only the Sylvanas at Forsaken High Command leads the ride; the one at the Sepulcher is where it ends
+        if (me->GetExactDist2d(LordaeronStartPos.GetPositionX(), LordaeronStartPos.GetPositionY()) > 30.0f)
+            return;
+
+        if (!player->IsAlive() || player->GetVehicle() || FindOwnSummon(player, NPC_SYLVANAS_LORDAERON, 100.0f))
+            return;
+
+        player->CastSpell(player, SPELL_SUMMON_SYLVANAS_AND_HORSE, true);
+    }
+};
+
+// 45051 - Lady Sylvanas Windrunner (Lordaeron)
+// Summoned with the warhorse by Summon Sylvanas + Horse on accepting Lordaeron: once the player sits on the horse, it carries them to
+// the Sepulcher with Sylvanas riding at its side, telling the story of the Forsaken, and when they have arrived and she has finished,
+// the player is credited and set down. The horse leads, as the player's camera is on it.
+struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
+{
+    npc_silverpine_sylvanas_windrunner_lordaeron(Creature* creature) : ScriptedAI(creature), _routePoint(0), _textId(0), _boardTries(0),
+        _started(false), _arrived(false), _talkDone(false), _finished(false) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+            _playerGUID = player->GetGUID();
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetWalk(false);
+        me->SetSpeed(MOVE_RUN, SylvanasLordaeronSpeedRate);
+
+        BuildRoute();
+        _events.ScheduleEvent(EVENT_LORDAERON_WAIT_FOR_RIDER, 1000);
+    }
+
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_finished)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        Creature* horse = ObjectAccessor::GetCreature(*me, _horseGUID);
+        if (!player || !player->IsInWorld() || !player->IsAlive() || (_started && (!horse || player->GetVehicleBase() != horse)))
+        {
+            EndRide(player, horse, false);
+            return;
+        }
+
+        _events.Update(diff);
+
+        if (_started && !_arrived)
+            UpdateRoute(horse);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_LORDAERON_WAIT_FOR_RIDER:
+                    horse = FindOwnSummon(player, NPC_FORSAKEN_WARHORSE_LORDAERON, 100.0f);
+                    if (horse && player->GetVehicleBase() == horse)
+                        StartRide(horse);
+                    else if (++_boardTries < 10)
+                        _events.ScheduleEvent(EVENT_LORDAERON_WAIT_FOR_RIDER, 500);
+                    else
+                    {
+                        EndRide(player, horse, false);
+                        return;
+                    }
+                    break;
+                case EVENT_LORDAERON_TALK:
+                    Talk(_textId, player->GetGUID());
+                    if (_textId + 1 < LordaeronTextCount)
+                        _events.ScheduleEvent(EVENT_LORDAERON_TALK, LordaeronTextDelays[_textId]);
+                    else
+                        _events.ScheduleEvent(EVENT_LORDAERON_TALK_DONE, LordaeronTextDelays[_textId]);
+                    ++_textId;
+                    break;
+                case EVENT_LORDAERON_TALK_DONE:
+                    _talkDone = true;
+                    TryFinish();
+                    break;
+                case EVENT_LORDAERON_FINISH:
+                    EndRide(player, horse, true);
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    // Splits the route into short steps, so that each one finds a ground path, at the ground height under the flight path
+    void BuildRoute()
+    {
+        _route.clear();
+
+        Position from = me->GetPosition();
+        for (Position const& node : LordaeronRoute)
+        {
+            float dist = from.GetExactDist2d(node.GetPositionX(), node.GetPositionY());
+            uint32 steps = std::max<uint32>(1, uint32(std::ceil(dist / LordaeronMaxStep)));
+            for (uint32 i = 1; i <= steps; ++i)
+            {
+                float t = float(i) / float(steps);
+                float x = from.GetPositionX() + (node.GetPositionX() - from.GetPositionX()) * t;
+                float y = from.GetPositionY() + (node.GetPositionY() - from.GetPositionY()) * t;
+                float z = from.GetPositionZ() + (node.GetPositionZ() - from.GetPositionZ()) * t;
+
+                float ground = me->GetMap()->GetHeight(me->GetPhases(), x, y, z + 20.0f, true);
+                if (ground > INVALID_HEIGHT)
+                    z = ground;
+
+                _route.push_back(Position(x, y, z));
+            }
+            from = node;
+        }
+    }
+
+    void StartRide(Creature* horse)
+    {
+        _started = true;
+        _horseGUID = horse->GetGUID();
+
+        // The ride is a story: nothing on the way picks a fight with the rider
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            player->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+
+        horse->SetWalk(false);
+        horse->SetSpeed(MOVE_RUN, WarhorseLordaeronSpeedRate);
+        horse->GetMotionMaster()->Clear();
+        MoveHorseTo(horse, 0);
+
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveFollow(horse, 3.0f, float(M_PI / 2.0f));
+
+        _events.ScheduleEvent(EVENT_LORDAERON_TALK, 3000);
+    }
+
+    // Each step is a pathed move of the horse, started before the previous one ends; one that ended early (no path) is started again
+    void UpdateRoute(Creature* horse)
+    {
+        bool const lastPoint = _routePoint + 1 >= _route.size();
+        float const dist = horse->GetExactDist2d(_route[_routePoint].GetPositionX(), _route[_routePoint].GetPositionY());
+        bool const moving = horse->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+
+        if (lastPoint)
+        {
+            if (!moving)
+            {
+                _arrived = true;
+                TryFinish();
+            }
+        }
+        else if (dist < LordaeronStepLead || !moving)
+            MoveHorseTo(horse, _routePoint + 1);
+    }
+
+    void MoveHorseTo(Creature* horse, uint32 routePoint)
+    {
+        _routePoint = routePoint;
+        horse->GetMotionMaster()->MovePoint(POINT_LORDAERON_ROUTE + _routePoint, _route[_routePoint], true);
+    }
+
+    void TryFinish()
+    {
+        if (_arrived && _talkDone && !_events.HasEvent(EVENT_LORDAERON_FINISH))
+            _events.ScheduleEvent(EVENT_LORDAERON_FINISH, 1000);
+    }
+
+    // Lordaeron Complete, done directly: the credit, then the player is set down and the ride leaves
+    void EndRide(Player* player, Creature* horse, bool completed)
+    {
+        _finished = true;
+        _events.Reset();
+
+        if (player)
+        {
+            player->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            if (completed)
+                player->KilledMonsterCredit(NPC_SYLVANAS_LORDAERON);
+        }
+
+        // The horse leaves as soon as the player gets off
+        if (player && horse && player->GetVehicleBase() == horse)
+            player->ExitVehicle();
+        else if (horse)
+            horse->DespawnOrUnsummon();
+
+        me->DespawnOrUnsummon(completed ? 3000 : 0);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    ObjectGuid _horseGUID;
+    std::vector<Position> _route;
+    uint32 _routePoint;
+    uint32 _textId;
+    uint32 _boardTries;
+    bool _started;
+    bool _arrived;
+    bool _talkDone;
+    bool _finished;
+};
+
+// 45057 - Forsaken Warhorse
+// Summoned with Sylvanas for Lordaeron: seats the player and carries them along her route; leaves when the player gets off
+struct npc_silverpine_forsaken_warhorse_lordaeron : public ScriptedAI
+{
+    npc_silverpine_forsaken_warhorse_lordaeron(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+            _playerGUID = player->GetGUID();
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        _events.ScheduleEvent(EVENT_LORDAERON_BOARD, 500);
+    }
+
+    void EnterEvadeMode() override { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (apply)
+            return;
+
+        // Sylvanas clears the rider's immunity when the ride ends, but only while she still finds the player on her map: a
+        // rider leaving the map seated (a teleport) is cleared here, as the passenger gets off
+        if (passenger->IsPlayer())
+            passenger->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->DespawnOrUnsummon(500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        if (_events.ExecuteEvent() == EVENT_LORDAERON_BOARD)
+        {
+            // Ride Sylvanas Horse picks any warhorse nearby; the player's own one is boarded directly
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+            if (player && player->IsAlive() && !player->GetVehicle())
+                player->CastSpell(me, SPELL_RIDE_VEHICLE_HARDCODED_LORDAERON, true);
+            else
+                me->DespawnOrUnsummon();
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _playerGUID;
+};
+
 void AddSC_silverpine_forest()
 {
     // Forsaken High Command
@@ -2466,4 +2846,9 @@ void AddSC_silverpine_forest()
     new at_silverpine_no_escape();
     RegisterCreatureAI(npc_silverpine_fenris_keep_camera);
     RegisterCreatureAI(npc_silverpine_fenris_keep_actor);
+
+    // Lordaeron; Lady Sylvanas Windrunner
+    RegisterCreatureAI(npc_silverpine_sylvanas_windrunner_high_command);
+    RegisterCreatureAI(npc_silverpine_sylvanas_windrunner_lordaeron);
+    RegisterCreatureAI(npc_silverpine_forsaken_warhorse_lordaeron);
 }
