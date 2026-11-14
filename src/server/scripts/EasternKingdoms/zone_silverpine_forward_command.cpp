@@ -224,7 +224,209 @@ private:
     bool _done;
 };
 
+/*######
+## To Forsaken Forward Command (27290)
+######*/
+
+enum ToForwardCommand
+{
+    NPC_ARTHURA_FORWARD_COMMAND                 = 45318,
+
+    EVENT_FORWARD_COMMAND_WAIT_FOR_RIDER        = 1,
+    EVENT_FORWARD_COMMAND_TAKE_OFF              = 2,
+    EVENT_FORWARD_COMMAND_LAND                  = 3,
+    EVENT_FORWARD_COMMAND_SET_DOWN              = 4,
+    EVENT_FORWARD_COMMAND_LEAVE                 = 5,
+
+    POINT_FORWARD_COMMAND_FLIGHT                = 1,
+    POINT_FORWARD_COMMAND_LANDING               = 2
+};
+
+// 84695 - Flight of the Val'kyr (To Forsaken Forward Command)
+// One Arthura per player
+class spell_silverpine_flight_of_the_valkyr_forward_command : public SpellScript
+{
+    PrepareSpellScript(spell_silverpine_flight_of_the_valkyr_forward_command);
+
+    SpellCastResult CheckCast()
+    {
+        if (Player* player = GetCaster()->ToPlayer())
+            if (FindPersonalSummonOf(player, NPC_ARTHURA_FORWARD_COMMAND, 200.0f))
+                return SPELL_FAILED_DONT_REPORT;
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_silverpine_flight_of_the_valkyr_forward_command::CheckCast);
+    }
+};
+
+// Nothing was sniffed (ours, as MoP 986_43). From the Sepulcher the val'kyr climbs over the hills west of it, crosses the
+// Battlefront and the Greymane Wall above its towers (172 yards, from the vmaps) and sets the player down beside Deathstalker
+// Commander Belmont at Forsaken Forward Command. Every node clears the terrain and the models under it by 20 yards or more.
+G3D::Vector3 const ForwardCommandFlightPath[] =
+{
+    {  470.0f, 1575.0f, 205.0f },
+    {  380.0f, 1580.0f, 215.0f },
+    {  250.0f, 1586.0f, 215.0f },
+    {  120.0f, 1591.0f, 230.0f },
+    {    0.0f, 1595.0f, 240.0f },
+    { -150.0f, 1605.0f, 205.0f },
+    { -350.0f, 1610.0f, 150.0f },
+    { -600.0f, 1616.0f, 170.0f },
+    { -700.0f, 1620.0f, 195.0f },
+    { -820.0f, 1624.0f, 195.0f },
+    { -880.0f, 1626.0f, 120.0f }
+};
+
+Position const ForwardCommandLandingPos = { -922.0f, 1630.0f, 68.5f };
+
+float const ForwardCommandFlightSpeedRate = 2.5f;
+
+// 45318 - Arthura
+// Summoned by Flight of the Val'kyr with the player on her (its ride aura, 84691, also gives the Gilneas Act I phase 274). She
+// flies the player to Forsaken Forward Command, sets them down and leaves; the quest ends at Belmont there.
+struct npc_silverpine_arthura_forward_command : public VehicleAI
+{
+    npc_silverpine_arthura_forward_command(Creature* creature) : VehicleAI(creature), _boardTries(0), _started(false), _arrived(false) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+            _playerGUID = player->GetGUID();
+
+        ClearSummonPhaseIds(me);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+
+        _events.ScheduleEvent(EVENT_FORWARD_COMMAND_WAIT_FOR_RIDER, 1000);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (apply || passenger->GetGUID() != _playerGUID)
+            return;
+
+        // The player is off: the val'kyr leaves
+        if (!_arrived)
+            Leave();
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != EFFECT_MOTION_TYPE || _arrived)
+            return;
+
+        if (pointId == POINT_FORWARD_COMMAND_FLIGHT)
+            _events.ScheduleEvent(EVENT_FORWARD_COMMAND_LAND, 100);
+        else if (pointId == POINT_FORWARD_COMMAND_LANDING)
+            _events.ScheduleEvent(EVENT_FORWARD_COMMAND_SET_DOWN, 500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+
+        if (_arrived && _events.Empty())
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->IsInWorld() || (_started && !_arrived && player->GetVehicleBase() != me))
+        {
+            Leave();
+            return;
+        }
+
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_FORWARD_COMMAND_WAIT_FOR_RIDER:
+                    if (player->GetVehicleBase() == me)
+                    {
+                        _started = true;
+                        _events.ScheduleEvent(EVENT_FORWARD_COMMAND_TAKE_OFF, 1500);
+                    }
+                    else if (++_boardTries < 10)
+                        _events.ScheduleEvent(EVENT_FORWARD_COMMAND_WAIT_FOR_RIDER, 500);
+                    else
+                    {
+                        Leave();
+                        return;
+                    }
+                    break;
+                case EVENT_FORWARD_COMMAND_TAKE_OFF:
+                    TakeOff();
+                    break;
+                case EVENT_FORWARD_COMMAND_LAND:
+                {
+                    Position landing = ForwardCommandLandingPos;
+                    float ground = me->GetMap()->GetHeight(landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ() + 10.0f);
+                    if (ground > INVALID_HEIGHT)
+                        landing.m_positionZ = ground;
+                    me->GetMotionMaster()->MoveLand(POINT_FORWARD_COMMAND_LANDING, landing);
+                    break;
+                }
+                case EVENT_FORWARD_COMMAND_SET_DOWN:
+                    // Getting off despawns the val'kyr (a vehicle minion leaves with its owner, Unit::_ExitVehicle)
+                    _arrived = true;
+                    if (player->GetVehicleBase() == me)
+                        player->ExitVehicle();
+                    _events.ScheduleEvent(EVENT_FORWARD_COMMAND_LEAVE, 2000);
+                    break;
+                case EVENT_FORWARD_COMMAND_LEAVE:
+                    Leave();
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    void TakeOff()
+    {
+        std::vector<G3D::Vector3> path;
+        path.push_back(G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()));
+        path.push_back(G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 20.0f));
+        for (G3D::Vector3 const& node : ForwardCommandFlightPath)
+            path.push_back(node);
+
+        me->SetSpeed(MOVE_RUN, ForwardCommandFlightSpeedRate);
+        me->SetSpeed(MOVE_FLIGHT, ForwardCommandFlightSpeedRate);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveSmoothFlyPath(POINT_FORWARD_COMMAND_FLIGHT, path.data(), path.size());
+    }
+
+    // A player still on board is set down first
+    void Leave()
+    {
+        _events.Reset();
+        _started = false;
+        _arrived = true;
+
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            if (player->GetVehicleBase() == me)
+                player->ExitVehicle();
+
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    uint32 _boardTries;
+    bool _started;
+    bool _arrived;
+};
+
 void AddSC_silverpine_forward_command()
 {
     RegisterCreatureAI(npc_silverpine_gilneas_camera);
+    RegisterSpellScript(spell_silverpine_flight_of_the_valkyr_forward_command);
+    RegisterCreatureAI(npc_silverpine_arthura_forward_command);
 }
