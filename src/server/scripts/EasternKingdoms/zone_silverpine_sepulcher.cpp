@@ -20,6 +20,8 @@
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "MoveSplineInit.h"
+#include "WaypointManager.h"
 
 enum NowhereToRun
 {
@@ -321,7 +323,100 @@ private:
     uint32 _npcFlags;
 };
 
+enum WatersRunRed
+{
+    POINT_WORGEN_SHORE                          = 1,
+
+    WORGEN_SWIMMER_CORPSE_DELAY                 = 5,    // seconds; + spawntimesecs 10 = back about 15 s after a kill or a landing (MoP's pace)
+    WORGEN_SWIMMER_MAX_START_DELAY              = 8000  // ms; up to 8 swimmers share a start point and a path: a random wait spreads them out (ours)
+};
+
+// 45270 - Hillsbrad Worgen
+// The Waters Run Red...: the worgen swim across Lordamere Lake towards the Horde Cannons. Each spawn with a waypoint_data path
+// (creature_addon.path_id) swims it once in straight lines, without pathfinding (a path laid on the water's surface drops a
+// swimmer under it), and disappears on reaching the shore to start again about 15 seconds later; a killed one is back as soon.
+// Legion's SmartAI has no corpse-delay action and the default corpse decay (60 s) made every cycle over a minute long.
+// After a fight it swims home to its start and sets off again. Each start (spawn, respawn, after a fight) waits a random 0-8 s,
+// so the swimmers that share a sniffed path don't swim stacked in one model. A 45270 spawned without a path just fights.
+struct npc_silverpine_hillsbrad_worgen_swimmer : public ScriptedAI
+{
+    npc_silverpine_hillsbrad_worgen_swimmer(Creature* creature) : ScriptedAI(creature), _swimming(false), _startDelay(urand(0, WORGEN_SWIMMER_MAX_START_DELAY))
+    {
+        me->SetCorpseDelay(WORGEN_SWIMMER_CORPSE_DELAY);
+    }
+
+    void Reset() override
+    {
+        _swimming = false;
+        _startDelay = urand(0, WORGEN_SWIMMER_MAX_START_DELAY);
+        me->SetCorpseDelay(WORGEN_SWIMMER_CORPSE_DELAY);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _swimming = false;
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == POINT_MOTION_TYPE && pointId == POINT_WORGEN_SHORE && _swimming)
+            me->DespawnOrUnsummon(1000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+        {
+            if (!_swimming && me->IsAlive() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE)
+            {
+                if (_startDelay > diff)
+                    _startDelay -= diff;
+                else
+                    StartSwim();
+            }
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void StartSwim()
+    {
+        uint32 pathId = me->GetWaypointPath();
+        if (!pathId)
+            return;
+
+        WaypointPath const* path = sWaypointMgr->GetPath(pathId);
+        if (!path || path->empty())
+            return;
+
+        // The spline starts where the worgen is; repeated sniffed points would make a zero-length segment
+        Movement::PointsArray points;
+        points.push_back(G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()));
+        for (WaypointData const& node : *path)
+        {
+            G3D::Vector3 point(node.x, node.y, node.z);
+            if ((point - points.back()).length() >= 1.0f)
+                points.push_back(point);
+        }
+
+        if (points.size() < 2)
+            return;
+
+        _swimming = true;
+        Movement::MoveSplineInit init(*me);
+        init.MovebyPath(points);
+        init.SetWalk(false);
+        me->GetMotionMaster()->LaunchMoveSpline(std::move(init), POINT_WORGEN_SHORE, MOTION_SLOT_ACTIVE, POINT_MOTION_TYPE);
+    }
+
+    bool _swimming;
+    uint32 _startDelay;
+};
+
 void AddSC_silverpine_sepulcher()
 {
     RegisterCreatureAI(npc_silverpine_master_forteski);
+    RegisterCreatureAI(npc_silverpine_hillsbrad_worgen_swimmer);
 }
