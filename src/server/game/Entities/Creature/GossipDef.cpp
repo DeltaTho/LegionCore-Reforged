@@ -360,7 +360,7 @@ void PlayerMenu::SendGossipMenu(uint32 titleTextId, ObjectGuid objectGUID) const
             text.QuestType = item.QuestIcon;
             text.QuestLevel = quest->Level;
             text.QuestMaxScalingLevel = quest->MaxScalingLevel;
-            text.QuestFlags[0] = quest->GetFlags();
+            text.QuestFlags[0] = quest->GetFlags() & (sWorld->getBoolConfig(CONFIG_QUEST_IGNORE_AUTO_ACCEPT) ? ~QUEST_FLAGS_AUTO_ACCEPT : ~0);
             text.QuestFlags[1] = quest->FlagsEx;
             text.Repeatable = quest->IsAutoComplete() && quest->IsRepeatable() && !quest->IsDailyOrWeekly() && !quest->IsMonthly();
             auto title = quest->LogTitle;
@@ -641,7 +641,9 @@ void PlayerMenu::SendQuestQueryResponse(uint32 questId) const
     packet.Info.RewardArtifactCategoryID = quest->RewardArtifactCategoryID;
 
     packet.Info.StartItem = quest->SourceItemId;
-    packet.Info.Flags = quest->GetFlags();
+    // Quests.IgnoreAutoAccept: the quest data the client caches must agree with the details window (which drops the
+    // flag too, below); with the flag only here the client handled the window as an auto-accepted quest and kept it open
+    packet.Info.Flags = quest->GetFlags() & (sWorld->getBoolConfig(CONFIG_QUEST_IGNORE_AUTO_ACCEPT) ? ~QUEST_FLAGS_AUTO_ACCEPT : ~0);
     packet.Info.FlagsEx = quest->FlagsEx;
     packet.Info.RewardTitle = quest->RewardTitleId;
     packet.Info.RewardArenaPoints = quest->RewardArenaPoints;
@@ -760,7 +762,7 @@ void PlayerMenu::SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUI
     for (uint32 i = 0; i < QUEST_EMOTE_COUNT && quest->OfferRewardEmote[i]; ++i)
         offer.Emotes.emplace_back(quest->OfferRewardEmote[i], quest->OfferRewardEmoteDelay[i]);
 
-    offer.QuestFlags[0] = quest->GetFlags();
+    offer.QuestFlags[0] = quest->GetFlags() & (sWorld->getBoolConfig(CONFIG_QUEST_IGNORE_AUTO_ACCEPT) ? ~QUEST_FLAGS_AUTO_ACCEPT : ~0);
     offer.QuestFlags[1] = quest->FlagsEx;
 
     packet.QuestTitle = questTitle;
@@ -836,7 +838,7 @@ void PlayerMenu::SendQuestGiverRequestItems(Quest const* quest, ObjectGuid npcGU
         packet.CompEmoteType = quest->EmoteOnIncomplete;
     }
 
-    packet.QuestFlags[0] = quest->GetFlags();
+    packet.QuestFlags[0] = quest->GetFlags() & (sWorld->getBoolConfig(CONFIG_QUEST_IGNORE_AUTO_ACCEPT) ? ~QUEST_FLAGS_AUTO_ACCEPT : ~0);
     packet.QuestFlags[1] = quest->FlagsEx;
     packet.SuggestPartyMembers = quest->SuggestedPlayers;
 
