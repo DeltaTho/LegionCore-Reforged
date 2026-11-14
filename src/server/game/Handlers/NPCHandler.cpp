@@ -170,7 +170,9 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& st
         spell.ReqSkillLine = tSpell->reqSkill;
         spell.ReqSkillRank = tSpell->reqSkillValue;
         spell.ReqLevel = tSpell->reqLevel;
-        spell.Usable = (state == TRAINER_SPELL_GREEN_DISABLED ? TRAINER_SPELL_GREEN : state);
+        // A primary profession beyond MaxPrimaryTradeSkill is "green but not allowed": show it unavailable, as TrinityCore
+        // does. Sent as green, every profession looked learnable although buying it was refused.
+        spell.Usable = (state == TRAINER_SPELL_GREEN_DISABLED ? TRAINER_SPELL_RED : state);
 
         uint8 maxReq = 0;
         for (auto i : tSpell->learnedSpell)
