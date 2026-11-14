@@ -527,7 +527,8 @@ void Creature::AddToWorld()
         if (auto bg = GetBattleground())
             bg->OnCreatureCreate(this);
 
-        if (MaxVisible && !isAnySummons())
+        // a spawned vehicle (siege engine, ship) is seen from afar too: only summons are left out
+        if (MaxVisible && !isSummon() && !(m_unitTypeMask & (UNIT_MASK_GUARDIAN | UNIT_MASK_PET | UNIT_MASK_HUNTER_PET | UNIT_MASK_TOTEM)))
             if (Map* mapInfo = GetMap())
                 mapInfo->AddMaxVisible(this);
 
@@ -552,7 +553,7 @@ void Creature::RemoveFromWorld()
             if (auto bg = GetBattleground())
                 bg->OnCreatureRemove(this);
 
-            if (MaxVisible && !isAnySummons())
+            if (MaxVisible)
                 mapInfo->RemoveMaxVisible(this);
 
         }
@@ -1195,7 +1196,11 @@ void Creature::Update(uint32 diff)
             if (m_respawnCombatDelay)
             {
                 if (m_respawnCombatDelay <= diff)
+                {
                     m_respawnCombatDelay = 0;
+                    // the neighbours were looked at while it could not fight yet: standing still, they will not be seen again
+                    ScheduleAINotify();
+                }
                 else
                     m_respawnCombatDelay -= diff;
             }
@@ -1917,6 +1922,13 @@ void Creature::SaveToDB(uint32 mapid, uint64 spawnMask, uint32 phaseMask)
     stmt->setFloat(index++, data.personalSize);
     trans->Append(stmt);
 
+    // the phases it stands in: left out, it came back in no phase at all, unseen by and blind to everything around it
+    std::string phases;
+    for (uint32 phase : GetPhases())
+        phases += (phases.empty() ? "" : " ") + std::to_string(phase);
+    data.PhaseID = GetPhases();
+    trans->PAppend("UPDATE creature SET PhaseId = '%s' WHERE guid = %llu", phases.c_str(), (unsigned long long)m_DBTableGuid);
+
     WorldDatabase.CommitTransaction(trans);
 }
 
@@ -2510,8 +2522,20 @@ bool Creature::hasQuest(uint32 quest_id) const
     return false;
 }
 
+// a few spawns share the entry of a questgiver who takes the quest back somewhere else: they only give it
+bool Creature::TakesBackQuestHere(uint32 questId) const
+{
+    // Altruis waiting in the hall of the Vault of the Wardens: Fel Infusion is handed in near the Vault of the Betrayer
+    if (GetDBTableGUIDLow() == 366398 && questId == 38689)
+        return false;
+    return true;
+}
+
 bool Creature::hasInvolvedQuest(uint32 quest_id) const
 {
+    if (!TakesBackQuestHere(quest_id))
+        return false;
+
     QuestRelationBounds qir = sQuestDataStore->GetCreatureQuestInvolvedRelationBounds(GetEntry());
     for (auto itr = qir.first; itr != qir.second; ++itr)
         if (itr->second == quest_id)
