@@ -603,6 +603,9 @@ bool FollowMovementGenerator<Creature>::DoUpdate(Creature& owner, uint32 diff)
 
         Movement::MoveSplineInit init(*owner.ToUnit());
         init.MovebyPath(_path->GetPath());
+        // Walk only while the target walks, as TrinityCore and the other follow path above: without it the spline took the
+        // follower's own walk flag, which SmartAI sets by default, so SmartAI followers walked behind a running player
+        init.SetWalk(EnableWalking());
         if (Optional<float> velocity = GetVelocity(owner.ToUnit(), target, _path->GetActualEndPosition(), owner.isGuardian()))
             init.SetVelocity(*velocity);
         init.Launch();
