@@ -1238,6 +1238,179 @@ private:
     float _followAngle = float(M_PI);
 };
 
+/*######
+## The Skittering Dark: Deeper into Darkness (27094)
+######*/
+
+enum SkitterwebMatriarch
+{
+    SPELL_SUMMON_SPIDERLINGS                    = 87084,
+    SPELL_VENOM_SPLASH                          = 79607,
+
+    EVENT_MATRIARCH_DROP                        = 1,
+    EVENT_MATRIARCH_LAND                        = 2,
+    EVENT_MATRIARCH_FIGHT                       = 3,
+    EVENT_MATRIARCH_BACK_ON_CEILING             = 4,
+    EVENT_MATRIARCH_SUMMON_SPIDERLINGS          = 5,
+    EVENT_MATRIARCH_VENOM_SPLASH                = 6,
+
+    ANIMKIT_MATRIARCH_RESET                     = 0,
+    ANIMKIT_MATRIARCH_INTERACT                  = 1,
+    ANIMKIT_MATRIARCH_LURKING_ON_CEILING        = 865,
+    ANIMKIT_MATRIARCH_HANGING_BY_WEB            = 866
+};
+
+// 44906 - Skitterweb Matriarch
+// Lurks on the ceiling of the Skittering Dark and drops down on whoever comes near; climbs back up when she gets home.
+// Legion keeps her gravity off on the ceiling through creature_template_movement Flight 1 (Creature::UpdateMovementFlags runs on
+// every update and would undo a scripted SetDisableGravity otherwise; while she falls it leaves her alone). Her web strands
+// (Skitterweb Web) come from her template aura 83826, as in Legion's data: the script does not cast them again.
+struct npc_silverpine_skitterweb_matriarch : public ScriptedAI
+{
+    npc_silverpine_skitterweb_matriarch(Creature* creature) : ScriptedAI(creature), _onCeiling(true) { }
+
+    void InitializeAI() override
+    {
+        _ceilingPos = me->GetHomePosition();
+        SetOnCeiling();
+        ScriptedAI::InitializeAI();
+    }
+
+    void JustRespawned() override
+    {
+        me->SetHomePosition(_ceilingPos);
+        SetOnCeiling();
+        ScriptedAI::JustRespawned();
+    }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void JustReachedHome() override
+    {
+        // Home is the spot she dropped onto: up the web again
+        if (_onCeiling)
+            return;
+
+        me->SetAnimKitId(ANIMKIT_MATRIARCH_HANGING_BY_WEB);
+        me->GetMotionMaster()->MoveJump(_ceilingPos, 8.0f, 8.0f);
+        _events.ScheduleEvent(EVENT_MATRIARCH_BACK_ON_CEILING, 1500);
+    }
+
+    // On the ceiling she must not chase anyone through the air
+    void AttackStart(Unit* who) override
+    {
+        if (_onCeiling)
+            AttackStartNoMove(who);
+        else
+            ScriptedAI::AttackStart(who);
+    }
+
+    // Creature::CanStartAttack turns down anyone far below a creature that cannot fly, and the ceiling can block line of sight,
+    // so she drops on whoever comes within her aggro radius by herself
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!_onCeiling || me->isInCombat())
+        {
+            ScriptedAI::MoveInLineOfSight(who);
+            return;
+        }
+
+        if (who->IsControlledByPlayer() && me->IsHostileTo(who) && me->IsValidAttackTarget(who)
+            && me->IsWithinDist2d(who, me->GetAttackDistance(who)))
+            AttackStart(who);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        if (!_onCeiling)
+        {
+            ScheduleCombatEvents();
+            return;
+        }
+
+        me->SetAnimKitId(ANIMKIT_MATRIARCH_RESET);
+        me->PlayOneShotAnimKit(ANIMKIT_MATRIARCH_HANGING_BY_WEB);
+        _events.ScheduleEvent(EVENT_MATRIARCH_DROP, 3500);
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (Unit* victim = me->getVictim())
+            if (summon->IsAIEnabled)
+                summon->AI()->AttackStart(victim);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_MATRIARCH_DROP:
+                    me->SetDisableGravity(false);
+                    me->SetHover(false);
+                    me->GetMotionMaster()->MoveFall();
+                    _events.ScheduleEvent(EVENT_MATRIARCH_LAND, 1000);
+                    break;
+                case EVENT_MATRIARCH_LAND:
+                    me->PlayOneShotAnimKit(ANIMKIT_MATRIARCH_INTERACT);
+                    me->SetHomePosition(me->GetPosition());
+                    _onCeiling = false;
+                    _events.ScheduleEvent(EVENT_MATRIARCH_FIGHT, 1500);
+                    break;
+                case EVENT_MATRIARCH_FIGHT:
+                    if (Unit* victim = me->getVictim())
+                        ScriptedAI::AttackStart(victim);
+                    ScheduleCombatEvents();
+                    break;
+                case EVENT_MATRIARCH_BACK_ON_CEILING:
+                    me->SetHomePosition(_ceilingPos);
+                    SetOnCeiling();
+                    break;
+                case EVENT_MATRIARCH_SUMMON_SPIDERLINGS:
+                    DoCastSelf(SPELL_SUMMON_SPIDERLINGS);
+                    break;
+                case EVENT_MATRIARCH_VENOM_SPLASH:
+                    DoCastVictim(SPELL_VENOM_SPLASH);
+                    _events.ScheduleEvent(EVENT_MATRIARCH_VENOM_SPLASH, urand(15000, 18000));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        if (!_onCeiling)
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    void SetOnCeiling()
+    {
+        _onCeiling = true;
+        me->SetDisableGravity(true);
+        me->SetFacingTo(_ceilingPos.GetOrientation());
+        me->SetAnimKitId(ANIMKIT_MATRIARCH_LURKING_ON_CEILING);
+    }
+
+    void ScheduleCombatEvents()
+    {
+        _events.ScheduleEvent(EVENT_MATRIARCH_SUMMON_SPIDERLINGS, 5000);
+        _events.ScheduleEvent(EVENT_MATRIARCH_VENOM_SPLASH, urand(9000, 14000));
+    }
+
+    EventMap _events;
+    Position _ceilingPos;
+    bool _onCeiling;
+};
+
 void AddSC_silverpine_forest()
 {
     // Forsaken High Command
@@ -1258,4 +1431,7 @@ void AddSC_silverpine_forest()
     RegisterCreatureAI(npc_silverpine_webbed_victim);
     RegisterSpellScript(spell_silverpine_free_webbed_victim_random);
     RegisterCreatureAI(npc_silverpine_orc_sea_dog);
+
+    // The Skittering Dark
+    RegisterCreatureAI(npc_silverpine_skitterweb_matriarch);
 }
