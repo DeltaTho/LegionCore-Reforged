@@ -27,6 +27,8 @@
 #include "TemporarySummon.h"
 #include "WorldSession.h"
 #include "ObjectAccessor.h"
+#include "GossipDef.h"
+#include "Map.h"
 
 /*######
 ## The Battlefront: Godfrey, Walden and Ashbury go with the player (Taking the Battlefront to On Her Majesty's Secret Service)
@@ -239,7 +241,1014 @@ private:
     }
 };
 
+/*######
+## Cities in Dust (27601)
+######*/
+
+enum CitiesInDust
+{
+    QUEST_CITIES_IN_DUST                        = 27601,
+
+    NPC_CITIES_IN_DUST_QUEST_CREDIT             = 46019,
+    NPC_SYLVANAS_CITIES_IN_DUST                 = 46026,
+    NPC_LORNA_CITIES_IN_DUST                    = 46027,
+    NPC_GODFREY_CITIES_IN_DUST                  = 46028,
+    NPC_WALDEN_CITIES_IN_DUST                   = 46029,
+    NPC_ASHBURY_CITIES_IN_DUST                  = 46030,
+    NPC_CROMUSH_CITIES_IN_DUST                  = 46031,
+    NPC_ARTHURA_CITIES_IN_DUST                  = 46032,
+    NPC_DASCHLA_CITIES_IN_DUST                  = 46033,
+    NPC_AGATHA_CITIES_IN_DUST                   = 46034,
+    NPC_BLOODFANG_CITIES_IN_DUST                = 46035,
+    NPC_CROWLEY_CITIES_IN_DUST                  = 46036,
+
+    SPELL_SUMMON_SYLVANAS_CITIES_IN_DUST        = 85864,
+    SPELL_SUMMON_CROMUSH_CITIES_IN_DUST         = 85868,
+    SPELL_SUMMON_ARTHURA_CITIES_IN_DUST         = 85869,
+    SPELL_SUMMON_AGATHA_CITIES_IN_DUST          = 85870,
+    SPELL_SUMMON_DASCHLA_CITIES_IN_DUST         = 85871,
+    SPELL_SONG_OF_SYLVANAS                      = 85874,
+    SPELL_SHIELD_OF_THE_VALKYR                  = 85934,
+    SPELL_EXECUTION                             = 85944,
+    SPELL_RAISE_FORSAKEN_CITIES_IN_DUST         = 85950,
+    SPELL_PERMANENT_FEIGN_DEATH                 = 29266,
+
+    GOSSIP_MENU_SYLVANAS_FORSAKEN_FRONT         = 11823,
+
+    EVENT_CITIES_START                          = 1,
+    // The scene at the Greymane Wall: its steps follow each other from here up to EVENT_CITIES_CREDIT
+    EVENT_CITIES_SCENE                          = 2,
+    EVENT_CITIES_CROWLEY_ARRIVED                = 3,
+    EVENT_CITIES_BRING_HER                      = 14,
+    EVENT_CITIES_GODFREY_ARRIVED                = 15,
+    EVENT_CITIES_EXECUTION                      = 25,
+    EVENT_CITIES_FIGHT                          = 29,
+    EVENT_CITIES_FALL_BACK                      = 33,
+    EVENT_CITIES_RAISE                          = 40,
+    EVENT_CITIES_SACRIFICE                      = 41,
+    EVENT_CITIES_CREDIT                         = 46,       // the last step: credit and end
+
+    // Point ids of the march are this plus the step in the route
+    POINT_CITIES_ROUTE                          = 100,
+    POINT_CITIES_SPOT                           = 1,
+
+    SEAT_GODFREY_LORNA                          = 0
+};
+
+// Lady Sylvanas Windrunner (46026)
+enum CitiesInDustSylvanasTexts
+{
+    TALK_CID_SYLVANAS_ONWARD                    = 0,  // 46139
+    TALK_CID_SYLVANAS_CITIES_IN_DUST            = 1,  // 46141
+    TALK_CID_SYLVANAS_SURRENDER                 = 2,  // 46142
+    TALK_CID_SYLVANAS_SCURRY                    = 3,  // 46143
+    TALK_CID_SYLVANAS_GREYMANE_WALL             = 4,  // 46144
+    TALK_CID_SYLVANAS_YOU_HAVE_LOST             = 5,  // 46188
+    TALK_CID_SYLVANAS_FRIVOLOUSLY               = 6,  // 46190
+    TALK_CID_SYLVANAS_GILNEAS_WORTH             = 7,  // 46191
+    TALK_CID_SYLVANAS_YOUR_DAUGHTER             = 8,  // 46194
+    TALK_CID_SYLVANAS_NOTHING_YET               = 9,  // 46196
+    TALK_CID_SYLVANAS_A_CHOICE                  = 10, // 46197
+    TALK_CID_SYLVANAS_LIFE_OF_LORNA             = 11, // 46198
+    TALK_CID_SYLVANAS_CHOOSE_WISELY             = 12, // 46199
+    TALK_CID_SYLVANAS_BRING_HER                 = 13, // 46200
+    TALK_CID_SYLVANAS_RELEASE_HER               = 14, // 46206
+    TALK_CID_SYLVANAS_LEAVE_HERE                = 15, // 46208
+    TALK_CID_SYLVANAS_LORDAERON_BELONGS         = 16, // 46209
+    TALK_CID_SYLVANAS_VICTORIOUS                = 17, // 46211
+    TALK_CID_SYLVANAS_DIES                      = 18, // 46212
+    TALK_CID_SYLVANAS_ONLY_DARKNESS             = 19, // 46224
+    TALK_CID_SYLVANAS_BRILLIANT_LIGHT           = 20, // 46225
+    TALK_CID_SYLVANAS_VALKYR_FUTURE             = 21, // 46226
+    TALK_CID_SYLVANAS_NEVER_STOP                = 22  // 46227
+};
+
+enum CitiesInDustActorTexts
+{
+    TALK_CID_CROWLEY_NOT_OVER                   = 0,  // 46189
+    TALK_CID_CROWLEY_DIE_TRYING                 = 1,  // 46193
+    TALK_CID_CROWLEY_LORNA                      = 2,  // 46195
+    TALK_CID_CROWLEY_MAGGOT                     = 3,  // 46203
+    TALK_CID_CROWLEY_RETREAT                    = 4,  // 46204
+    TALK_CID_CROWLEY_FORGIVE_ME                 = 5,  // 46210
+    TALK_CID_BLOODFANG_CANT_BE_SERIOUS          = 0,  // 46205
+    TALK_CID_GODFREY_OLD_FRIEND                 = 0,  // 46202
+    TALK_CID_GODFREY_OF_COURSE                  = 1,  // 46207
+    TALK_CID_GODFREY_LONG_AGO                   = 2,  // 46214
+    TALK_CID_GODFREY_BELONGS_TO_ME              = 3,  // 46215
+    TALK_CID_GODFREY_JOIN_YOUR_MISTRESS         = 4,  // 46216
+    TALK_CID_GODFREY_FALL_BACK                  = 5,  // 46217
+    TALK_CID_GODFREY_QUIVER                     = 6,  // 46218
+    TALK_CID_CROMUSH_WHAT_HAVE_YOU_DONE         = 0,  // 46213
+    TALK_CID_CROMUSH_FIX_HER                    = 1,  // 46219
+    TALK_CID_AGATHA_BOUND_TO_HER                = 0,  // 46220
+    TALK_CID_ARTHURA_DESTROY_US                 = 0,  // 46221
+    TALK_CID_ARTHURA_LET_IT_BE_DONE             = 1,  // 46223
+    TALK_CID_DASCHLA_SACRED_DUTY                = 0   // 46222
+};
+
+enum CitiesInDustActorIndex
+{
+    CID_CROMUSH,
+    CID_ARTHURA,
+    CID_AGATHA,
+    CID_DASCHLA,
+    CID_CROWLEY,
+    CID_BLOODFANG,
+    CID_GODFREY,
+    CID_WALDEN,
+    CID_ASHBURY,
+    CID_LORNA,
+    CID_ACTOR_COUNT
+};
+
+static uint32 const CitiesInDustActorEntries[CID_ACTOR_COUNT] =
+{
+    NPC_CROMUSH_CITIES_IN_DUST, NPC_ARTHURA_CITIES_IN_DUST, NPC_AGATHA_CITIES_IN_DUST, NPC_DASCHLA_CITIES_IN_DUST,
+    NPC_CROWLEY_CITIES_IN_DUST, NPC_BLOODFANG_CITIES_IN_DUST, NPC_GODFREY_CITIES_IN_DUST, NPC_WALDEN_CITIES_IN_DUST,
+    NPC_ASHBURY_CITIES_IN_DUST, NPC_LORNA_CITIES_IN_DUST
+};
+
+// The march from the Forsaken Front across the Battlefront to the Greymane Wall. Nothing was sniffed: the nodes keep to the open
+// ground between the catapults and Pyrewood, and the ground height under them is taken when the march starts. It ends where
+// Sylvanas (46124) and Cromush (46125) stand after the quest.
+static Position const CitiesInDustRoute[] =
+{
+    { -215.0f, 1288.0f, 44.0f },
+    { -270.0f, 1298.0f, 42.0f },
+    { -350.0f, 1300.0f, 39.0f },
+    { -420.0f, 1340.0f, 37.0f },
+    { -500.0f, 1385.0f, 30.0f },
+    { -580.0f, 1440.0f, 27.0f },
+    { -640.0f, 1500.0f, 28.0f },
+    { -690.0f, 1540.0f, 28.0f },
+    { -698.4f, 1546.6f, 28.1f }
+};
+static uint32 const CitiesInDustRouteSize = sizeof(CitiesInDustRoute) / sizeof(CitiesInDustRoute[0]);
+
+static float const CitiesInDustMaxStep         = 25.0f;
+static float const CitiesInDustStepLead        = 5.0f;
+// The march waits for a player this far behind, and goes on once they are this close again
+static float const CitiesInDustWaitDistance    = 35.0f;
+static float const CitiesInDustResumeDistance  = 15.0f;
+static float const CitiesInDustAbortDistance   = 150.0f;
+
+// Spots at the Greymane Wall: the val'kyr hover around Sylvanas, Crowley and Bloodfang face her from the wall, Godfrey's men stand
+// between them (Ashbury on his sniffed spot) and later run for Shadowfang Keep
+static Position const CitiesSylvanasFacingWall = { -698.4f, 1546.6f, 28.1f, float(M_PI) };
+static Position const CitiesCromushSpot        = { -694.8f, 1545.6f, 28.1f };
+static Position const CitiesArthuraSpot        = { -695.5f, 1552.5f, 28.1f };
+static Position const CitiesAgathaSpot         = { -695.5f, 1540.5f, 28.1f };
+static Position const CitiesDaschlaSpot        = { -692.0f, 1547.5f, 28.1f };
+static Position const CitiesCrowleySpot        = { -722.0f, 1548.5f, 28.1f };
+static Position const CitiesBloodfangSpot      = { -724.0f, 1542.0f, 28.1f };
+static Position const CitiesGodfreySpot        = { -707.5f, 1550.5f, 28.1f };
+static Position const CitiesWaldenSpot         = { -707.0f, 1541.5f, 28.1f };
+static Position const CitiesAshburySpot        = { -708.249f, 1546.1f, 28.0089f };
+static Position const CitiesLornaSpot          = { -718.0f, 1546.0f, 28.1f };
+static Position const CitiesGilneasRetreat     = { -800.0f, 1546.0f, 28.0f };
+static Position const CitiesShadowfangFlight   = { -640.0f, 1600.0f, 28.0f };
+static float const CitiesValkyrHoverHeight     = 3.0f;
+
+// Where Summon Crowley (85877), Summon Bloodfang (85878), Summon Godfrey (85925), Summon Walden (85926) and Summon Ashbury (85927)
+// put them on MoP (its spell_target_position, beyond the Greymane Wall). Legion's SpellScript has no destination hook to keep such a
+// summon on the ground, so they are summoned here directly, on the ground under these spots.
+static Position const CitiesCrowleyArrival     = { -760.0f, 1550.0f, 28.5f, 0.0f };
+static Position const CitiesBloodfangArrival   = { -762.0f, 1541.0f, 28.5f, 0.0f };
+static Position const CitiesGodfreyArrival     = { -809.41f, 1544.53f, 28.0109f, 6.19401f };
+static Position const CitiesWaldenArrival      = { -775.669f, 1529.1f, 28.8968f, 1.77121f };
+static Position const CitiesAshburyArrival     = { -805.0f, 1537.0f, 28.2f, 0.0f };
+
+static Position CitiesGroundPos(Map* map, Position const& pos, float above = 0.0f)
+{
+    Position ground = pos;
+    float z = map->GetHeight(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 10.0f, false);
+    if (z > INVALID_HEIGHT)
+        ground.m_positionZ = z;
+    ground.m_positionZ += above;
+    return ground;
+}
+
+// Takes a creature out of Permanent Feign Death so it can be seen getting up: removing the aura (spell_creature_permanent_feign_death)
+// clears the dead look and sets the react state again; it kneels, and the caller stands it up a moment later, which the client shows
+// as rising.
+static void BeginRisingFromFeignDeath(Creature* creature)
+{
+    creature->RemoveAurasDueToSpell(SPELL_PERMANENT_FEIGN_DEATH);
+    creature->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
+    creature->RemoveFlag(OBJECT_FIELD_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD);
+    creature->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_FEIGN_DEATH);
+    creature->RemoveFlag(UNIT_FIELD_FLAGS_3, UNIT_FLAG3_FEIGN_DEATH);
+    creature->ClearUnitState(UNIT_STATE_DIED);
+    creature->SetReactState(REACT_PASSIVE);
+    creature->SetStandState(UNIT_STAND_STATE_KNEEL);
+}
+
+// 85874 - Song of Sylvanas
+// Her song carries her party across the Battlefront (health, speed and crit, a 150 yd friendly area aura). While the player walks in
+// it, the Battlefront's fighting leaves them alone (ours): the march is a scripted walk that waits for the player, and every 7th
+// Legion scout that pulled them broke it up. The aura stays with Sylvanas, so it ends by itself if the player falls behind or she
+// goes. Only her own player and the actors of that player's scene get it, not other players passing by.
+class spell_silverpine_song_of_sylvanas : public AuraScript
+{
+    PrepareAuraScript(spell_silverpine_song_of_sylvanas);
+
+    bool CheckAreaTarget(Unit* target)
+    {
+        Unit* caster = GetCaster();
+        if (!caster)
+            return false;
+
+        if (target == caster)
+            return true;
+
+        TempSummon* summon = caster->ToTempSummon();
+        if (!summon)
+            return false;
+
+        ObjectGuid const owner = summon->GetSummonerGUID();
+        if (owner.IsEmpty())
+            return false;
+
+        if (target->GetGUID() == owner)
+            return true;
+
+        TempSummon* targetSummon = target->ToTempSummon();
+        return targetSummon && targetSummon->GetSummonerGUID() == owner;
+    }
+
+    void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+        {
+            player->CombatStop();
+            player->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        }
+    }
+
+    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            player->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void Register() override
+    {
+        DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_silverpine_song_of_sylvanas::CheckAreaTarget);
+        OnEffectApply += AuraEffectApplyFn(spell_silverpine_song_of_sylvanas::OnApply, EFFECT_0, SPELL_AURA_MOD_INCREASE_HEALTH, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_silverpine_song_of_sylvanas::OnRemove, EFFECT_0, SPELL_AURA_MOD_INCREASE_HEALTH, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 85944 - Execution
+// Godfrey's shot only fells Sylvanas: she lies dead until her val'kyr raise her, and plays on
+class spell_silverpine_execution : public SpellScript
+{
+    PrepareSpellScript(spell_silverpine_execution);
+
+    void HandleHit(SpellEffIndex effIndex)
+    {
+        Unit* target = GetHitUnit();
+        if (!target || target->GetEntry() != NPC_SYLVANAS_CITIES_IN_DUST)
+            return;
+
+        PreventHitDefaultEffect(effIndex);
+        target->CastSpell(target, SPELL_PERMANENT_FEIGN_DEATH, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_silverpine_execution::HandleHit, EFFECT_0, SPELL_EFFECT_INSTAKILL);
+    }
+};
+
+// 85950 - Raise Forsaken (Cities in Dust)
+// The val'kyr raise their own player's Sylvanas. The spell has no radius (Legion then searches the caster's whole visibility range)
+// and no target conditions, so the target is picked here: the Sylvanas summoned by the same player, as group members' scenes play on
+// the same spots.
+class spell_silverpine_raise_forsaken_cities_in_dust : public SpellScript
+{
+    PrepareSpellScript(spell_silverpine_raise_forsaken_cities_in_dust);
+
+    void SelectTargets(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+
+        Unit* caster = GetCaster();
+        TempSummon* summon = caster ? caster->ToTempSummon() : nullptr;
+        Unit* owner = summon ? summon->GetSummoner() : nullptr;
+        if (!owner)
+            return;
+
+        if (Creature* sylvanas = FindOwnSummon(owner, NPC_SYLVANAS_CITIES_IN_DUST, 200.0f))
+            if (sylvanas->IsWithinDistInMap(caster, 30.0f))
+                targets.push_back(sylvanas);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_silverpine_raise_forsaken_cities_in_dust::SelectTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
+// 46026 - Lady Sylvanas Windrunner (Cities in Dust)
+// Summoned by Summon Sylvanas (85864, a personal guardian of the player) when the player tells Sylvanas at the Forsaken Front that they
+// are ready. Brings her Cromush and the three val'kyr (Silverpine Finale Master Summon Script, done directly), sings Song of Sylvanas
+// and marches them with the player across the Battlefront to the Greymane Wall, and plays the finale of broadcast_text 46139-46227
+// with the speakers of warcraft.wiki.gg: Crowley and Bloodfang come to parley, Godfrey brings Lorna and the worgen retreat, Godfrey
+// shoots Sylvanas, fights Cromush and the val'kyr and flees for Shadowfang, and the val'kyr give their lives to raise her. The player
+// is credited at the end. The actors are all the player's personal summons; the crowd of the Battlefront leaves the player alone
+// meanwhile. The route, the spots, the timings and the played fight are ours (MoP's): nothing was sniffed.
+struct npc_silverpine_sylvanas_cities_in_dust : public ScriptedAI
+{
+    npc_silverpine_sylvanas_cities_in_dust(Creature* creature) : ScriptedAI(creature), _routePoint(0), _startTries(0),
+        _marching(false), _waiting(false), _credited(false), _ended(false) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+            _playerGUID = player->GetGUID();
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetWalk(false);
+
+        // Silverpine Finale Master Summon Script, done directly: the player summons Cromush and the val'kyr (personal guardians of
+        // SummonProperties 3050). Summon Cromush works in 7.3.5 (area group 2715 = Silverpine and the Ruins of Gilneas; on MoP it was
+        // an Icecrown group and the script summoned him itself): if it still gives no Cromush, he is summoned as the spell would.
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+        {
+            for (uint32 spellId : { SPELL_SUMMON_ARTHURA_CITIES_IN_DUST, SPELL_SUMMON_AGATHA_CITIES_IN_DUST, SPELL_SUMMON_DASCHLA_CITIES_IN_DUST })
+                player->CastSpell(player, spellId, true);
+
+            if (!FindOwnSummon(player, NPC_CROMUSH_CITIES_IN_DUST, 200.0f))
+                player->CastSpell(player, SPELL_SUMMON_CROMUSH_CITIES_IN_DUST, true);
+
+            if (!FindOwnSummon(player, NPC_CROMUSH_CITIES_IN_DUST, 200.0f))
+                player->SummonCreature(NPC_CROMUSH_CITIES_IN_DUST, player->GetNearPosition(2.0f, float(M_PI / 2)), TEMPSUMMON_MANUAL_DESPAWN, 0, 0,
+                    player->GetGUID());
+        }
+
+        BuildRoute();
+        _events.ScheduleEvent(EVENT_CITIES_START, 1500);
+    }
+
+    // A guardian evades back to its owner; she has nothing to fight, and stays on her march
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_ended)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->IsInWorld() || !player->IsAlive() || !me->IsWithinDistInMap(player, CitiesInDustAbortDistance)
+            || (!_credited && player->GetQuestStatus(QUEST_CITIES_IN_DUST) != QUEST_STATUS_INCOMPLETE))
+        {
+            // Sylvanas at the Forsaken Front starts it again
+            EndEvent(player);
+            return;
+        }
+
+        _events.Update(diff);
+
+        if (_marching)
+            UpdateMarch(player);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId == EVENT_CITIES_START)
+            {
+                StartMarch(player);
+                continue;
+            }
+
+            Creature* cromush = Actor(CID_CROMUSH);
+            Creature* godfrey = Actor(CID_GODFREY);
+            WorldObject* godfreyOrMe = godfrey ? static_cast<WorldObject*>(godfrey) : static_cast<WorldObject*>(me);
+            ObjectGuid const playerGuid = player->GetGUID();
+
+            uint32 next = 0;
+
+            switch (eventId)
+            {
+                case EVENT_CITIES_SCENE:
+                    // At the wall: Crowley and Bloodfang come out to parley
+                    me->SetFacingTo(CitiesSylvanasFacingWall.GetOrientation());
+                    SummonActor(player, CID_CROWLEY, CitiesCrowleyArrival);
+                    SummonActor(player, CID_BLOODFANG, CitiesBloodfangArrival);
+                    MoveActor(CID_CROWLEY, CitiesCrowleySpot);
+                    MoveActor(CID_BLOODFANG, CitiesBloodfangSpot);
+                    next = 8000;
+                    break;
+                case EVENT_CITIES_CROWLEY_ARRIVED:
+                    EnsureArrived(CID_CROWLEY, CitiesCrowleySpot);
+                    EnsureArrived(CID_BLOODFANG, CitiesBloodfangSpot);
+                    FaceMe(CID_CROWLEY);
+                    FaceMe(CID_BLOODFANG);
+                    Talk(TALK_CID_SYLVANAS_YOU_HAVE_LOST, playerGuid);
+                    next = 5000;
+                    break;
+                case 4:
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_NOT_OVER, playerGuid);
+                    next = 4000;
+                    break;
+                case 5:
+                    Talk(TALK_CID_SYLVANAS_FRIVOLOUSLY, playerGuid);
+                    next = 7000;
+                    break;
+                case 6:
+                    Talk(TALK_CID_SYLVANAS_GILNEAS_WORTH, playerGuid);
+                    next = 6000;
+                    break;
+                case 7:
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_DIE_TRYING, playerGuid);
+                    next = 4000;
+                    break;
+                case 8:
+                    Talk(TALK_CID_SYLVANAS_YOUR_DAUGHTER, playerGuid);
+                    next = 7000;
+                    break;
+                case 9:
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_LORNA, playerGuid);
+                    next = 4000;
+                    break;
+                case 10:
+                    Talk(TALK_CID_SYLVANAS_NOTHING_YET, playerGuid);
+                    next = 3000;
+                    break;
+                case 11:
+                    Talk(TALK_CID_SYLVANAS_A_CHOICE, playerGuid);
+                    next = 5000;
+                    break;
+                case 12:
+                    Talk(TALK_CID_SYLVANAS_LIFE_OF_LORNA, playerGuid);
+                    next = 5000;
+                    break;
+                case 13:
+                    Talk(TALK_CID_SYLVANAS_CHOOSE_WISELY, playerGuid);
+                    next = 6000;
+                    break;
+                case EVENT_CITIES_BRING_HER:
+                {
+                    // AICast Godfrey+ Summon and its Silverpine Finale Master Summon Script (Godfrey+), done directly. Godfrey carries
+                    // Lorna, who has no summon spell, on his one seat (vehicle 1170).
+                    Talk(TALK_CID_SYLVANAS_BRING_HER, playerGuid);
+                    SummonActor(player, CID_GODFREY, CitiesGodfreyArrival);
+                    SummonActor(player, CID_WALDEN, CitiesWaldenArrival);
+                    SummonActor(player, CID_ASHBURY, CitiesAshburyArrival);
+                    if (Creature* summonedGodfrey = Actor(CID_GODFREY))
+                        if (TempSummon* lorna = player->SummonCreature(NPC_LORNA_CITIES_IN_DUST, summonedGodfrey->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN, 0, 0, playerGuid))
+                        {
+                            _actorGUIDs[CID_LORNA] = lorna->GetGUID();
+                            lorna->EnterVehicle(summonedGodfrey, SEAT_GODFREY_LORNA);
+                        }
+                    MoveActor(CID_GODFREY, CitiesGodfreySpot);
+                    MoveActor(CID_WALDEN, CitiesWaldenSpot);
+                    MoveActor(CID_ASHBURY, CitiesAshburySpot);
+                    next = 14000;
+                    break;
+                }
+                case EVENT_CITIES_GODFREY_ARRIVED:
+                    EnsureArrived(CID_GODFREY, CitiesGodfreySpot);
+                    EnsureArrived(CID_WALDEN, CitiesWaldenSpot);
+                    EnsureArrived(CID_ASHBURY, CitiesAshburySpot);
+                    FaceActor(CID_GODFREY, CID_CROWLEY);
+                    FaceActor(CID_WALDEN, CID_CROWLEY);
+                    FaceActor(CID_ASHBURY, CID_CROWLEY);
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_OLD_FRIEND, playerGuid);
+                    next = 3000;
+                    break;
+                case 16:
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_MAGGOT, playerGuid);
+                    next = 4000;
+                    break;
+                case 17:
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_RETREAT, playerGuid);
+                    next = 6000;
+                    break;
+                case 18:
+                    // Bloodfang will not have it and runs back to Gilneas
+                    ActorTalk(CID_BLOODFANG, TALK_CID_BLOODFANG_CANT_BE_SERIOUS, playerGuid);
+                    MoveActor(CID_BLOODFANG, CitiesGilneasRetreat);
+                    DespawnActor(CID_BLOODFANG, 10000);
+                    next = 4000;
+                    break;
+                case 19:
+                    Talk(TALK_CID_SYLVANAS_RELEASE_HER, playerGuid);
+                    next = 3000;
+                    break;
+                case 20:
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_OF_COURSE, playerGuid);
+                    if (Creature* lorna = Actor(CID_LORNA))
+                    {
+                        lorna->ExitVehicle();
+                        MoveActor(CID_LORNA, CitiesLornaSpot);
+                    }
+                    next = 4000;
+                    break;
+                case 21:
+                    Talk(TALK_CID_SYLVANAS_LEAVE_HERE, playerGuid);
+                    next = 4000;
+                    break;
+                case 22:
+                    Talk(TALK_CID_SYLVANAS_LORDAERON_BELONGS, playerGuid);
+                    next = 4000;
+                    break;
+                case 23:
+                    // Crowley takes his daughter home
+                    ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_FORGIVE_ME, playerGuid);
+                    MoveActor(CID_CROWLEY, CitiesGilneasRetreat);
+                    MoveActor(CID_LORNA, CitiesGilneasRetreat);
+                    DespawnActor(CID_CROWLEY, 12000);
+                    DespawnActor(CID_LORNA, 12000);
+                    next = 6000;
+                    break;
+                case 24:
+                    // She turns to her army
+                    me->SetFacingTo(0.0f);
+                    Talk(TALK_CID_SYLVANAS_VICTORIOUS, playerGuid);
+                    next = 3000;
+                    break;
+                case EVENT_CITIES_EXECUTION:
+                    if (godfrey)
+                    {
+                        godfrey->SetFacingToObject(me);
+                        godfrey->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_RIFLE);
+                        godfrey->CastSpell(me, SPELL_EXECUTION, true);
+                    }
+                    // She falls even if the shot could not hit her
+                    if (!me->HasAura(SPELL_PERMANENT_FEIGN_DEATH))
+                        me->CastSpell(me, SPELL_PERMANENT_FEIGN_DEATH, true);
+                    Talk(TALK_CID_SYLVANAS_DIES, playerGuid);
+                    next = 3000;
+                    break;
+                case 26:
+                    if (cromush)
+                        cromush->SetFacingToObject(godfreyOrMe);
+                    ActorTalk(CID_CROMUSH, TALK_CID_CROMUSH_WHAT_HAVE_YOU_DONE, playerGuid);
+                    next = 3000;
+                    break;
+                case 27:
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_LONG_AGO, playerGuid);
+                    next = 5000;
+                    break;
+                case 28:
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_BELONGS_TO_ME, playerGuid);
+                    next = 4000;
+                    break;
+                case EVENT_CITIES_FIGHT:
+                    // The fight is played, not fought: the actors can't be hurt and the player stays out of it
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_JOIN_YOUR_MISTRESS, playerGuid);
+                    if (cromush)
+                    {
+                        cromush->SetFacingToObject(godfreyOrMe);
+                        cromush->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_READY1H);
+                    }
+                    for (uint8 i : { CID_GODFREY, CID_WALDEN, CID_ASHBURY })
+                        if (Creature* traitor = Actor(i))
+                        {
+                            if (cromush)
+                                traitor->SetFacingToObject(cromush);
+                            traitor->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, i == CID_GODFREY ? EMOTE_STATE_READY_RIFLE : EMOTE_STATE_READY1H);
+                        }
+                    for (uint8 i : { CID_ARTHURA, CID_AGATHA, CID_DASCHLA })
+                        if (Creature* valkyr = Actor(i))
+                            valkyr->CastSpell(valkyr, SPELL_SHIELD_OF_THE_VALKYR, true);
+                    next = 2000;
+                    break;
+                case 30:
+                case 31:
+                case 32:
+                    if (cromush)
+                        cromush->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    if (godfrey)
+                        godfrey->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_RIFLE);
+                    for (uint8 i : { CID_WALDEN, CID_ASHBURY })
+                        if (Creature* traitor = Actor(i))
+                            traitor->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    next = 2000;
+                    break;
+                case EVENT_CITIES_FALL_BACK:
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_FALL_BACK, playerGuid);
+                    if (cromush)
+                        cromush->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+                    for (uint8 i : { CID_GODFREY, CID_WALDEN, CID_ASHBURY })
+                    {
+                        if (Creature* traitor = Actor(i))
+                            traitor->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+                        MoveActor(i, CitiesShadowfangFlight);
+                    }
+                    next = 3000;
+                    break;
+                case 34:
+                    ActorTalk(CID_GODFREY, TALK_CID_GODFREY_QUIVER, playerGuid);
+                    for (uint8 i : { CID_GODFREY, CID_WALDEN, CID_ASHBURY })
+                        DespawnActor(i, 8000);
+                    next = 4000;
+                    break;
+                case 35:
+                    // Cromush kneels at her side
+                    if (cromush)
+                    {
+                        cromush->SetFacingToObject(me);
+                        cromush->SetStandState(UNIT_STAND_STATE_KNEEL);
+                    }
+                    ActorTalk(CID_CROMUSH, TALK_CID_CROMUSH_FIX_HER, playerGuid);
+                    next = 4000;
+                    break;
+                case 36:
+                    ActorTalk(CID_AGATHA, TALK_CID_AGATHA_BOUND_TO_HER, playerGuid);
+                    next = 4000;
+                    break;
+                case 37:
+                    ActorTalk(CID_ARTHURA, TALK_CID_ARTHURA_DESTROY_US, playerGuid);
+                    next = 4000;
+                    break;
+                case 38:
+                    ActorTalk(CID_DASCHLA, TALK_CID_DASCHLA_SACRED_DUTY, playerGuid);
+                    next = 5000;
+                    break;
+                case 39:
+                    ActorTalk(CID_ARTHURA, TALK_CID_ARTHURA_LET_IT_BE_DONE, playerGuid);
+                    next = 2000;
+                    break;
+                case EVENT_CITIES_RAISE:
+                    for (uint8 i : { CID_ARTHURA, CID_AGATHA, CID_DASCHLA })
+                        if (Creature* valkyr = Actor(i))
+                        {
+                            valkyr->SetFacingToObject(me);
+                            valkyr->CastSpell(valkyr, SPELL_RAISE_FORSAKEN_CITIES_IN_DUST, false);
+                        }
+                    next = 8000;
+                    break;
+                case EVENT_CITIES_SACRIFICE:
+                    // The val'kyr give their lives for hers
+                    for (uint8 i : { CID_ARTHURA, CID_AGATHA, CID_DASCHLA })
+                        if (Creature* valkyr = Actor(i))
+                        {
+                            valkyr->Kill(valkyr, false);
+                            valkyr->DespawnOrUnsummon(6000);
+                        }
+                    BeginRisingFromFeignDeath(me);
+                    if (cromush)
+                        cromush->SetStandState(UNIT_STAND_STATE_STAND);
+                    next = 3000;
+                    break;
+                case 42:
+                    me->SetStandState(UNIT_STAND_STATE_STAND);
+                    me->SetFacingToObject(player);
+                    Talk(TALK_CID_SYLVANAS_ONLY_DARKNESS, playerGuid);
+                    next = 4000;
+                    break;
+                case 43:
+                    Talk(TALK_CID_SYLVANAS_BRILLIANT_LIGHT, playerGuid);
+                    next = 8000;
+                    break;
+                case 44:
+                    Talk(TALK_CID_SYLVANAS_VALKYR_FUTURE, playerGuid);
+                    next = 6000;
+                    break;
+                case 45:
+                    Talk(TALK_CID_SYLVANAS_NEVER_STOP, playerGuid);
+                    next = 4000;
+                    break;
+                case EVENT_CITIES_CREDIT:
+                    // Cities in Dust (85952) targets her master, the player; the credit is given directly so it does not depend on the
+                    // spell reaching them. Sylvanas and Cromush of the Battlefront (46124, 46125) take the actors'
+                    // place (phase 198, ~100 ms after the credit); the actors leave at once, so they and the Battlefront's two are
+                    // not seen on the same spots.
+                    _credited = true;
+                    player->KilledMonsterCredit(NPC_CITIES_IN_DUST_QUEST_CREDIT);
+                    EndEvent(player);
+                    return;
+                default:
+                    break;
+            }
+
+            if (next)
+                _events.ScheduleEvent(eventId + 1, next);
+        }
+    }
+
+private:
+    Creature* Actor(uint8 index) const
+    {
+        return ObjectAccessor::GetCreature(*me, _actorGUIDs[index]);
+    }
+
+    void FindActor(Player* player, uint8 index)
+    {
+        if (Creature* actor = FindOwnSummon(player, CitiesInDustActorEntries[index], 200.0f))
+            _actorGUIDs[index] = actor->GetGUID();
+    }
+
+    // Crowley, Bloodfang and Godfrey's men come from beyond the wall, personal to the player
+    void SummonActor(Player* player, uint8 index, Position const& arrival)
+    {
+        if (Creature* old = Actor(index))
+            old->DespawnOrUnsummon();
+
+        Position const ground = CitiesGroundPos(me->GetMap(), arrival);
+        if (TempSummon* actor = player->SummonCreature(CitiesInDustActorEntries[index], ground, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID()))
+            _actorGUIDs[index] = actor->GetGUID();
+    }
+
+    void ActorTalk(uint8 index, uint8 textId, ObjectGuid const& playerGuid)
+    {
+        if (Creature* actor = Actor(index))
+            if (actor->IsAIEnabled)
+                actor->AI()->Talk(textId, playerGuid);
+    }
+
+    void MoveActor(uint8 index, Position const& pos)
+    {
+        if (Creature* actor = Actor(index))
+        {
+            actor->SetWalk(false);
+            actor->GetMotionMaster()->Clear(false);
+            actor->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), pos), true);
+        }
+    }
+
+    // Godfrey's men and the Gilneans come from beyond the Greymane Wall, and their path through it can fail (on MoP two of the three
+    // traitors never arrived, so nobody shot Sylvanas). Whoever is not on their spot when the scene needs them is put there (a
+    // passenger, Lorna on Godfrey, goes along with the vehicle).
+    void EnsureArrived(uint8 index, Position const& spot)
+    {
+        Creature* actor = Actor(index);
+        if (!actor)
+            return;
+
+        Position const ground = CitiesGroundPos(me->GetMap(), spot);
+        if (actor->GetExactDist2d(ground.GetPositionX(), ground.GetPositionY()) <= 4.0f)
+            return;
+
+        actor->GetMotionMaster()->Clear(false);
+        actor->NearTeleportTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), actor->GetOrientation());
+    }
+
+    void FaceMe(uint8 index)
+    {
+        if (Creature* actor = Actor(index))
+            actor->SetFacingToObject(me);
+    }
+
+    void FaceActor(uint8 index, uint8 targetIndex)
+    {
+        if (Creature* actor = Actor(index))
+            if (Creature* target = Actor(targetIndex))
+                actor->SetFacingToObject(target);
+    }
+
+    void DespawnActor(uint8 index, uint32 delay)
+    {
+        if (Creature* actor = Actor(index))
+            actor->DespawnOrUnsummon(delay);
+    }
+
+    // Splits the route into short steps, so that each one finds a ground path, at the ground height under it
+    void BuildRoute()
+    {
+        _route.clear();
+        _routeNodes.clear();
+
+        Position from = me->GetPosition();
+        for (uint8 node = 0; node < CitiesInDustRouteSize; ++node)
+        {
+            Position const& to = CitiesInDustRoute[node];
+            float dist = from.GetExactDist2d(to.GetPositionX(), to.GetPositionY());
+            uint32 steps = std::max<uint32>(1, uint32(std::ceil(dist / CitiesInDustMaxStep)));
+            for (uint32 i = 1; i <= steps; ++i)
+            {
+                float t = float(i) / float(steps);
+                Position step(from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * t,
+                    from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * t,
+                    from.GetPositionZ() + (to.GetPositionZ() - from.GetPositionZ()) * t);
+                _route.push_back(CitiesGroundPos(me->GetMap(), step));
+                _routeNodes.push_back(node);
+            }
+            from = to;
+        }
+    }
+
+    void StartMarch(Player* player)
+    {
+        for (uint8 i : { CID_CROMUSH, CID_ARTHURA, CID_AGATHA, CID_DASCHLA })
+            FindActor(player, i);
+
+        if (!Actor(CID_CROMUSH) || !Actor(CID_ARTHURA) || !Actor(CID_AGATHA) || !Actor(CID_DASCHLA))
+        {
+            if (++_startTries < 5)
+                _events.ScheduleEvent(EVENT_CITIES_START, 1000);
+            else
+            {
+                TC_LOG_ERROR("scripts", "npc_silverpine_sylvanas_cities_in_dust: player %u has no Cromush or val'kyr, Cities in Dust ends",
+                    player->GetGUIDLow());
+                EndEvent(player);
+            }
+            return;
+        }
+
+        // Her army marches with her (her followers are not her guardians: they run when she runs, ab2601de)
+        float const angles[] = { float(M_PI * 3 / 4), float(M_PI / 2), float(M_PI * 3 / 2), float(M_PI) };
+        uint8 const followers[] = { CID_CROMUSH, CID_ARTHURA, CID_AGATHA, CID_DASCHLA };
+        for (uint8 i = 0; i < 4; ++i)
+            if (Creature* follower = Actor(followers[i]))
+            {
+                follower->GetMotionMaster()->Clear(false);
+                follower->GetMotionMaster()->MoveFollow(me, 3.0f, angles[i]);
+            }
+
+        // She marches at a player's run speed (her template's 1.14286 outran a player on foot, so the march stopped and started
+        // every 15-20 s); Song of Sylvanas speeds both alike
+        me->SetSpeed(MOVE_RUN, 1.0f);
+
+        DoCast(me, SPELL_SONG_OF_SYLVANAS, true);
+        Talk(TALK_CID_SYLVANAS_ONWARD, player->GetGUID());
+
+        _marching = true;
+        MoveTo(0);
+    }
+
+    // Each step is a pathed move, started before the previous one ends; the march waits for a player left behind
+    void UpdateMarch(Player* player)
+    {
+        float const playerDist = me->GetExactDist2d(player);
+        if (_waiting)
+        {
+            if (playerDist < CitiesInDustResumeDistance)
+            {
+                _waiting = false;
+                MoveTo(_routePoint);
+            }
+            return;
+        }
+
+        if (playerDist > CitiesInDustWaitDistance)
+        {
+            _waiting = true;
+            me->GetMotionMaster()->Clear(false);
+            me->StopMoving();
+            return;
+        }
+
+        bool const lastPoint = _routePoint + 1 >= _route.size();
+        float const dist = me->GetExactDist2d(_route[_routePoint].GetPositionX(), _route[_routePoint].GetPositionY());
+        bool const moving = me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+
+        if (lastPoint)
+        {
+            if (!moving)
+                ArriveAtWall();
+        }
+        else if (dist < CitiesInDustStepLead || !moving)
+            MoveTo(_routePoint + 1);
+    }
+
+    void MoveTo(uint32 routePoint)
+    {
+        if (routePoint > 0 && routePoint != _routePoint && _routeNodes[routePoint] != _routeNodes[routePoint - 1])
+            NodeReached(_routeNodes[routePoint - 1]);
+
+        _routePoint = routePoint;
+        me->GetMotionMaster()->MovePoint(POINT_CITIES_ROUTE + _routePoint, _route[_routePoint], true);
+    }
+
+    // Her demands across the Battlefront
+    void NodeReached(uint8 node)
+    {
+        switch (node)
+        {
+            case 2: Talk(TALK_CID_SYLVANAS_CITIES_IN_DUST, _playerGUID); break;
+            case 3: Talk(TALK_CID_SYLVANAS_SURRENDER, _playerGUID); break;
+            case 4: Talk(TALK_CID_SYLVANAS_SCURRY, _playerGUID); break;
+            case 5: Talk(TALK_CID_SYLVANAS_GREYMANE_WALL, _playerGUID); break;
+            default: break;
+        }
+    }
+
+    void ArriveAtWall()
+    {
+        _marching = false;
+        me->RemoveAurasDueToSpell(SPELL_SONG_OF_SYLVANAS);
+
+        MoveActor(CID_CROMUSH, CitiesCromushSpot);
+        if (Creature* arthura = Actor(CID_ARTHURA))
+            arthura->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesArthuraSpot, CitiesValkyrHoverHeight), false);
+        if (Creature* agatha = Actor(CID_AGATHA))
+            agatha->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesAgathaSpot, CitiesValkyrHoverHeight), false);
+        if (Creature* daschla = Actor(CID_DASCHLA))
+            daschla->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesDaschlaSpot, CitiesValkyrHoverHeight), false);
+
+        _events.ScheduleEvent(EVENT_CITIES_SCENE, 2000);
+    }
+
+    void EndEvent(Player* player)
+    {
+        _ended = true;
+        _marching = false;
+        _events.Reset();
+
+        if (player)
+        {
+            for (uint32 spellId : { SPELL_SUMMON_SYLVANAS_CITIES_IN_DUST, SPELL_SUMMON_CROMUSH_CITIES_IN_DUST, SPELL_SUMMON_ARTHURA_CITIES_IN_DUST,
+                SPELL_SUMMON_AGATHA_CITIES_IN_DUST, SPELL_SUMMON_DASCHLA_CITIES_IN_DUST })
+                player->RemoveAurasDueToSpell(spellId);
+        }
+
+        for (ObjectGuid const& guid : _actorGUIDs)
+            if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+                actor->DespawnOrUnsummon();
+        me->DespawnOrUnsummon();
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    ObjectGuid _actorGUIDs[CID_ACTOR_COUNT];
+    std::vector<Position> _route;
+    std::vector<uint8> _routeNodes;
+    uint32 _routePoint;
+    uint32 _startTries;
+    bool _marching;
+    bool _waiting;
+    bool _credited;
+    bool _ended;
+};
+
+// 46027 - Commander Lorna Crowley, 46028 - Lord Godfrey, 46029 - Lord Walden, 46030 - Baron Ashbury, 46031 - High Warlord Cromush,
+// 46032 - Arthura, 46033 - Daschla, 46034 - Agatha, 46035 - Packleader Ivar Bloodfang, 46036 - Lord Darius Crowley
+// The other actors of Cities in Dust, played by Sylvanas; they leave with her (or when their player is gone)
+struct npc_silverpine_cities_in_dust_actor : public ScriptedAI
+{
+    npc_silverpine_cities_in_dust_actor(Creature* creature) : ScriptedAI(creature), _checkTimer(3000) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _summonerGUID = summoner->GetGUID();
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        if (me->GetEntry() == NPC_ARTHURA_CITIES_IN_DUST || me->GetEntry() == NPC_DASCHLA_CITIES_IN_DUST || me->GetEntry() == NPC_AGATHA_CITIES_IN_DUST)
+        {
+            me->SetCanFly(true);
+            me->SetDisableGravity(true);
+        }
+    }
+
+    // Sylvanas moves them; a guardian's evade would send it back to the player
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = 1000;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _summonerGUID);
+        if (!player || !FindOwnSummon(player, NPC_SYLVANAS_CITIES_IN_DUST, 200.0f))
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    ObjectGuid _summonerGUID;
+    uint32 _checkTimer;
+};
+
+// 45617 - Lady Sylvanas Windrunner (the Forsaken Front, after Rise, Godfrey)
+// Gives Taking the Battlefront and Cities in Dust; told that the player is ready (gossip menu 11823, while Cities in Dust is in
+// progress), she summons her march across the Battlefront (Summon Sylvanas). Choosing it again after the march was cut short starts
+// it again.
+struct npc_silverpine_sylvanas_forsaken_front_finale : public ScriptedAI
+{
+    npc_silverpine_sylvanas_forsaken_front_finale(Creature* creature) : ScriptedAI(creature) { }
+
+    void sGossipSelect(Player* player, uint32 menuId, uint32 /*gossipListId*/) override
+    {
+        if (menuId != GOSSIP_MENU_SYLVANAS_FORSAKEN_FRONT)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+
+        if (player->GetQuestStatus(QUEST_CITIES_IN_DUST) != QUEST_STATUS_INCOMPLETE || !player->IsAlive() || player->GetVehicle())
+            return;
+
+        if (!FindOwnSummon(player, NPC_SYLVANAS_CITIES_IN_DUST, 200.0f))
+            player->CastSpell(player, SPELL_SUMMON_SYLVANAS_CITIES_IN_DUST, true);
+    }
+};
+
 void AddSC_silverpine_battlefront()
 {
     RegisterAuraScript(spell_silverpine_battlefront_summon_master_aura);
+    RegisterAuraScript(spell_silverpine_song_of_sylvanas);
+    RegisterSpellScript(spell_silverpine_execution);
+    RegisterSpellScript(spell_silverpine_raise_forsaken_cities_in_dust);
+    RegisterCreatureAI(npc_silverpine_sylvanas_cities_in_dust);
+    RegisterCreatureAI(npc_silverpine_cities_in_dust_actor);
+    RegisterCreatureAI(npc_silverpine_sylvanas_forsaken_front_finale);
 }
