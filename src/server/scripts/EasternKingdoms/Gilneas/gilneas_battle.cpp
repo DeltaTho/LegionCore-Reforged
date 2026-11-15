@@ -72,6 +72,8 @@ namespace GilneasBattle
         SPELL_SHOOT_LIAM                    = 72116,    // 8,000,000 damage, TARGET_UNIT_NEARBY_ENTRY (condition -> 38218)
         SPELL_GREYMANE_TRANSFORM_FX         = 86141,
         SPELL_KNEEL                         = 68442,
+        SPELL_LIAM_SHOOT                    = 6660,     // Liam's creature_template_spell rows (Legion), lost to the C++ AI
+        SPELL_LIAM_MULTI_SHOT               = 31942,
 
         PHASEMASK_BATTLE                    = 262144,
         MILITIA_COUNT                       = 30,
@@ -650,12 +652,37 @@ struct npc_prince_liam_greymane_battle : public ScriptedAI
         if (!UpdateVictim())
             return;
 
+        // Liam's own shots (Legion's template spells for 38218; SmartAI/C++ AIs don't cast them by themselves).
+        if (_shotMs <= diff)
+        {
+            Unit* victim = me->getVictim();
+            if (victim && !me->HasUnitState(UNIT_STATE_CASTING))
+            {
+                if (_multiShotMs <= diff)
+                {
+                    DoCast(victim, SPELL_LIAM_MULTI_SHOT);
+                    _multiShotMs = urand(9000, 14000);
+                }
+                else if (!me->IsWithinMeleeRange(victim))
+                    DoCast(victim, SPELL_LIAM_SHOOT);
+            }
+            _shotMs = 2000;
+        }
+        else
+            _shotMs -= diff;
+        if (_multiShotMs > diff)
+            _multiShotMs -= diff;
+        else
+            _multiShotMs = 0;
+
         DoMeleeAttackIfReady();
     }
 
 private:
     TaskScheduler _scheduler;
     SummonList _summons;
+    uint32 _shotMs = 2000;
+    uint32 _multiShotMs = 6000;
     ObjectGuid _sylvanasGuid;
     ObjectGuid _gennGuid;
     ObjectGuid _crowleyGuid;
