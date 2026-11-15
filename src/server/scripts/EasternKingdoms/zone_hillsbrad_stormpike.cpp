@@ -31,6 +31,7 @@
 #include "Vehicle.h"
 #include "TemporarySummon.h"
 #include "ObjectAccessor.h"
+#include "SpellScript.h"
 #include "zone_hillsbrad_scene.h"
 
 /*######
@@ -259,17 +260,37 @@ private:
 };
 
 /*######
-## High Warlord Cromush: March of the Stormpike (28506)
+## High Warlord Cromush: March of the Stormpike (28506), Stormpike Apocalypse (28616)
 ######*/
 
 enum StormpikeScenes
 {
     QUEST_MARCH_OF_THE_STORMPIKE                = 28506,
+    QUEST_STORMPIKE_APOCALYPSE                  = 28616,
 
+    NPC_HIGH_WARLORD_CROMUSH                    = 48545,
     NPC_TARREN_MILL_CAMERA                      = 48696,
+    NPC_STORMPIKE_APOCALYPSE_CAMERA             = 49152,
+    NPC_GOBLIN_POCKET_NUKE_GAVINS_NAZE          = 49153,
+    NPC_GOBLIN_POCKET_NUKE_THE_HEADLAND         = 49168,
+    NPC_GOBLIN_POCKET_NUKE_CORRAHNS_DAGGER      = 49169,
+    NPC_GOBLIN_POCKET_NUKE_SOFERAS_NAZE         = 49171,
+    NPC_MAGRUDER                                = 49165,
+    NPC_LIEUTENANT_JAN_LAGRAVE                  = 49166,
 
     SPELL_SUMMON_TARREN_MILL_CAMERA             = 90713,
     SPELL_CANCEL_CINEMATIC_MARCH                = 90711,
+    SPELL_SUMMON_STORMPIKE_APOCALYPSE           = 91608,
+    SPELL_CANCEL_CINEMATIC_APOCALYPSE           = 91607,
+    SPELL_GLOBAL_THERMONUCLEAR_WAR              = 91617,
+
+    // Cromush's groups 20-26 are the Southshore section's (Heroes of the Horde!)
+    TALK_CROMUSH_HILLSBRAD_IS_OURS              = 10,
+
+    TALK_LAGRAVE_DEFUSE                         = 0,
+    TALK_MAGRUDER_WHAT_IS_THIS                  = 0,
+    TALK_MAGRUDER_WIRES                         = 1,
+    TALK_MAGRUDER_RUN                           = 2,
 
     // Tarren Mill Camera: the narration, in order
     TALK_MARCH_FIRST                            = 0,
@@ -285,14 +306,42 @@ enum StormpikeScenes
     SEAT_MARCH_THE_HEADLAND                     = 2,
     SEAT_MARCH_GAVINS_NAZE                      = 3,
 
+    // Seats of Vehicle 1379 (Stormpike Apocalypse Camera); the first, Gavin's Naze, is where the ride aura puts the rider
+    SEAT_APOCALYPSE_THE_HEADLAND                = 1,
+    SEAT_APOCALYPSE_CORRAHNS_DAGGER             = 2,
+    SEAT_APOCALYPSE_SOFERAS_NAZE                = 3,
+
+    POINT_APOCALYPSE_GAVINS_NAZE                = 1,
+    POINT_APOCALYPSE_THE_HEADLAND               = 2,
+    POINT_APOCALYPSE_CORRAHNS_DAGGER            = 3,
+    POINT_APOCALYPSE_SOFERAS_NAZE               = 4,
+
     EVENT_MARCH_SECOND_LINE                     = EVENT_SCENE_FIRST,
     EVENT_MARCH_FLY_ON,
-    EVENT_MARCH_END
+    EVENT_MARCH_END,
+
+    EVENT_APOCALYPSE_FLY                        = EVENT_SCENE_FIRST,
+    EVENT_APOCALYPSE_LAGRAVE_DEFUSE,
+    EVENT_APOCALYPSE_MAGRUDER_WHAT_IS_THIS,
+    EVENT_APOCALYPSE_MAGRUDER_WIRES,
+    EVENT_APOCALYPSE_MAGRUDER_RUN,
+    EVENT_APOCALYPSE_GAVINS_NAZE_BLOWS,
+    EVENT_APOCALYPSE_NEXT_NUKE_BLOWS,
+    EVENT_APOCALYPSE_TO_THE_HEADLAND,
+    EVENT_APOCALYPSE_TO_CORRAHNS_DAGGER,
+    EVENT_APOCALYPSE_TO_SOFERAS_NAZE,
+    EVENT_APOCALYPSE_END
 };
 
+// How far the pocket-nukes are seen from (ours, MoP's 400 yd). MoP added it when its last stop was 105 yd from the nuke, past the
+// continents' visibility range (90 yd); the stops are now 25-62 yd from their nukes, so it is insurance: the nukes show while the
+// camera approaches, and a blast is not lost if a stop ends up farther away
+float const PocketNukeVisibilityDistance = 400.0f;
+
 // 48545 - High Warlord Cromush
-// Accepting March of the Stormpike starts its scene (Summon Tarren Mill Camera, cast on the player); talking to him with the quest
-// still open and no camera plays it again. His AI stays Legion's (SmartAI, without the row that completed the quest on accept).
+// Accepting March of the Stormpike or Stormpike Apocalypse starts its scene (Summon Tarren Mill Camera, Summon Stormpike
+// Apocalypse, cast on the player); talking to him with the quest still open and no camera plays it again. His AI stays Legion's
+// (SmartAI, without the row that completed the quest on accept).
 class npc_hillsbrad_high_warlord_cromush : public CreatureScript
 {
 public:
@@ -302,12 +351,15 @@ public:
     {
         if (quest->GetQuestId() == QUEST_MARCH_OF_THE_STORMPIKE)
             StartScene(player, QUEST_MARCH_OF_THE_STORMPIKE, NPC_TARREN_MILL_CAMERA, SPELL_SUMMON_TARREN_MILL_CAMERA);
+        else if (quest->GetQuestId() == QUEST_STORMPIKE_APOCALYPSE)
+            StartScene(player, QUEST_STORMPIKE_APOCALYPSE, NPC_STORMPIKE_APOCALYPSE_CAMERA, SPELL_SUMMON_STORMPIKE_APOCALYPSE);
         return false;
     }
 
     bool OnGossipHello(Player* player, Creature* /*creature*/) override
     {
-        return ReplayScene(player, QUEST_MARCH_OF_THE_STORMPIKE, NPC_TARREN_MILL_CAMERA, SPELL_SUMMON_TARREN_MILL_CAMERA);
+        return ReplayScene(player, QUEST_MARCH_OF_THE_STORMPIKE, NPC_TARREN_MILL_CAMERA, SPELL_SUMMON_TARREN_MILL_CAMERA)
+            || ReplayScene(player, QUEST_STORMPIKE_APOCALYPSE, NPC_STORMPIKE_APOCALYPSE_CAMERA, SPELL_SUMMON_STORMPIKE_APOCALYPSE);
     }
 };
 
@@ -408,6 +460,232 @@ private:
     uint8 _stop;
 };
 
+// Where the player set the pocket-nukes in Breaking the Hand: the four credit bunnies (and Four Fingers Spell Focus objects)
+Position const SoferasNazeNukePos       = { 235.465f, -850.531f, 146.945f, 0.0f };
+Position const CorrahnsDaggerNukePos    = { -26.2726f, -550.632f, 151.308f, 0.0f };
+Position const TheHeadlandNukePos       = { -104.951f, -287.163f, 143.865f, 0.0f };
+Position const GavinsNazeNukePos        = { -104.993f, -69.8663f, 147.112f, 0.0f };
+
+// Cromush's yell once the player is back in Tarren Mill and in front of him (RunReturnHook waits for the teleport), as on MoP and
+// the wiki. He is a world NPC: a plain yell would reach every player around, so it is sent to the returning player alone
+// (TalkToPlayer of a yell row). Not for a player who abandoned the quest during the scene (the hook runs anyway).
+static void CromushHillsbradIsOurs(Player* player)
+{
+    if (player->GetQuestStatus(QUEST_STORMPIKE_APOCALYPSE) != QUEST_STATUS_COMPLETE)
+        return;
+
+    if (Creature* cromush = player->FindNearestCreature(NPC_HIGH_WARLORD_CROMUSH, 30.0f))
+        TalkToPlayer(cromush, TALK_CROMUSH_HILLSBRAD_IS_OURS, player);
+}
+
+// 49152 - Stormpike Apocalypse Camera
+// Summoned on the player with phase 364 (Stormpike Apocalypse Camera). The actors are those of the 5.4.8 summon spells, done
+// directly: Magruder (Summon Magruder) and Lieutenant Jan Lagrave (Summon Pixin) at the pocket-nuke on Gavin's Naze (Summon
+// Goblin Pocket Nuke), and one pocket-nuke on each of the other fingers. The camera flies to Gavin's Naze, where Lagrave asks
+// Magruder to defuse the nuke and Magruder runs; the nuke goes off (Global Thermonuclear War), and the camera pulls back over
+// the Headland, Corrahn's Dagger and Sofera's Naze, stopping at each to watch its nuke go off. Cancel Cinematic puts the player back
+// in front of Cromush and completes the quest, and Cromush tells the player "LOK'TAR! HILLSBRAD IS OURS!". The path is ours: each
+// leg is one curve (FlyCurve), 19 yd or more above the ground once off the first rise, arriving at most 73 yd from the nuke
+// (checked on MoP against the extracted maps and vmaps). Where the camera looks is not the vehicle's facing: Vehicle 1379 has four
+// seats, one per finger, and each seat's CameraMode ("Stormpike Apocalypse Camera 01-04") holds the view on a fixed point within a
+// few yards of that finger's nuke. The rider changes seat as each leg starts.
+struct npc_hillsbrad_stormpike_apocalypse_camera : public npc_hillsbrad_scene_camera
+{
+    npc_hillsbrad_stormpike_apocalypse_camera(Creature* creature) : npc_hillsbrad_scene_camera(creature, QUEST_STORMPIKE_APOCALYPSE,
+        SPELL_CANCEL_CINEMATIC_APOCALYPSE, 5.0f)
+    {
+        _liftHeight = 7.0f;
+        _returnHook = &CromushHillsbradIsOurs;
+    }
+
+    void Start(Player* /*player*/) override
+    {
+        _nukeGUIDs[0] = SummonNuke(NPC_GOBLIN_POCKET_NUKE_GAVINS_NAZE, GavinsNazeNukePos);
+        _nukeGUIDs[1] = SummonNuke(NPC_GOBLIN_POCKET_NUKE_THE_HEADLAND, TheHeadlandNukePos);
+        _nukeGUIDs[2] = SummonNuke(NPC_GOBLIN_POCKET_NUKE_CORRAHNS_DAGGER, CorrahnsDaggerNukePos);
+        _nukeGUIDs[3] = SummonNuke(NPC_GOBLIN_POCKET_NUKE_SOFERAS_NAZE, SoferasNazeNukePos);
+
+        // Bent over the nuke, on the platform where it stands (ours)
+        if (Creature* magruder = SummonActor(NPC_MAGRUDER, { -102.0f, -72.5f, 147.0f, 0.0f }))
+        {
+            magruder->SetFacingTo(magruder->GetAngle(&GavinsNazeNukePos));
+            _magruderGUID = magruder->GetGUID();
+        }
+        if (Creature* lagrave = SummonActor(NPC_LIEUTENANT_JAN_LAGRAVE, { -107.5f, -72.5f, 147.0f, 0.0f }))
+        {
+            lagrave->SetFacingTo(lagrave->GetAngle(&GavinsNazeNukePos));
+            _lagraveGUID = lagrave->GetGUID();
+        }
+
+        _events.ScheduleEvent(EVENT_APOCALYPSE_FLY, 1s);
+    }
+
+    void SceneEvent(uint32 eventId, Player* player) override
+    {
+        Creature* magruder = GetActor(_magruderGUID);
+        Creature* lagrave = GetActor(_lagraveGUID);
+
+        switch (eventId)
+        {
+            case EVENT_APOCALYPSE_FLY:
+                FlyCurve(POINT_APOCALYPSE_GAVINS_NAZE,
+                {
+                    { -5.0f, -890.0f, 100.0f },
+                    { -60.0f, -600.0f, 200.0f },
+                    { -100.0f, -330.0f, 195.0f },
+                    { -95.0f, -140.0f, 175.0f },
+                    { -93.0f, -92.0f, 158.0f }
+                }, 6.0f);
+                break;
+            case EVENT_APOCALYPSE_LAGRAVE_DEFUSE:
+                if (lagrave)
+                    SceneTalk(lagrave, TALK_LAGRAVE_DEFUSE);
+                _events.ScheduleEvent(EVENT_APOCALYPSE_MAGRUDER_WHAT_IS_THIS, 4s);
+                break;
+            case EVENT_APOCALYPSE_MAGRUDER_WHAT_IS_THIS:
+                if (magruder)
+                    SceneTalk(magruder, TALK_MAGRUDER_WHAT_IS_THIS);
+                _events.ScheduleEvent(EVENT_APOCALYPSE_MAGRUDER_WIRES, 4s);
+                break;
+            case EVENT_APOCALYPSE_MAGRUDER_WIRES:
+                if (magruder)
+                    SceneTalk(magruder, TALK_MAGRUDER_WIRES);
+                _events.ScheduleEvent(EVENT_APOCALYPSE_MAGRUDER_RUN, 6s);
+                break;
+            case EVENT_APOCALYPSE_MAGRUDER_RUN:
+                if (magruder)
+                {
+                    SceneTalk(magruder, TALK_MAGRUDER_RUN);
+                    magruder->SetWalk(false);
+                    magruder->GetMotionMaster()->MovePoint(0, -95.0f, -45.0f, 142.0f);
+                }
+                if (lagrave)
+                {
+                    lagrave->SetWalk(false);
+                    lagrave->GetMotionMaster()->MovePoint(0, -110.0f, -45.0f, 145.0f);
+                }
+                _events.ScheduleEvent(EVENT_APOCALYPSE_GAVINS_NAZE_BLOWS, 2s);
+                break;
+            case EVENT_APOCALYPSE_GAVINS_NAZE_BLOWS:
+                Detonate(0);
+                _events.ScheduleEvent(EVENT_APOCALYPSE_TO_THE_HEADLAND, 3s);
+                break;
+            case EVENT_APOCALYPSE_NEXT_NUKE_BLOWS:
+                // Arrived a moment ago, looking at it: it goes off, and the camera stays to watch
+                Detonate(_nextNuke);
+                if (_nextNuke == 1)
+                    _events.ScheduleEvent(EVENT_APOCALYPSE_TO_CORRAHNS_DAGGER, 2500ms);
+                else if (_nextNuke == 2)
+                    _events.ScheduleEvent(EVENT_APOCALYPSE_TO_SOFERAS_NAZE, 2500ms);
+                else
+                    _events.ScheduleEvent(EVENT_APOCALYPSE_END, 5s);
+                break;
+            case EVENT_APOCALYPSE_TO_THE_HEADLAND:
+                ChangeRiderSeat(player, SEAT_APOCALYPSE_THE_HEADLAND);
+                FlyCurve(POINT_APOCALYPSE_THE_HEADLAND, { { -65.0f, -100.0f, 175.0f }, { -62.0f, -170.0f, 205.0f }, { -78.0f, -190.0f, 205.0f }, { -92.0f, -235.0f, 190.0f } }, 6.0f);
+                break;
+            case EVENT_APOCALYPSE_TO_CORRAHNS_DAGGER:
+                ChangeRiderSeat(player, SEAT_APOCALYPSE_CORRAHNS_DAGGER);
+                FlyCurve(POINT_APOCALYPSE_CORRAHNS_DAGGER, { { -100.0f, -300.0f, 205.0f }, { -70.0f, -400.0f, 215.0f }, { -50.0f, -440.0f, 205.0f }, { -38.0f, -490.0f, 190.0f } }, 6.0f);
+                break;
+            case EVENT_APOCALYPSE_TO_SOFERAS_NAZE:
+                ChangeRiderSeat(player, SEAT_APOCALYPSE_SOFERAS_NAZE);
+                FlyCurve(POINT_APOCALYPSE_SOFERAS_NAZE, { { -5.0f, -560.0f, 215.0f }, { 50.0f, -680.0f, 235.0f }, { 95.0f, -800.0f, 235.0f }, { 125.0f, -880.0f, 205.0f }, { 175.0f, -865.0f, 185.0f } }, 6.0f);
+                break;
+            case EVENT_APOCALYPSE_END:
+                Finish();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void Arrived(uint32 pointId, Player* /*player*/) override
+    {
+        switch (pointId)
+        {
+            case POINT_APOCALYPSE_GAVINS_NAZE:
+                FaceTo(GavinsNazeNukePos.GetPositionX(), GavinsNazeNukePos.GetPositionY());
+                _events.ScheduleEvent(EVENT_APOCALYPSE_LAGRAVE_DEFUSE, 1s);
+                break;
+            case POINT_APOCALYPSE_THE_HEADLAND:
+                FaceTo(TheHeadlandNukePos.GetPositionX(), TheHeadlandNukePos.GetPositionY());
+                _nextNuke = 1;
+                _events.ScheduleEvent(EVENT_APOCALYPSE_NEXT_NUKE_BLOWS, 1500ms);
+                break;
+            case POINT_APOCALYPSE_CORRAHNS_DAGGER:
+                FaceTo(CorrahnsDaggerNukePos.GetPositionX(), CorrahnsDaggerNukePos.GetPositionY());
+                _nextNuke = 2;
+                _events.ScheduleEvent(EVENT_APOCALYPSE_NEXT_NUKE_BLOWS, 1500ms);
+                break;
+            case POINT_APOCALYPSE_SOFERAS_NAZE:
+                FaceTo(SoferasNazeNukePos.GetPositionX(), SoferasNazeNukePos.GetPositionY());
+                _nextNuke = 3;
+                _events.ScheduleEvent(EVENT_APOCALYPSE_NEXT_NUKE_BLOWS, 1500ms);
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    // A nuke seen from far away: Legion reads the override in WorldObject::GetSightRange (the player's check) and sends the nuke's
+    // spell to viewers past the visited grid (SendMessageBeyondGrid); the nuke's own visibility update reaches that far only for an
+    // active object (WorldObject::GetVisibilityRange), as creature_template.VisibilityDistance does it (Creature.cpp)
+    ObjectGuid SummonNuke(uint32 entry, Position const& pos)
+    {
+        Creature* nuke = SummonActor(entry, pos);
+        if (!nuke)
+            return ObjectGuid::Empty;
+
+        nuke->SetVisibilityDistanceOverride(PocketNukeVisibilityDistance);
+        nuke->setActive(true);
+        return nuke->GetGUID();
+    }
+
+    // Global Thermonuclear War: its conditions keep it on the nukes and the two engineers
+    void Detonate(uint8 index)
+    {
+        if (Creature* nuke = GetActor(_nukeGUIDs[index]))
+            nuke->CastSpell(nuke, SPELL_GLOBAL_THERMONUCLEAR_WAR, true);
+    }
+
+    ObjectGuid _nukeGUIDs[4];
+    uint8 _nextNuke = 0;
+    ObjectGuid _magruderGUID;
+    ObjectGuid _lagraveGUID;
+};
+
+// 91617 - Global Thermonuclear War
+// An area spell of 15000 damage and a knockback over 99 yd that ignores line of sight. Its conditions keep it on the scene's nukes
+// and engineers, but every player's scene has its own personal ones on the same spots, and Legion's area target check returns the
+// condition result without asking whether the target belongs to the caster's viewer (WorldObjectSpellTargetCheck, Spell.cpp
+// ~10764): a second player's Stormpike Apocalypse within the same minute would have its nukes and engineers blown up by the
+// first player's blasts. A blast hits only the actors of its own camera (summoned by the same camera as the nuke). Ours, as
+// MoP's target check skipped other players' private actors.
+class spell_hillsbrad_global_thermonuclear_war : public SpellScript
+{
+    PrepareSpellScript(spell_hillsbrad_global_thermonuclear_war);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        TempSummon const* nuke = GetCaster() ? GetCaster()->ToTempSummon() : nullptr;
+        ObjectGuid const camera = nuke ? nuke->GetSummonerGUID() : ObjectGuid::Empty;
+        targets.remove_if([camera](WorldObject* target)
+        {
+            Creature const* creature = target->ToCreature();
+            TempSummon const* actor = creature ? creature->ToTempSummon() : nullptr;
+            return camera.IsEmpty() || !actor || actor->GetSummonerGUID() != camera;
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_hillsbrad_global_thermonuclear_war::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_hillsbrad_global_thermonuclear_war::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
 void AddSC_hillsbrad_stormpike()
 {
     new npc_hillsbrad_voggah_deathgrip();
@@ -416,4 +694,6 @@ void AddSC_hillsbrad_stormpike()
     RegisterCreatureAI(npc_hillsbrad_cloned_image);
     new npc_hillsbrad_high_warlord_cromush();
     RegisterCreatureAI(npc_hillsbrad_tarren_mill_camera);
+    RegisterCreatureAI(npc_hillsbrad_stormpike_apocalypse_camera);
+    RegisterSpellScript(spell_hillsbrad_global_thermonuclear_war);
 }
