@@ -234,6 +234,8 @@ void npc_hillsbrad_scene_camera::PassengerBoarded(Unit* passenger, int8 /*seatId
         {
             _changingSeat = false;
             passenger->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+            if (Player* player = passenger->ToPlayer())
+                ForgetSceneSetDown(player);
         }
         return;
     }
@@ -419,6 +421,13 @@ void npc_hillsbrad_scene_camera::ChangeRiderSeat(Player* player, int8 seatId)
     // Unit::ChangeSeat returned without taking the rider off (same seat, no such seat, seat taken): nothing to wait for
     if (player->GetVehicle())
         _changingSeat = false;
+    else
+    {
+        // Until the join event seats the rider again (the player's next update) the rider has no vehicle, and a logout in
+        // that gap (sessions are updated between map ticks) would find no camera in OnLogout and save them in the air:
+        // remember them now, forgotten once seated again (PassengerBoarded)
+        RememberSceneSetDown(player, _questId, _endSpellId);
+    }
 
     // Vehicle::RemovePassenger casts Parachute on a rider with MOVEMENTFLAG_FLYING; nobody got out
     player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
@@ -614,8 +623,9 @@ class spell_hillsbrad_scene_camera_ride : public AuraScript
 // left. Such a player is set down at the scene's end spot, in front of the quest giver who plays it again (ReplayScene).
 //
 // Who is moved is decided on the player's map thread, where the camera is known: at logout (PlayerScript::OnLogout runs after the
-// save and before the vehicle exit, WorldSession.cpp:767) a rider seated in a scene camera, and a rider the camera let out and
-// holds in the air until the end spell (Finish) is remembered with the scene's quest and end spell. At login the remembered
+// save and before the vehicle exit, WorldSession.cpp:767) a rider seated in a scene camera, a rider between the two halves of a
+// seat change (ChangeRiderSeat) and a rider the camera let out and holds in the air until the end spell (Finish) is remembered
+// with the scene's quest and end spell. At login the remembered
 // player, the quest still open, is moved to the end spell's spot (spell_target_position) with Relocate in PlayerScript::
 // OnLoadFromDB, before the client is told where the player is, so no teleport is needed. That hook runs on the world thread
 // while the map runs on its own, so it touches only the player and this list (no grid, no terrain). Nobody standing on the
@@ -631,6 +641,8 @@ static uint32 const HillsbradSetDownQuests[] =
     28600,  // Matters of Loyalty
     28506,  // March of the Stormpike
     28616,  // Stormpike Apocalypse
+    28192,  // No One Here Gets Out Alive (Sludge Fields Camera, end spell 89148)
+    28348,  // Stormpike Rendezvous (Orkus Camera, end spell 89987)
 };
 
 struct HillsbradSceneSetDown

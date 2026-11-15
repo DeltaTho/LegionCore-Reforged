@@ -29,7 +29,9 @@
 // - no creature_template_movement row is needed: Creature::UpdateMovementFlags turns a creature's flight off again on every
 //   update unless its movement data allows flight (Creature.cpp:919-934; it only leaves units moved by a player alone, and a
 //   camera seat does not move the vehicle), so the base's IsSummonedBy gives the camera a flight movement of its own
-//   (KeepAloft: Creature::SetFlightMovement, Creature.cpp:3697). A Flight row (entry, 0, 0, 1, 0, 0, NULL) would do the same.
+//   (KeepAloft: Creature::SetFlightMovement, Creature.cpp:3697). That keeps the template's Ground type: standing on the ground
+//   the camera has gravity back (a Flight row with Ground 0 would keep it off there too), which makes no difference to a
+//   camera that lifts off at once; while it moves, the fly spline carries it.
 // - spell_target_position (no effIndex in Legion) of the scene's end spell: the base sets the player down there. Without it
 //   the end spell's DEST_DB teleport lands on the player where the camera let go, and the player drops from the sky.
 //   Also of the summon spell where it is DEST_DB (89144 and 89971: ImplicitTarget 17; without a row the camera is summoned
