@@ -2396,7 +2396,7 @@ public:
         npc_greymane_horseAI(Creature* creature) : npc_escortAI(creature) {}
 
         uint32 krennansay;
-        bool PlayerOn, KrennanOn;
+        bool PlayerOn, KrennanOn, KrennanCalled;
 
         void AttackStart(Unit* /*who*/) {}
         void EnterCombat(Unit* /*who*/) {}
@@ -2407,6 +2407,7 @@ public:
              krennansay     = 500;//Check every 500ms initially
              PlayerOn       = false;
              KrennanOn      = false;
+             KrennanCalled  = false;
         }
 
         void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
@@ -2470,7 +2471,7 @@ public:
                     player->SetClientControl(me, 0);
             }
 
-            if (KrennanOn) // Do Not yell for help after krennan is on
+            if (KrennanOn || KrennanCalled) // Do Not yell for help after krennan is on; once per rescue
                 return;
 
             if (krennansay <=diff)
@@ -2478,7 +2479,7 @@ public:
                 if (Creature* krennan = me->FindNearestCreature(NPC_KRENNAN_ARANAS_TREE, 70.0f, true))
                 {
                     krennan->AI()->Talk(SAY_NPC_KRENNAN_ARANAS_TREE, player ? player->GetGUID() : ObjectGuid::Empty);
-                    krennansay = urand(4000,7000);//Repeat every 4 to 7 seconds
+                    KrennanCalled = true; // one call per ride: every 4-7 s was a yell flood now that group 0 has its line
                 }
             }
             else
