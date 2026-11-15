@@ -29,8 +29,9 @@
 //  - Lawn of the Dead (28748): freezyas; after two waves Warden Stillwater comes down the lawn himself, raising obelisks.
 //  - Tending the Garden (28751, daily): every plant, two massive waves with abominations.
 //  - A zombie that reaches the end of its lane eats the player's brains: the quest fails, the player is put off the vehicle.
-//    Leaving the seat or dying fails the quest (abandon it and take it again); after a logout, or a quest a party
-//    member shared, Brazie's gossip option starts the game while the quest is in progress.
+//    Leaving the seat or dying fails the quest (abandon it and take it again); after a logout (or a failed summon of the
+//    vehicle), Brazie's gossip option starts the game while the quest is in progress. None of his quests can be shared (no
+//    QUEST_FLAGS_SHARABLE): each party member takes the quest from Brazie and plays their own game.
 //
 // Levels count as TCPP's: 0 the tutorial, 1 Flower Power, 2 Ghouls Hate My Grains, 3 Pumpkin Bomb, 4 Lawn of the Dead.
 //
@@ -2264,7 +2265,7 @@ void StartGame(Player* player)
 }
 
 // 49687 - Brazie the Botanist: accepting any of his quests starts the game (TCPP). Ours: while one of them is in progress
-// without a game (the player logged out or left the area, a party member shared it, the vehicle could not be summoned), his
+// without a game (the player logged out or left the area, the vehicle could not be summoned; his quests cannot be shared), his
 // gossip option starts it again, so the quest need not be abandoned.
 struct npc_brazie_the_botanist : public ScriptedAI
 {
