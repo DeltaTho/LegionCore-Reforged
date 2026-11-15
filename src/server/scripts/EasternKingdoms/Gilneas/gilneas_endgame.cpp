@@ -144,6 +144,7 @@ struct npc_tobias_mistmantle_endgame : public ScriptedAI
     void Reset() override
     {
         _signal = false;
+        _waitTicks = 0;
         _scheduler.CancelAll();
         ScheduleWait();
     }
@@ -174,13 +175,22 @@ struct npc_tobias_mistmantle_endgame : public ScriptedAI
     }
 
 private:
+    // The wait counts only while a 26706 player is near: three waiting lines 20 s apart, then the signal. With nobody on the
+    // quest around, Tobias stays quiet and the count starts again when someone comes (no signals to an empty harbor).
     void ScheduleWait()
     {
+        _waitTicks = 0;
         _scheduler.Schedule(20s, [this](TaskContext context)
         {
-            if (AnyQuestPlayerNear())
-                Talk(GilneasEndgame::SAY_TOBIAS_WAIT);
-            if (context.GetRepeatCounter() < 2)
+            if (!AnyQuestPlayerNear())
+            {
+                _waitTicks = 0;
+                context.Repeat(20s);
+                return;
+            }
+
+            Talk(GilneasEndgame::SAY_TOBIAS_WAIT);
+            if (++_waitTicks < 3)
                 context.Repeat(20s);
             else
                 _scheduler.Schedule(1s, [this](TaskContext /*signal*/) { Signal(); });
@@ -211,6 +221,7 @@ private:
 
     TaskScheduler _scheduler;
     bool _signal = false;
+    uint8 _waitTicks = 0;
     std::unordered_map<ObjectGuid, uint32> _lastEarlyClick;
 };
 
