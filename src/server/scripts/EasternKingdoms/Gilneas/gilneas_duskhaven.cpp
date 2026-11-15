@@ -215,8 +215,124 @@ class spell_gilneas_forcecast_worgen_intro_completion : public SpellScript
     }
 };
 
+// ============================================================================================================
+// 14395 "Gasping for Breath": the watchman rides the player and is saved on the shore.
+// Player sees (Wowpedia "Gasping for Breath", via the MoP fork #483): click a drowning watchman, he climbs onto you,
+// swim him ashore; he thanks you there and the rescue counts. DB2: 68735 "Rescue Drowning Watchman" gives the clicker
+// vehicle id 520 (aura 296) for 180 s; its effect 1 (script effect) hits the watchman.
+// Ported from MoP zone_gilneas.cpp npc_drowning_watchman (fork smoke-tested).
+// ============================================================================================================
+namespace GilneasGaspingForBreath
+{
+    enum
+    {
+        NPC_DROWNING_WATCHMAN_CREDIT    = 36450,
+        SPELL_RESCUE_DROWNING_WATCHMAN  = 68735,
+        SPELL_DROWNING                  = 68730,
+        SPELL_RIDE_VEHICLE_HARDCODED    = 46598,
+        SAY_WATCHMAN_SAVED              = 3,       // Legion's group 3: BT 36417 / 36418 / 36419, one picked at random
+    };
+}
+
+struct npc_drowning_watchman : public ScriptedAI
+{
+    npc_drowning_watchman(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _carrierGuid.Clear();
+        _carriedMs = 0;
+        _saved = false;
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        using namespace GilneasGaspingForBreath;
+
+        if (spell->Id != SPELL_RESCUE_DROWNING_WATCHMAN || !caster || !caster->IsPlayer() || !_carrierGuid.IsEmpty() || _saved)
+            return;
+
+        _carrierGuid = caster->GetGUID();
+        _carriedMs = 0;
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->RemoveAurasDueToSpell(SPELL_DROWNING);
+
+        // The clicker's vehicle kit (aura 296 of the same spell) comes with the same cast: board a moment later.
+        _scheduler.Schedule(300ms, [this](TaskContext /*context*/)
+        {
+            Player* carrier = ObjectAccessor::GetPlayer(*me, _carrierGuid);
+            if (!carrier)
+            {
+                me->DespawnOrUnsummon(1000);
+                return;
+            }
+
+            if (carrier->GetVehicleKit())
+                me->EnterVehicle(carrier);
+            else
+                me->CastSpell(carrier, GilneasGaspingForBreath::SPELL_RIDE_VEHICLE_HARDCODED, true);
+        });
+
+        _scheduler.Schedule(1s, [this](TaskContext context)
+        {
+            CheckShore();
+            if (!_saved && !_carrierGuid.IsEmpty())
+                context.Repeat(1s);
+        });
+    }
+
+    void CheckShore()
+    {
+        using namespace GilneasGaspingForBreath;
+
+        _carriedMs += 1000;
+        Player* carrier = ObjectAccessor::GetPlayer(*me, _carrierGuid);
+
+        // Dropped (carrier gone or dead, dismounted, rescue aura expired): back into the water (despawn, respawn).
+        if (!carrier || !carrier->IsAlive() || me->GetVehicleBase() != carrier || !carrier->HasAura(SPELL_RESCUE_DROWNING_WATCHMAN))
+        {
+            if (_carriedMs < 2000 && carrier && carrier->HasAura(SPELL_RESCUE_DROWNING_WATCHMAN))
+                return; // still boarding
+            if (carrier)
+                carrier->RemoveAurasDueToSpell(SPELL_RESCUE_DROWNING_WATCHMAN);
+            if (me->GetVehicleBase())
+                me->ExitVehicle();
+            _carrierGuid.Clear();
+            me->DespawnOrUnsummon(1000);
+            return;
+        }
+
+        // On the shore: the carrier stands out of the water.
+        if (_carriedMs >= 2000 && !carrier->IsInWater())
+        {
+            _saved = true;
+            carrier->KilledMonsterCredit(NPC_DROWNING_WATCHMAN_CREDIT);
+            Talk(SAY_WATCHMAN_SAVED, carrier->GetGUID());
+            me->ExitVehicle();
+            carrier->RemoveAurasDueToSpell(SPELL_RESCUE_DROWNING_WATCHMAN);
+            _carrierGuid.Clear();
+            me->DespawnOrUnsummon(4000);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _carrierGuid;
+    uint32 _carriedMs = 0;
+    bool _saved = false;
+};
+
 void AddSC_gilneas_duskhaven()
 {
     RegisterCreatureAI(npc_krennan_aranas_pillory);
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
+    RegisterCreatureAI(npc_drowning_watchman);
 }
