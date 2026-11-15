@@ -864,8 +864,32 @@ private:
     bool _arrived = false;
 };
 
+// A player who abandons 26706 on the static gunship loses its phase (74096) at once: the ship vanishes for them and they
+// would fall ~180 yd into the sea (the hull exists only for players on the quest). They are set down at Keel Harbor,
+// where the wyvern lands, instead. A rider on a hippogryph or wyvern is left alone (the mount carries on and despawns).
+class player_gilneas_endgame_abandon : public PlayerScript
+{
+public:
+    player_gilneas_endgame_abandon() : PlayerScript("player_gilneas_endgame_abandon") { }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        using namespace GilneasEndgame;
+
+        if (quest->GetQuestId() != QUEST_ENDGAME || player->GetMapId() != 654 || player->GetVehicle())
+            return;
+
+        // the static ship (GO 800100 at -1465.76 3251.48 z 93.8): decks from z ~100 to ~185
+        if (player->GetPositionZ() < 90.0f || player->GetExactDist2d(-1465.76f, 3251.48f) > 110.0f)
+            return;
+
+        player->NearTeleportTo(WyvernEjectPos);
+    }
+};
+
 void AddSC_gilneas_endgame()
 {
+    new player_gilneas_endgame_abandon();
     RegisterCreatureAI(npc_tobias_mistmantle_endgame);
     RegisterSpellScript(spell_gilneas_summon_hippogryph);
     RegisterCreatureAI(npc_hippogryph);
