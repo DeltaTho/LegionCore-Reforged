@@ -355,6 +355,47 @@ namespace GilneasTwoBySea
     };
 }
 
+// 68659 Launch: throws the catapult's own rider to the aimed spot. Legion's spell_gen_launch (used before) throws every
+// player its effect 0 area hits at the aimed spot (AfterHit runs per hit unit), so a bystander there was thrown too.
+// Same throw as spell_gen_launch (no-fall-damage aura 66251, jump with speedXY = distance, speedZ 10), limited to the
+// player seated on the casting catapult.
+class spell_gilneas_catapult_launch : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_catapult_launch);
+
+    Player* GetRider()
+    {
+        Player* player = GetHitPlayer();
+        if (!player || !GetCaster() || player->GetVehicleBase() != GetCaster())
+            return nullptr;
+        return player;
+    }
+
+    void HandleForceCast(SpellEffIndex /*effIndex*/)
+    {
+        if (Player* player = GetRider())
+            player->AddAura(66251, player); // Launch: no falling damage
+    }
+
+    void Launch()
+    {
+        Player* player = GetRider();
+        WorldLocation const* position = GetExplTargetDest();
+        if (!player || !position)
+            return;
+
+        player->ExitVehicle();
+        float dist = position->GetExactDist2d(player->GetPositionX(), player->GetPositionY());
+        player->GetMotionMaster()->MoveJump(position->GetPositionX(), position->GetPositionY(), position->GetPositionZ(), dist, 10.0f);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_catapult_launch::HandleForceCast, EFFECT_1, SPELL_EFFECT_FORCE_CAST);
+        AfterHit += SpellHitFn(spell_gilneas_catapult_launch::Launch);
+    }
+};
+
 struct npc_forsaken_catapult_duskhaven : public ScriptedAI
 {
     npc_forsaken_catapult_duskhaven(Creature* creature) : ScriptedAI(creature) { }
@@ -1094,6 +1135,7 @@ void AddSC_gilneas_duskhaven()
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
     RegisterCreatureAI(npc_forsaken_catapult_duskhaven);
+    RegisterSpellScript(spell_gilneas_catapult_launch);
     RegisterCreatureAI(npc_wahl_grandmas_cat);
     RegisterCreatureAI(npc_lucius_the_cruel);
     RegisterCreatureAI(npc_chance_the_cat);
