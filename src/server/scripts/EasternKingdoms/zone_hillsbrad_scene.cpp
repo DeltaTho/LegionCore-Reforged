@@ -58,6 +58,21 @@ ObjectGuid FindOwnSummon(Player* player, uint32 entry, float range /*= 100.0f*/)
     return ObjectGuid::Empty;
 }
 
+void CreditSceneQuest(Player* player, uint32 questId)
+{
+    if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+        return;
+
+    player->AreaExploredOrEventHappens(questId);
+    FinishSceneQuestCredit(player, questId);
+}
+
+void FinishSceneQuestCredit(Player* player, uint32 questId)
+{
+    if (player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && !player->CanCompleteQuest(questId))
+        player->CompleteQuest(questId);
+}
+
 void StartScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summonSpellId)
 {
     player->CastSpell(player, summonSpellId, true);
@@ -65,7 +80,7 @@ void StartScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summo
     {
         TC_LOG_ERROR("scripts", "StartScene: %s got no camera %u from spell %u, quest %u completed without its scene",
             player->GetName(), cameraEntry, summonSpellId, questId);
-        player->AreaExploredOrEventHappens(questId);
+        CreditSceneQuest(player, questId);
     }
 }
 
@@ -516,6 +531,7 @@ void npc_hillsbrad_scene_camera::Finish()
             if (!player->IsInWorld())
                 return;
 
+            bool const wasOpen = player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
             if (!player->GetVehicle())
                 player->CastSpell(player, endSpellId, true);
 
@@ -524,9 +540,14 @@ void npc_hillsbrad_scene_camera::Finish()
                     if (dest->target_mapId == player->GetMapId())
                         player->NearTeleportTo(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
 
-            // The end spell's QUEST_COMPLETE, done directly if the spell could not hit (still on a vehicle, spell failed)
-            if (player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
-                player->AreaExploredOrEventHappens(questId);
+            // The end spell's QUEST_COMPLETE, done directly if the spell could not hit (still on a vehicle, spell failed); either
+            // way finished as Legion's AreaExploredOrEventHappens leaves out (CreditSceneQuest)
+            if (wasOpen)
+            {
+                if (player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+                    player->AreaExploredOrEventHappens(questId);
+                FinishSceneQuestCredit(player, questId);
+            }
 
             if (hook)
                 RunReturnHook(player, hook, endSpellId, 20);
@@ -648,28 +669,43 @@ static uint32 const HillsbradSetDownQuests[] =
 struct HillsbradSceneSetDown
 {
     uint32 QuestId;
-    uint32 EndSpellId;
+    WorldLocation Spot;
 };
 
 static std::mutex HillsbradSetDownLock;
 static std::unordered_map<ObjectGuid, HillsbradSceneSetDown> HillsbradSetDowns;
 
+void RememberSetDown(Player* player, uint32 questId, WorldLocation const& spot)
+{
+    if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+        return;
+
+    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
+    HillsbradSetDowns[player->GetGUID()] = { questId, spot };
+}
+
+void ForgetSetDown(Player* player)
+{
+    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
+    HillsbradSetDowns.erase(player->GetGUID());
+}
+
+// A scene camera's rider: listed quests only, set down at the end spell's spot
 static void RememberSceneSetDown(Player* player, uint32 questId, uint32 endSpellId)
 {
     if (std::find(std::begin(HillsbradSetDownQuests), std::end(HillsbradSetDownQuests), questId) == std::end(HillsbradSetDownQuests))
         return;
 
-    if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+    SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(endSpellId);
+    if (!dest)
         return;
 
-    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
-    HillsbradSetDowns[player->GetGUID()] = { questId, endSpellId };
+    RememberSetDown(player, questId, WorldLocation(dest->target_mapId, dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation));
 }
 
 static void ForgetSceneSetDown(Player* player)
 {
-    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
-    HillsbradSetDowns.erase(player->GetGUID());
+    ForgetSetDown(player);
 }
 
 class player_hillsbrad_scene_logout : public PlayerScript
@@ -710,14 +746,13 @@ public:
         if (!player->IsAlive() || player->GetQuestStatus(setDown.QuestId) != QUEST_STATUS_INCOMPLETE)
             return;
 
-        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(setDown.EndSpellId);
-        if (!dest || dest->target_mapId != player->GetMapId())
+        if (setDown.Spot.GetMapId() != player->GetMapId())
             return;
 
-        TC_LOG_DEBUG("scripts", "player_hillsbrad_scene_logout: %s logged out in the scene of quest %u at %.1f %.1f %.1f, setting them down",
+        TC_LOG_DEBUG("scripts", "player_hillsbrad_scene_logout: %s logged out in the air during quest %u at %.1f %.1f %.1f, setting them down",
             player->GetName(), setDown.QuestId, player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
-        player->Relocate(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
-        player->SetFallInformation(0, dest->target_Z);
+        player->Relocate(setDown.Spot.GetPositionX(), setDown.Spot.GetPositionY(), setDown.Spot.GetPositionZ(), setDown.Spot.GetOrientation());
+        player->SetFallInformation(0, setDown.Spot.GetPositionZ());
         // LoadFromDB stored the recall position at the camera's spot (Player.cpp:22595)
         player->SaveRecallPosition();
     }

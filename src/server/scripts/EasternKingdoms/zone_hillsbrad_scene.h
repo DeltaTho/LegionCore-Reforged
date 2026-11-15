@@ -76,6 +76,30 @@ void StartScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summo
 // gossip menu was closed and the scene started). Ours: retail had no replay, its scenes could not be interrupted.
 bool ReplayScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summonSpellId);
 
+// Credits an event quest (SpecialFlags 2, no objectives: the five scene quests) the way a quest completion has to run in
+// Legion: AreaExploredOrEventHappens, then what it leaves out. For such a quest Legion's AreaExploredOrEventHappens writes
+// QUEST_STATUS_COMPLETE into the status itself (Player.cpp:20768-20773) and then calls CompleteQuest only if CanCompleteQuest
+// agrees, which for a non-auto-complete quest whose status is already COMPLETE it never does (Player.cpp:18954-18975: only an
+// INCOMPLETE status is checked further). So Player::SetQuestStatus never runs: no SetQuestUpdate (spell_area auras keyed on the
+// quest), no phase refresh, no PlayerScript::OnQuestComplete; they only catch up at the next area change. Does nothing unless
+// the quest is open.
+void CreditSceneQuest(Player* player, uint32 questId);
+
+// The second half of CreditSceneQuest, for a credit something else made: call it right after a spell's QUEST_COMPLETE effect
+// (Spell::EffectQuestComplete calls AreaExploredOrEventHappens, SpellEffects.cpp:6748-6750) or any AreaExploredOrEventHappens
+// on a quest that was open just before. Runs CompleteQuest when the quest is COMPLETE and AreaExploredOrEventHappens did not
+// (CanCompleteQuest false), so it never completes twice; rewards are untouched (CompleteQuest rewards only tracking and task
+// quests, which these are not).
+void FinishSceneQuestCredit(Player* player, uint32 questId);
+
+// The login set-down's memory, for any vehicle a player can be saved in the air on (the scene cameras use it themselves): a
+// player remembered here who logs out and logs back in with the quest still open is put at `spot` (same map only) before
+// entering the map. Call RememberSetDown on the player's map thread when the player boards (or is held in the air), and
+// ForgetSetDown once the player is safely down; a stale entry is harmless while the quest is closed. In memory only: a server
+// shutdown or crash forgets it.
+void RememberSetDown(Player* player, uint32 questId, WorldLocation const& spot);
+void ForgetSetDown(Player* player);
+
 // Sends one line of the speaker's creature_text group to this player only: the say, yell, emote or whisper as its row says
 // (BroadcastText in the player's locale when the row has one), its sound to this player only, its emotes played. Use it for
 // every line of a scene instead of Talk: Legion's creature_text has no personal range, and a normal-range line goes to every
