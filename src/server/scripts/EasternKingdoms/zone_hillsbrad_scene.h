@@ -246,10 +246,9 @@ private:
 };
 
 // A passive actor of a scene: the camera moves and speaks for it. It never attacks and never notices anyone.
-// Drek'thar's Wheelchair 48971 (Matters of Loyalty) wants its two wheel passengers turned a quarter outwards (MoP's
-// GetPassengerEnterPosition); Legion has no such hook yet (core coder K's passenger facing change would add one). Until then
-// the wheels board facing forward (cosmetic); the override belongs in the Stormpike section's wheelchair class once the hook
-// exists.
+// Drek'thar's Wheelchair 48971 (Matters of Loyalty) turns its two wheel passengers a quarter outwards through the vehicle AI
+// hook GetPassengerEnterPosition (core 041e9e5b); the override is in its own class, npc_hillsbrad_drekthar_wheelchair
+// (zone_hillsbrad_stormpike.cpp), which derives from this one.
 struct npc_hillsbrad_scene_actor : public ScriptedAI
 {
     explicit npc_hillsbrad_scene_actor(Creature* creature) : ScriptedAI(creature) { }
