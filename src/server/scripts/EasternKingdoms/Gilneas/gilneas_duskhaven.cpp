@@ -33,6 +33,7 @@
 #include "GridNotifiersImpl.h"
 #include "SmartScriptMgr.h"
 #include "World.h"
+#include "ScriptedEscortAI.h"
 
 // ============================================================================================================
 // 14375 "Last Chance at Humanity": the pillory scene in Duskhaven.
@@ -403,6 +404,240 @@ struct npc_forsaken_catapult_duskhaven : public ScriptedAI
     }
 
     void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// ============================================================================================================
+// 14401 "Grandma's Cat": Chance, Lucius the Cruel and Grandma Wahl.
+// Player sees (MoP fork #477, the sniff's texts): he picks up Chance, the cat; Lucius the Cruel walks up ("I'll be taking
+// this cat..."), kneels by it, takes it and attacks the player; Grandma Wahl comes running, turns worgen, yells "You do
+// not mess with my kitty you son of a mongrel!" and fights Lucius; killing Lucius drops the cat (loot 49281), and Wahl
+// walks off. Ported from MoP zone_gilneas.cpp npc_chance_the_cat / npc_lucius_the_cruel / npc_wahl (fork #477,
+// smoke-tested: summoner kept by guid, the escort started after the summon reset). Legion API: TaskScheduler instead of
+// lambda events, the escort started on the summon's first update. Legion texts: Lucius group 0 (BT 36420), Wahl group 1
+// (BT 36421). Lucius is a TIMED_OR_DEAD summon: his corpse stays until it decays, so the cat can be looted.
+// Ours: one Lucius per pick-up (the cat loses its click until it respawns); if Lucius evades he despawns and
+// Wahl walks on.
+// ============================================================================================================
+namespace GilneasGrandmasCat
+{
+    enum
+    {
+        NPC_WAHL                    = 36458,
+        NPC_LUCIUS_THE_CRUEL        = 36461,
+        DISPLAY_WAHL_WORGEN         = 36852,
+        SPELL_CATCH_CAT             = 68743,
+        SPELL_LUCIUS_SHOOT          = 41440,
+        SAY_LUCIUS_THIS_CAT         = 0,
+        YELL_WAHL_DONT_MESS         = 1,
+        ACTION_CONTINUE_SCENE       = 3,
+        POINT_CATCH_CHANCE          = 4,
+        GUID_PLAYER                 = 1,
+    };
+
+    Position const LuciusSpawnPos = { -2111.533f, 2329.95f, 7.390349f, 0.0f };
+    Position const LuciusCatchPos = { -2106.372f, 2331.106f, 7.360674f, 0.0f };
+    Position const WahlSpawnPos   = { -2098.366f, 2352.075f, 7.160643f, 0.0f };
+}
+
+// Grandma Wahl 36458: the static spawn is the quest giver and does nothing here; the copy Lucius summons plays the scene.
+struct npc_wahl_grandmas_cat : public npc_escortAI
+{
+    npc_wahl_grandmas_cat(Creature* creature) : npc_escortAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _luciusGuid = summoner->GetGUID();
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, 0);   // the scene's Wahl is not the quest giver
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        _startPending = true;
+    }
+
+    void DoAction(int32 const action) override
+    {
+        if (action == GilneasGrandmasCat::ACTION_CONTINUE_SCENE)
+            _scheduler.Schedule(4s, [this](TaskContext /*context*/)
+            {
+                me->CombatStop(true);
+                me->SetReactState(REACT_PASSIVE);
+                SetEscortPaused(false);
+            });
+    }
+
+    void WaypointReached(uint32 point) override
+    {
+        using namespace GilneasGrandmasCat;
+
+        if (point != 1 || !me->isSummon())
+            return;
+
+        SetEscortPaused(true);
+        me->SetDisplayId(DISPLAY_WAHL_WORGEN);
+        Talk(YELL_WAHL_DONT_MESS);
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        _scheduler.Schedule(800ms, [this](TaskContext /*context*/)
+        {
+            Creature* lucius = ObjectAccessor::GetCreature(*me, _luciusGuid);
+            if (lucius && lucius->IsAlive())
+                AttackStart(lucius);
+            else
+                DoAction(GilneasGrandmasCat::ACTION_CONTINUE_SCENE);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_startPending)
+        {
+            _startPending = false;
+            AddWaypoint(0, -2106.54f, 2342.69f, 6.93668f);
+            AddWaypoint(1, -2106.12f, 2334.90f, 7.36691f);
+            AddWaypoint(2, -2117.80f, 2357.15f, 5.88139f);
+            AddWaypoint(3, -2111.46f, 2366.22f, 7.17151f);
+            Start(false, true);
+        }
+
+        _scheduler.Update(diff);
+        npc_escortAI::UpdateAI(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _luciusGuid;
+    bool _startPending = false;
+};
+
+struct npc_lucius_the_cruel : public ScriptedAI
+{
+    npc_lucius_the_cruel(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        using namespace GilneasGrandmasCat;
+
+        _chanceGuid = summoner->GetGUID();
+        SetCombatMovement(false);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->GetMotionMaster()->MovePoint(POINT_CATCH_CHANCE, LuciusCatchPos);
+        _scheduler.Schedule(1s, [this](TaskContext /*context*/)
+        {
+            Talk(GilneasGrandmasCat::SAY_LUCIUS_THIS_CAT, _playerGuid);
+        });
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 id) override
+    {
+        if (id == GilneasGrandmasCat::GUID_PLAYER)
+            _playerGuid = guid;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != GilneasGrandmasCat::POINT_CATCH_CHANCE || _caught)
+            return;
+
+        _caught = true;
+        me->HandleEmoteCommand(EMOTE_ONESHOT_KNEEL);
+        _scheduler.Schedule(4s, [this](TaskContext /*context*/)
+        {
+            // He has the cat: Chance goes, Lucius turns on the player, Grandma Wahl comes running.
+            if (Creature* chance = ObjectAccessor::GetCreature(*me, _chanceGuid))
+                chance->DespawnOrUnsummon(500);
+
+            _scheduler.Schedule(1s, [this](TaskContext /*context*/)
+            {
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                me->SetReactState(REACT_AGGRESSIVE);
+                if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
+                    if (player->IsAlive())
+                        AttackStart(player);
+            });
+            _scheduler.Schedule(1500ms, [this](TaskContext /*context*/)
+            {
+                if (TempSummon* wahl = me->SummonCreature(GilneasGrandmasCat::NPC_WAHL, GilneasGrandmasCat::WahlSpawnPos, TEMPSUMMON_TIMED_DESPAWN, 180000))
+                    _wahlGuid = wahl->GetGUID();
+            });
+        });
+    }
+
+    void ReleaseWahl()
+    {
+        if (Creature* wahl = ObjectAccessor::GetCreature(*me, _wahlGuid))
+            if (wahl->IsAIEnabled)
+                wahl->AI()->DoAction(GilneasGrandmasCat::ACTION_CONTINUE_SCENE);
+    }
+
+    void EnterEvadeMode() override
+    {
+        ReleaseWahl();
+        me->DespawnOrUnsummon();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        ReleaseWahl();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        if (_shootTimer <= diff)
+        {
+            _shootTimer = 1000;
+            if (me->GetDistance(me->getVictim()) > 2.0f)
+                DoCastVictim(GilneasGrandmasCat::SPELL_LUCIUS_SHOOT);
+        }
+        else
+            _shootTimer -= diff;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _chanceGuid;
+    ObjectGuid _playerGuid;
+    ObjectGuid _wahlGuid;
+    uint32 _shootTimer = 500;
+    bool _caught = false;
+};
+
+struct npc_chance_the_cat : public ScriptedAI
+{
+    npc_chance_the_cat(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _busy = false;
+        me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        using namespace GilneasGrandmasCat;
+
+        if (spell->Id != SPELL_CATCH_CAT || !caster || !caster->IsPlayer() || _busy)
+            return;
+
+        _busy = true;
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        if (TempSummon* lucius = me->SummonCreature(NPC_LUCIUS_THE_CRUEL, LuciusSpawnPos, TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, 180000))
+            lucius->AI()->SetGUID(caster->GetGUID(), GUID_PLAYER);
+        else
+            Reset();
+    }
+
+    void UpdateAI(uint32 /*diff*/) override { }
+
+private:
+    bool _busy = false;
 };
 
 // ============================================================================================================
@@ -848,6 +1083,9 @@ void AddSC_gilneas_duskhaven()
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
     RegisterCreatureAI(npc_forsaken_catapult_duskhaven);
+    RegisterCreatureAI(npc_wahl_grandmas_cat);
+    RegisterCreatureAI(npc_lucius_the_cruel);
+    RegisterCreatureAI(npc_chance_the_cat);
     RegisterCreatureAI(npc_crash_survivor);
     RegisterCreatureAI(npc_koroth_the_hillbreaker);
     RegisterGameObjectAI(go_koroth_banner);
