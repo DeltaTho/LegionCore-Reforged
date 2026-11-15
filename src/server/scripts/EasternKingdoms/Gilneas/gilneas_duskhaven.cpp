@@ -260,6 +260,7 @@ struct npc_drowning_watchman : public ScriptedAI
 
         _carrierGuid = caster->GetGUID();
         _carriedMs = 0;
+        _pickupPos = caster->GetPosition();
         me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
         me->RemoveAurasDueToSpell(SPELL_DROWNING);
 
@@ -308,8 +309,9 @@ struct npc_drowning_watchman : public ScriptedAI
             return;
         }
 
-        // On the shore: the carrier stands out of the water.
-        if (_carriedMs >= 2000 && !carrier->IsInWater())
+        // On the shore: the carrier stands out of the water, and has carried him at least 10 yd (three watchmen lie in
+        // shallow water where the carrier never counts as in water).
+        if (_carriedMs >= 2000 && !carrier->IsInWater() && carrier->GetExactDist2d(&_pickupPos) >= 10.0f)
         {
             _saved = true;
             carrier->KilledMonsterCredit(NPC_DROWNING_WATCHMAN_CREDIT);
@@ -329,6 +331,7 @@ struct npc_drowning_watchman : public ScriptedAI
 private:
     TaskScheduler _scheduler;
     ObjectGuid _carrierGuid;
+    Position _pickupPos;
     uint32 _carriedMs = 0;
     bool _saved = false;
 };
