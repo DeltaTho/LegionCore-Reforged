@@ -663,6 +663,11 @@ class TC_GAME_API PlayerScript : public ScriptObject
         // Called in Spell::Cast.
         virtual void OnSpellCast(Player* /*player*/, Spell* /*spell*/, bool /*skipCheck*/) { }
 
+        // Called when a player has been loaded from the database, before the client is told where the player is and before the
+        // player enters the map: the place to correct the player's position (Relocate) without any teleport. Runs on the world
+        // thread while the player's map runs on its own: touch only the player (no grid loading, no map or terrain queries).
+        virtual void OnLoadFromDB(Player* /*player*/) { }
+
         // Called when a player logs in.
         virtual void OnLogin(Player* /*player*/) { }
         virtual void OnLogin(Player* /*player*/, bool firstLogin) { }
@@ -1006,6 +1011,7 @@ class TC_GAME_API ScriptMgr
         void OnPlayerClearEmote(Player* player);
         void OnPlayerTextEmote(Player* player, uint32 textEmote, uint32 emoteNum, ObjectGuid const& guid);
         void OnPlayerSpellCast(Player* player, Spell* spell, bool skipCheck);
+        void OnPlayerLoadFromDB(Player* player);
         void OnPlayerLogin(Player* player, bool firstLogin = false);
         void OnPlayerLogout(Player* player);
         void OnPlayerCreate(Player* player);

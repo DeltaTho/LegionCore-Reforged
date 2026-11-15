@@ -694,6 +694,10 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder const& holder)
         return;
     }
 
+    // before the client is told where the player is (LoginVerifyWorld) and before AddPlayerToMap: a script may still correct
+    // the loaded position here with Relocate. World thread, the player's map runs on its own: scripts touch only the player
+    sScriptMgr->OnPlayerLoadFromDB(pCurrChar);
+
     SendTutorialsData();
 
     sWorld->UpdateCharacterAccount(playerGuid, GetAccountId());
