@@ -414,7 +414,8 @@ class spell_gilneas_catapult_launch : public SpellScript
 
         player->ExitVehicle();
         float dist = position->GetExactDist2d(player->GetPositionX(), player->GetPositionY());
-        player->GetMotionMaster()->MoveJump(position->GetPositionX(), position->GetPositionY(), position->GetPositionZ(), dist, 10.0f);
+        // MotionMaster has no (x, y, z, speedXY, speedZ) overload: five floats would bind x to an implicit Position.
+        player->GetMotionMaster()->MoveJump(Position(position->GetPositionX(), position->GetPositionY(), position->GetPositionZ()), dist, 10.0f);
     }
 
     void Register() override
