@@ -331,6 +331,11 @@ struct npc_prince_liam_greymane_battle : public ScriptedAI
                 });
                 break;
             case CheckpointCourt:
+                // A battle within 300 s of the last finale finds Sylvanas despawned (static spawn, respawn timer): she
+                // comes back before Genn's leap so the finale has its queen.
+                if (!me->FindNearestCreature(NPC_SYLVANAS_BATTLE, 150.0f))
+                    if (Creature* sylvanas = me->FindNearestCreature(NPC_SYLVANAS_BATTLE, 150.0f, false))
+                        sylvanas->Respawn(true);
                 if (Creature* genn = me->FindNearestCreature(NPC_GENN_BATTLE, 100.0f))
                 {
                     _gennGuid = genn->GetGUID();
