@@ -403,7 +403,14 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                         }
                         else
                         {
+                            bool const isNew = player->GetQuestStatus(q->GetQuestId()) == QUEST_STATUS_NONE;
                             player->AddQuestAndCheckCompletion(q, nullptr);
+                            // A quest that starts by itself is shown to the player, not only put in the log (as EffectQuestStart does)
+                            if (isNew && q->IsAutoAccept() && player->GetQuestStatus(q->GetQuestId()) != QUEST_STATUS_NONE)
+                            {
+                                player->SetPopupQuestId(0);
+                                player->PlayerTalkClass->SendQuestGiverQuestDetails(q, player->GetGUID(), true, true);
+                            }
                             TC_LOG_DEBUG("scripts.ai", "SmartScript::ProcessAction:: SMART_ACTION_OFFER_QUEST: Player %s - quest %u added",
                                 player->GetGUID().ToString().c_str(), e.action.questOffer.questID);
                         }
