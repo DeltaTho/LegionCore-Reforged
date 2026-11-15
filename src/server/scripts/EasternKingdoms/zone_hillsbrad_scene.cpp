@@ -17,11 +17,522 @@
  */
 
 // Hillsbrad Foothills: the shared scene camera (camera vehicle base, ride aura, set-down after a logout mid-scene).
+//
+// Sourced (MoP's research, 5.4.8 data and 7.3.5 DB2): the summon spells seat the player through their ride auras, which
+// carry quest invisibility 4 and the scene's phase id; the end spells (Cancel Cinematic) teleport the player and complete the
+// quest. Ours (as on MoP, where the user played every scene): every timing, the hover until the set-down, the replay, the
+// fallbacks when a camera or a spell fails, and the server-side hiding of the rider. None of it was sniffed.
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
+#include "CombatAI.h"
+#include "Player.h"
+#include "Vehicle.h"
+#include "TemporarySummon.h"
+#include "SpellMgr.h"
+#include "SpellInfo.h"
+#include "ObjectAccessor.h"
+#include "CreatureTextMgr.h"
+#include "ChatPackets.h"
+#include "DB2Stores.h"
+#include "WorldSession.h"
+#include "Containers.h"
 #include "zone_hillsbrad_scene.h"
+
+ObjectGuid FindOwnSummon(Player* player, uint32 entry, float range /*= 100.0f*/)
+{
+    std::list<Creature*> creatures;
+    player->GetCreatureListWithEntryInGrid(creatures, entry, range);
+    for (Creature* creature : creatures)
+        if (creature->IsAlive() && creature->isSummon() && creature->ToTempSummon()->GetSummonerGUID() == player->GetGUID())
+            return creature->GetGUID();
+    return ObjectGuid::Empty;
+}
+
+void StartScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summonSpellId)
+{
+    player->CastSpell(player, summonSpellId, true);
+    if (FindOwnSummon(player, cameraEntry, 50.0f).IsEmpty() && player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+    {
+        TC_LOG_ERROR("scripts", "StartScene: %s got no camera %u from spell %u, quest %u completed without its scene",
+            player->GetName(), cameraEntry, summonSpellId, questId);
+        player->AreaExploredOrEventHappens(questId);
+    }
+}
+
+bool ReplayScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summonSpellId)
+{
+    if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE || player->GetVehicle())
+        return false;
+
+    if (!FindOwnSummon(player, cameraEntry, 200.0f).IsEmpty())
+        return false;
+
+    player->PlayerTalkClass->SendCloseGossip();
+    StartScene(player, questId, cameraEntry, summonSpellId);
+    return true;
+}
+
+// Delivered as CreatureTextMgr::SendText would (CreatureTextMgr.cpp:378-447), to one player: the line picked by probability; the
+// text from the BroadcastText in the player's locale (speaker's gender), else creature_text_locale, else the row's text; the
+// BroadcastText's sound for the display's gender, else the row's sound; the BroadcastText's emotes (with their delays), else the
+// row's emote. Unlike SendText it does not avoid repeating a line of the group (that state is CreatureTextMgr's own).
+void TalkToPlayer(Creature* speaker, uint8 group, Player* player)
+{
+    if (!speaker || !player || !player->IsInWorld() || !player->GetSession())
+        return;
+
+    CreatureTextGroup const* texts = sCreatureTextMgr->GetTextGroup(speaker->GetEntry(), group);
+    if (!texts || texts->empty())
+    {
+        TC_LOG_ERROR("scripts", "TalkToPlayer: creature %u has no creature_text group %u", speaker->GetEntry(), uint32(group));
+        return;
+    }
+
+    CreatureTextEntry const& text = *Trinity::Containers::SelectRandomWeightedContainerElement(*texts, [](CreatureTextEntry const& t) -> double
+    {
+        return t.probability;
+    });
+    BroadcastTextEntry const* broadcastText = text.BroadcastTextID ? sBroadcastTextStore.LookupEntry(text.BroadcastTextID) : nullptr;
+    LocaleConstant locale = player->GetSession()->GetSessionDbLocaleIndex();
+
+    std::string message = text.text;
+    if (broadcastText)
+        message = DB2Manager::GetBroadcastTextValue(broadcastText, locale, speaker->getGender());
+    else if (std::vector<std::string> const* localeTexts = sCreatureTextMgr->GetLocaleTexts(text.creatureId, text.group, text.dbId))
+        if (size_t(locale) < localeTexts->size() && !(*localeTexts)[locale].empty())
+            message = (*localeTexts)[locale];
+
+    Language language = broadcastText ? Language(broadcastText->LanguageID) : text.lang;
+
+    WorldPackets::Chat::Chat chat;
+    chat.Initialize(text.type, language, speaker, player, message, 0, "", locale);
+    player->SendDirectMessage(chat.Write());
+
+    uint32 sound = text.sound;
+    if (broadcastText)
+    {
+        uint8 voice = GENDER_NONE;
+        if (CreatureDisplayInfoEntry const* display = sCreatureDisplayInfoStore.LookupEntry(speaker->GetDisplayId()))
+            voice = display->Gender;
+        if (voice == GENDER_NONE)
+            voice = speaker->getGender();
+
+        if (uint32 broadcastSound = uint32(broadcastText->SoundEntriesID[voice == GENDER_FEMALE ? 1 : 0]))
+            sound = broadcastSound;
+    }
+    if (sound)
+        speaker->PlayDirectSound(sound, player);
+
+    // The gesture is seen by whoever sees the speaker: for a personal actor, the rider alone
+    bool emoted = false;
+    if (broadcastText)
+    {
+        if (broadcastText->EmotesID)
+            speaker->HandleEmoteCommand(broadcastText->EmotesID);
+
+        for (uint8 i = 0; i < 3; ++i)
+        {
+            uint32 emote = broadcastText->EmoteID[i];
+            if (!emote)
+                continue;
+
+            emoted = true;
+            if (!broadcastText->EmoteDelay[i])
+                speaker->HandleEmoteCommand(emote);
+            else
+                speaker->AddDelayedEvent(broadcastText->EmoteDelay[i], [speaker, emote]()
+                {
+                    speaker->HandleEmoteCommand(emote);
+                });
+        }
+    }
+
+    if (!emoted && text.emote)
+        speaker->HandleEmoteCommand(text.emote);
+}
+
+void KeepAloft(Creature* creature)
+{
+    creature->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+    creature->SetCanFly(true);
+    creature->SetDisableGravity(true);
+}
+
+void HoldInAir(Player* player)
+{
+    if (player->IsLevitating())
+        player->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+    player->SetDisableGravity(true);
+}
+
+void RestoreGravity(Player* player)
+{
+    if (!player->IsInWorld() || player->GetVehicle() || player->isInFlight() || player->HasAuraType(SPELL_AURA_FLY)
+        || player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED))
+        return;
+
+    if (!player->IsLevitating())
+    {
+        TC_LOG_DEBUG("scripts", "RestoreGravity: %s had no MOVEMENTFLAG_DISABLE_GRAVITY left on the server, sending the gravity enable anyway",
+            player->GetName());
+        player->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+    }
+
+    player->SetDisableGravity(false);
+}
+
+void ScheduleGravityRestore(Player* player)
+{
+    for (uint32 delay : { 100, 1500 })
+        player->AddDelayedEvent(delay, [player]()
+        {
+            RestoreGravity(player);
+        });
+}
+
+npc_hillsbrad_scene_camera::npc_hillsbrad_scene_camera(Creature* creature, uint32 questId, uint32 endSpellId, float speedRate) :
+    VehicleAI(creature), _questId(questId), _endSpellId(endSpellId), _speedRate(speedRate), _boardTries(0), _seatChangeTimer(0),
+    _started(false), _done(false), _changingSeat(false), _riderLeft(false) { }
+
+void npc_hillsbrad_scene_camera::IsSummonedBy(Unit* summoner)
+{
+    if (Player* player = summoner->ToPlayer())
+        _playerGUID = player->GetGUID();
+
+    me->SetReactState(REACT_PASSIVE);
+    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+    KeepAloft(me);
+    me->SetSpeed(MOVE_RUN, _speedRate);
+    me->SetSpeed(MOVE_FLIGHT, _speedRate);
+
+    _events.ScheduleEvent(EVENT_CAMERA_WAIT_FOR_RIDER, 500ms);
+
+    // The summon spot is on the ground: the view would start under it where the ground rises
+    if (_liftHeight > 0.0f)
+        FlyPath(POINT_CAMERA_LIFT, { { me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + _liftHeight } });
+}
+
+void npc_hillsbrad_scene_camera::PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply)
+{
+    if (passenger->GetGUID() != _playerGUID)
+        return;
+
+    if (apply)
+    {
+        // The second half of ChangeRiderSeat: seated again
+        if (_changingSeat)
+        {
+            _changingSeat = false;
+            passenger->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+        }
+        return;
+    }
+
+    if (_changingSeat)
+        return;
+
+    // The player got out early, also before the scene started: Finish sets the player down at the quest giver. Called from
+    // Vehicle::RemovePassenger while the rider's vehicle is still set (Unit::_ExitVehicle clears it after): Finish must not
+    // see a rider still seated and exit them again
+    if (!_done)
+    {
+        _riderLeft = true;
+        Finish();
+    }
+}
+
+void npc_hillsbrad_scene_camera::MovementInform(uint32 type, uint32 pointId)
+{
+    if (type != EFFECT_MOTION_TYPE && type != POINT_MOTION_TYPE)
+        return;
+
+    if (_done)
+        return;
+
+    if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+        Arrived(pointId, player);
+}
+
+void npc_hillsbrad_scene_camera::UpdateAI(uint32 diff)
+{
+    VehicleAI::UpdateAI(diff);
+
+    if (_done)
+        return;
+
+    Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+    if (!player || !player->IsInWorld())
+    {
+        // Logged out: the quest giver plays the scene again (ReplayScene). The camera is a plain personal summon, which
+        // Legion does not unsummon with its owner (Unit::RemoveFromWorld only unsummons controlled units and totems)
+        _done = true;
+        DespawnActors();
+        me->DespawnOrUnsummon();
+        return;
+    }
+
+    if (_changingSeat)
+    {
+        if (_seatChangeTimer <= diff)
+        {
+            // The new seat never took the rider (the join event was cancelled): judge by where the rider is now
+            TC_LOG_DEBUG("scripts", "npc_hillsbrad_scene_camera: %s was not seated again within 3 s of a seat change", player->GetName());
+            _changingSeat = false;
+        }
+        else
+            _seatChangeTimer -= diff;
+    }
+
+    if (_started && !_changingSeat && player->GetVehicleBase() != me)
+    {
+        Finish();
+        return;
+    }
+
+    _events.Update(diff);
+    while (uint32 eventId = _events.ExecuteEvent())
+    {
+        if (eventId == EVENT_CAMERA_WAIT_FOR_RIDER)
+        {
+            if (player->GetVehicleBase() == me)
+            {
+                _started = true;
+                Start(player);
+            }
+            else if (++_boardTries < 10)
+                _events.ScheduleEvent(EVENT_CAMERA_WAIT_FOR_RIDER, 500ms);
+            else
+            {
+                // The player never got in: complete the quest anyway (ours), the chain must not stop here. The ride aura's
+                // hiding and phase may still be on the player without the seat: take them off. Finish casts the end spell,
+                // which sets the player down at the quest giver (where the quest was accepted) and credits the quest, or
+                // credits it directly
+                TC_LOG_DEBUG("scripts", "npc_hillsbrad_scene_camera: %s never got into camera %u, ending its scene", player->GetName(), me->GetEntry());
+                RemoveRideAura(player);
+                Finish();
+            }
+            return;
+        }
+
+        SceneEvent(eventId, player);
+        if (_done)
+            return;
+    }
+}
+
+void npc_hillsbrad_scene_camera::FlyPath(uint32 pointId, std::initializer_list<Position> points)
+{
+    std::vector<G3D::Vector3> path;
+    path.emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+    for (Position const& point : points)
+        path.emplace_back(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+
+    me->GetMotionMaster()->Clear();
+    me->GetMotionMaster()->MoveSmoothFlyPath(pointId, path.data(), path.size());
+}
+
+void npc_hillsbrad_scene_camera::FlyCurve(uint32 pointId, std::initializer_list<Position> corners, float step)
+{
+    Position const here = me->GetPosition();
+    std::vector<Position> controls(3, here);
+    controls.insert(controls.end(), corners.begin(), corners.end());
+    Position const last = controls.back();
+    controls.push_back(last);
+    controls.push_back(last);
+
+    uint32 const subSteps = 16;
+    std::vector<Position> dense;
+    dense.push_back(here);
+    for (size_t i = 0; i + 3 < controls.size(); ++i)
+    {
+        Position const& c0 = controls[i];
+        Position const& c1 = controls[i + 1];
+        Position const& c2 = controls[i + 2];
+        Position const& c3 = controls[i + 3];
+        for (uint32 k = 1; k <= subSteps; ++k)
+        {
+            float t = float(k) / subSteps;
+            float b0 = (1.0f - t) * (1.0f - t) * (1.0f - t) / 6.0f;
+            float b1 = (3.0f * t * t * t - 6.0f * t * t + 4.0f) / 6.0f;
+            float b2 = (-3.0f * t * t * t + 3.0f * t * t + 3.0f * t + 1.0f) / 6.0f;
+            float b3 = t * t * t / 6.0f;
+            dense.emplace_back(
+                b0 * c0.GetPositionX() + b1 * c1.GetPositionX() + b2 * c2.GetPositionX() + b3 * c3.GetPositionX(),
+                b0 * c0.GetPositionY() + b1 * c1.GetPositionY() + b2 * c2.GetPositionY() + b3 * c3.GetPositionY(),
+                b0 * c0.GetPositionZ() + b1 * c1.GetPositionZ() + b2 * c2.GetPositionZ() + b3 * c3.GetPositionZ());
+        }
+    }
+
+    float length = 0.0f;
+    for (size_t i = 0; i + 1 < dense.size(); ++i)
+        length += dense[i].GetExactDist(dense[i + 1]);
+
+    size_t const count = std::max<size_t>(1, size_t(std::lround(length / step)));
+    float const spacing = length / count;
+
+    std::vector<G3D::Vector3> path;
+    path.emplace_back(here.GetPositionX(), here.GetPositionY(), here.GetPositionZ());
+    float walked = 0.0f;
+    float next = spacing;
+    for (size_t i = 0; i + 1 < dense.size(); ++i)
+    {
+        Position const& a = dense[i];
+        Position const& b = dense[i + 1];
+        float segment = a.GetExactDist(b);
+        while (segment > 0.0f && walked + segment >= next && path.size() < count)
+        {
+            float f = (next - walked) / segment;
+            path.emplace_back(a.GetPositionX() + (b.GetPositionX() - a.GetPositionX()) * f,
+                a.GetPositionY() + (b.GetPositionY() - a.GetPositionY()) * f,
+                a.GetPositionZ() + (b.GetPositionZ() - a.GetPositionZ()) * f);
+            next += spacing;
+        }
+        walked += segment;
+    }
+    path.emplace_back(last.GetPositionX(), last.GetPositionY(), last.GetPositionZ());
+
+    me->GetMotionMaster()->Clear();
+    me->GetMotionMaster()->MoveSmoothFlyPath(pointId, path.data(), path.size());
+}
+
+void npc_hillsbrad_scene_camera::FaceTo(float x, float y)
+{
+    me->SetFacingTo(me->GetAngle(x, y));
+}
+
+void npc_hillsbrad_scene_camera::ChangeRiderSeat(Player* player, int8 seatId)
+{
+    _changingSeat = true;
+    _seatChangeTimer = 3000;
+    player->ChangeSeat(seatId);
+
+    // Unit::ChangeSeat returned without taking the rider off (same seat, no such seat, seat taken): nothing to wait for
+    if (player->GetVehicle())
+        _changingSeat = false;
+
+    // Vehicle::RemovePassenger casts Parachute on a rider with MOVEMENTFLAG_FLYING; nobody got out
+    player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+}
+
+Creature* npc_hillsbrad_scene_camera::SummonActor(uint32 entry, Position const& pos)
+{
+    Creature* actor = me->SummonCreature(entry, pos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, _playerGUID);
+    if (!actor)
+        return nullptr;
+
+    actor->SetReactState(REACT_PASSIVE);
+    actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+    actor->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+    actor->SetUInt32Value(UNIT_FIELD_NPC_FLAGS2, 0);
+    actor->SetHomePosition(pos);
+    _actorGUIDs.push_back(actor->GetGUID());
+    return actor;
+}
+
+Creature* npc_hillsbrad_scene_camera::GetActor(ObjectGuid const& guid) const
+{
+    return ObjectAccessor::GetCreature(*me, guid);
+}
+
+void npc_hillsbrad_scene_camera::RemoveRideAura(Player* player)
+{
+    if (SpellInfo const* summon = sSpellMgr->GetSpellInfo(me->GetUInt32Value(UNIT_FIELD_CREATED_BY_SPELL)))
+        if (uint32 ride = uint32(summon->Effects[EFFECT_0]->CalcValue()))
+            player->RemoveAurasDueToSpell(ride);
+}
+
+void npc_hillsbrad_scene_camera::DespawnActors()
+{
+    for (ObjectGuid const& guid : _actorGUIDs)
+        if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+            actor->DespawnOrUnsummon();
+    _actorGUIDs.clear();
+}
+
+void npc_hillsbrad_scene_camera::SceneTalk(Creature* speaker, uint8 group)
+{
+    if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+        TalkToPlayer(speaker, group, player);
+}
+
+void npc_hillsbrad_scene_camera::Finish()
+{
+    if (_done)
+        return;
+
+    _done = true;
+    _events.Reset();
+    DespawnActors();
+
+    if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+    {
+        bool const seated = !_riderLeft && player->GetVehicleBase() == me;
+
+        // Between the two halves of a seat change the rider has no vehicle but a join event pending on this camera, which
+        // would seat them again in a camera about to despawn (and drop them from it): take the ride aura off the camera, which
+        // cancels the pending join (HandleAuraControlVehicle -> RemovePendingEventsForPassenger) and the rider's part of it
+        bool const switching = !seated && _changingSeat;
+        _changingSeat = false;
+
+        bool const hover = seated || switching;
+        if (seated)
+            player->ExitVehicle();
+        else if (switching)
+            me->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE, _playerGUID);
+
+        if (hover)
+            HoldInAir(player);
+
+        uint32 questId = _questId;
+        uint32 endSpellId = _endSpellId;
+        ReturnHook hook = _returnHook;
+        player->AddDelayedEvent(300, [player, questId, endSpellId, hook, hover]()
+        {
+            if (!player->IsInWorld())
+                return;
+
+            if (!player->GetVehicle())
+                player->CastSpell(player, endSpellId, true);
+
+            if (hover && !player->GetVehicle() && !player->IsBeingTeleported())
+                if (SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(endSpellId))
+                    if (dest->target_mapId == player->GetMapId())
+                        player->NearTeleportTo(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
+
+            // The end spell's QUEST_COMPLETE, done directly if the spell could not hit (still on a vehicle, spell failed)
+            if (player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+                player->AreaExploredOrEventHappens(questId);
+
+            if (hook)
+                RunReturnHook(player, hook, endSpellId, 20);
+
+            // Once set down: the teleport cast in the player's own update only goes out at the end of it
+            if (hover)
+                ScheduleGravityRestore(player);
+        });
+    }
+
+    me->DespawnOrUnsummon(500);
+}
+
+void npc_hillsbrad_scene_camera::RunReturnHook(Player* player, ReturnHook hook, uint32 endSpellId, uint32 tries)
+{
+    player->AddDelayedEvent(250, [player, hook, endSpellId, tries]()
+    {
+        if (!player->IsInWorld())
+            return;
+
+        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(endSpellId);
+        if (!player->IsBeingTeleported() && (!dest || player->GetExactDist2d(dest->target_X, dest->target_Y) < 10.0f))
+            hook(player);
+        else if (tries > 1)
+            RunReturnHook(player, hook, endSpellId, tries - 1);
+    });
+}
 
 void AddSC_hillsbrad_scene()
 {
+    RegisterCreatureAI(npc_hillsbrad_scene_actor);
 }
