@@ -3065,8 +3065,15 @@ public:
         // through Unit::RemoveCharmedBy.
         void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
         {
-            if (!who || !who->IsPlayer() || !apply)
+            if (!who || !who->IsPlayer())
                 return;
+
+            // The rider left (end of the path, logout, death): the bat goes too instead of circling empty.
+            if (!apply)
+            {
+                me->DespawnOrUnsummon(1000);
+                return;
+            }
 
             who->ToPlayer()->SetClientControl(me, false);
             Start(false, true, who->GetGUID(), NULL, NULL, true);
