@@ -501,6 +501,15 @@ void SmartAI::EnterEvadeMode()
         return;
     me->AddUnitState(UNIT_STATE_EVADE);
 
+    // The wipe ends the encounter EnterCombat started (as the Reset() this function ended in before a33c329e did): doors,
+    // re-entry and the encounter frame follow the boss state
+    if (instance && _bossId)
+    {
+        instance->SetBossState(_bossId, NOT_STARTED);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_INSTANCE_END, me);
+    }
+
     GetScript()->ProcessEventsFor(SMART_EVENT_EVADE);//must be after aura clear so we can cast spells from db
 
     SetRun(mRun);
@@ -515,7 +524,6 @@ void SmartAI::EnterEvadeMode()
 
         // evade is not cleared in MoveFollow, so we can't keep it
         me->ClearUnitState(UNIT_STATE_EVADE);
-        GetScript()->OnReset();
     }
     else if (Unit* owner = me->GetCharmerOrOwner())
     {
@@ -633,6 +641,8 @@ int SmartAI::Permissible(const Creature* creature)
 
 void SmartAI::JustReachedHome()
 {
+    // The reset of an evade that walked home, as in TrinityCore: EnterEvadeMode resets only a creature that does not go home
+    GetScript()->OnReset();
     GetScript()->ProcessEventsFor(SMART_EVENT_REACHED_HOME);
 
     CreatureGroup* formation = me->GetFormation();
