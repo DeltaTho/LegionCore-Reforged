@@ -258,10 +258,162 @@ private:
     uint32 _checkTimer;
 };
 
+/*######
+## High Warlord Cromush: March of the Stormpike (28506)
+######*/
+
+enum StormpikeScenes
+{
+    QUEST_MARCH_OF_THE_STORMPIKE                = 28506,
+
+    NPC_TARREN_MILL_CAMERA                      = 48696,
+
+    SPELL_SUMMON_TARREN_MILL_CAMERA             = 90713,
+    SPELL_CANCEL_CINEMATIC_MARCH                = 90711,
+
+    // Tarren Mill Camera: the narration, in order
+    TALK_MARCH_FIRST                            = 0,
+
+    POINT_MARCH_SOFERAS_NAZE                    = 1,
+    POINT_MARCH_CORRAHNS_DAGGER                 = 2,
+    POINT_MARCH_THE_HEADLAND                    = 3,
+    POINT_MARCH_GAVINS_NAZE                     = 4,
+    POINT_MARCH_GRASP                           = 5,
+
+    // Seats of Vehicle 1343 (Tarren Mill Camera); the first, Sofera's Naze, is where the ride aura puts the rider
+    SEAT_MARCH_CORRAHNS_DAGGER                  = 1,
+    SEAT_MARCH_THE_HEADLAND                     = 2,
+    SEAT_MARCH_GAVINS_NAZE                      = 3,
+
+    EVENT_MARCH_SECOND_LINE                     = EVENT_SCENE_FIRST,
+    EVENT_MARCH_FLY_ON,
+    EVENT_MARCH_END
+};
+
+// 48545 - High Warlord Cromush
+// Accepting March of the Stormpike starts its scene (Summon Tarren Mill Camera, cast on the player); talking to him with the quest
+// still open and no camera plays it again. His AI stays Legion's (SmartAI, without the row that completed the quest on accept).
+class npc_hillsbrad_high_warlord_cromush : public CreatureScript
+{
+public:
+    npc_hillsbrad_high_warlord_cromush() : CreatureScript("npc_hillsbrad_high_warlord_cromush") { }
+
+    bool OnQuestAccept(Player* player, Creature* /*creature*/, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_MARCH_OF_THE_STORMPIKE)
+            StartScene(player, QUEST_MARCH_OF_THE_STORMPIKE, NPC_TARREN_MILL_CAMERA, SPELL_SUMMON_TARREN_MILL_CAMERA);
+        return false;
+    }
+
+    bool OnGossipHello(Player* player, Creature* /*creature*/) override
+    {
+        return ReplayScene(player, QUEST_MARCH_OF_THE_STORMPIKE, NPC_TARREN_MILL_CAMERA, SPELL_SUMMON_TARREN_MILL_CAMERA);
+    }
+};
+
+// 48696 - Tarren Mill Camera
+// Summoned on the player with phase 355 (Tarren Mill Camera). It flies from Tarren Mill over the four fingers of Hillsbrad in
+// the order of the narration, stopping at each while the two lines on it show, rises over Gavin's Naze for the last line, and
+// Cancel Cinematic puts the player back in front of Cromush and completes the quest. The path is ours: each leg is one curve
+// (FlyCurve), 17 yd or more above the ground and the buildings once the camera is off the first rise (checked on MoP against the
+// extracted maps and vmaps of the same terrain). Where the camera looks is not the vehicle's facing: Vehicle 1343 has four seats,
+// one per finger, and each seat's CameraMode ("March of the Stormpike 01-04") holds the view on a fixed point in the world, at
+// its finger. The rider changes seat as each leg starts (asynchronous in Legion: ChangeRiderSeat bridges the gap).
+struct npc_hillsbrad_tarren_mill_camera : public npc_hillsbrad_scene_camera
+{
+    npc_hillsbrad_tarren_mill_camera(Creature* creature) : npc_hillsbrad_scene_camera(creature, QUEST_MARCH_OF_THE_STORMPIKE,
+        SPELL_CANCEL_CINEMATIC_MARCH, 3.5f), _line(TALK_MARCH_FIRST), _stop(0)
+    {
+        _liftHeight = 7.0f;
+    }
+
+    void Start(Player* player) override
+    {
+        FlyOn(player);
+    }
+
+    void SceneEvent(uint32 eventId, Player* player) override
+    {
+        switch (eventId)
+        {
+            case EVENT_MARCH_SECOND_LINE:
+                SceneTalk(me, _line++);
+                _events.ScheduleEvent(EVENT_MARCH_FLY_ON, 5s);
+                break;
+            case EVENT_MARCH_FLY_ON:
+                FlyOn(player);
+                break;
+            case EVENT_MARCH_END:
+                Finish();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void Arrived(uint32 pointId, Player* /*player*/) override
+    {
+        switch (pointId)
+        {
+            case POINT_MARCH_SOFERAS_NAZE:
+            case POINT_MARCH_CORRAHNS_DAGGER:
+            case POINT_MARCH_THE_HEADLAND:
+            case POINT_MARCH_GAVINS_NAZE:
+                break;
+            case POINT_MARCH_GRASP:
+                // "Together the fingers represent the grasp of Stormpike closing upon us."
+                SceneTalk(me, _line++);
+                _events.ScheduleEvent(EVENT_MARCH_END, 6s);
+                return;
+            default:
+                return;
+        }
+
+        // The finger's name, then what the Stormpike do there
+        SceneTalk(me, _line++);
+        _events.ScheduleEvent(EVENT_MARCH_SECOND_LINE, 5s);
+    }
+
+private:
+    void FlyOn(Player* player)
+    {
+        switch (++_stop)
+        {
+            case POINT_MARCH_SOFERAS_NAZE:
+                FlyCurve(POINT_MARCH_SOFERAS_NAZE, { { -5.0f, -895.0f, 95.0f }, { 100.0f, -860.0f, 160.0f }, { 175.0f, -865.0f, 185.0f } }, 6.0f);
+                break;
+            case POINT_MARCH_CORRAHNS_DAGGER:
+                ChangeRiderSeat(player, SEAT_MARCH_CORRAHNS_DAGGER);
+                FlyCurve(POINT_MARCH_CORRAHNS_DAGGER, { { 60.0f, -720.0f, 200.0f }, { -5.0f, -570.0f, 178.0f } }, 6.0f);
+                break;
+            case POINT_MARCH_THE_HEADLAND:
+                ChangeRiderSeat(player, SEAT_MARCH_THE_HEADLAND);
+                FlyCurve(POINT_MARCH_THE_HEADLAND, { { -40.0f, -470.0f, 205.0f }, { -60.0f, -370.0f, 195.0f }, { -100.0f, -300.0f, 180.0f } }, 6.0f);
+                break;
+            case POINT_MARCH_GAVINS_NAZE:
+                ChangeRiderSeat(player, SEAT_MARCH_GAVINS_NAZE);
+                FlyCurve(POINT_MARCH_GAVINS_NAZE, { { -70.0f, -215.0f, 195.0f }, { -58.0f, -135.0f, 172.0f } }, 6.0f);
+                break;
+            case POINT_MARCH_GRASP:
+                // Stays in Gavin's Naze's seat: backs off and rises, still looking at the finger
+                FlyCurve(POINT_MARCH_GRASP, { { -45.0f, -235.0f, 230.0f } }, 6.0f);
+                break;
+            default:
+                Finish();
+                break;
+        }
+    }
+
+    uint8 _line;
+    uint8 _stop;
+};
+
 void AddSC_hillsbrad_stormpike()
 {
     new npc_hillsbrad_voggah_deathgrip();
     RegisterCreatureAI(npc_hillsbrad_aid_of_the_frostwolf_camera);
     RegisterCreatureAI(npc_hillsbrad_drekthar_wheelchair);
     RegisterCreatureAI(npc_hillsbrad_cloned_image);
+    new npc_hillsbrad_high_warlord_cromush();
+    RegisterCreatureAI(npc_hillsbrad_tarren_mill_camera);
 }
