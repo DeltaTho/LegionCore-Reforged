@@ -32,6 +32,7 @@
 #include "TemporarySummon.h"
 #include "SpellMgr.h"
 #include "SpellInfo.h"
+#include "SpellScript.h"
 #include "ObjectAccessor.h"
 #include "CreatureTextMgr.h"
 #include "ChatPackets.h"
@@ -532,7 +533,67 @@ void npc_hillsbrad_scene_camera::RunReturnHook(Player* player, ReturnHook hook, 
     });
 }
 
+// 89149 Sludge Field Camera, 89970 Orkus Camera, 90714 Tarren Mill Camera, 91354 Aid of the Frostwolf Camera, 91609 Stormpike
+// Apocalypse Camera: the ride auras of the five scene cameras. Besides seating the player (effect 0, on the camera) they make the
+// rider invisible with quest invisibility 4 (effect 1) and give the scene's phase id (effect 2: 326, 343, 355, 357, 364).
+// In Legion, as on MoP, an invisible unit only sees the units that detect its invisibility (WorldObject::CanDetectInvisibilityOf,
+// Object.cpp ~2585: the viewer's own invisibility flags must be detected by the object), and nothing in the world detects type 4,
+// so the rider would see no creature at all during the tour, the scene's own actors included. The invisibility is not applied;
+// the rider is hidden from everyone else the server-side way instead (as a GM is, WorldObject::SetVisible), which leaves the
+// rider's own sight alone. Ours: as with the invisibility, other players and creatures do not see the rider; unlike it, group
+// members do not either.
+// The phase id comes in through PhaseMgr, which applies it on the player's next update (Recalculate -> SetPhaseId) without
+// refreshing what the player sees (SetPhaseId ignores its update argument; a phase mask change refreshes only a visible player,
+// PhaseMgr.cpp:323): the script asks for a refresh after it, which Player::Update runs after the phase recalculation, so the
+// scene phase's own spawns appear at once and not only once the camera has moved on.
+// None of these auras is saved at logout: every spell with a CONTROL_VEHICLE effect gets SPELL_ATTR0_CU_CANT_BE_SAVED_IN_DB
+// (SpellMgr.cpp:8378-8379), and the attribute is the spell's, so it covers the rider's part (effects 1 and 2) as well.
+class spell_hillsbrad_scene_camera_ride : public AuraScript
+{
+    PrepareAuraScript(spell_hillsbrad_scene_camera_ride);
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        PreventDefaultAction();
+
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsVisible())
+            return;
+
+        _hidden = true;
+        player->SetVisible(false);
+    }
+
+    void RefreshSight(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            player->NeedUpdateVisibility = true;
+    }
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        PreventDefaultAction();
+
+        if (!_hidden)
+            return;
+
+        _hidden = false;
+        GetTarget()->SetVisible(true);
+    }
+
+    void Register() override
+    {
+        OnEffectApply += AuraEffectApplyFn(spell_hillsbrad_scene_camera_ride::HandleApply, EFFECT_1, SPELL_AURA_MOD_INVISIBILITY, AURA_EFFECT_HANDLE_CHANGE_AMOUNT_SEND_FOR_CLIENT_MASK);
+        AfterEffectApply += AuraEffectApplyFn(spell_hillsbrad_scene_camera_ride::RefreshSight, EFFECT_2, SPELL_AURA_PHASE, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove += AuraEffectRemoveFn(spell_hillsbrad_scene_camera_ride::HandleRemove, EFFECT_1, SPELL_AURA_MOD_INVISIBILITY, AURA_EFFECT_HANDLE_CHANGE_AMOUNT_SEND_FOR_CLIENT_MASK);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_hillsbrad_scene_camera_ride::RefreshSight, EFFECT_2, SPELL_AURA_PHASE, AURA_EFFECT_HANDLE_REAL);
+    }
+
+    bool _hidden = false;
+};
+
 void AddSC_hillsbrad_scene()
 {
     RegisterCreatureAI(npc_hillsbrad_scene_actor);
+    RegisterAuraScript(spell_hillsbrad_scene_camera_ride);
 }
