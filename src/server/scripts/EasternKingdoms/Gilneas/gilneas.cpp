@@ -1085,13 +1085,33 @@ public:
         if (quest->GetQuestId() == QUEST_BY_THE_SKIN_ON_HIS_TEETH)
         {
             creature->CastSpell(player, SPELL_BY_THE_SKIN_ON_HIS_TEETH, true);
-            if (Creature* dempsey = GetClosestCreatureWithEntry(creature, NPC_SEAN_DEMPSEY, 100.0f))
-            {
-                CAST_AI(npc_sean_dempsey::npc_sean_dempseyAI, dempsey->AI())->EventActive = true; // Start Event
-                CAST_AI(npc_sean_dempsey::npc_sean_dempseyAI, dempsey->AI())->tEvent_Timer = Event_Time; // Event lasts for 2 minutes - We'll stop spawning a few seconds short (Blizz-like)
-            }
+            StartDempseyWaves(creature);
         }
         return true;
+    }
+
+    // MoP #997: a death or a logout mid-fight removes the 2-minute scene aura 68218 and the quest stays incomplete.
+    // Talking to Crowley again while 14154 is taken and the aura is gone restarts the same scene as the accept does.
+    bool OnGossipHello(Player* player, Creature* creature) override
+    {
+        if (player->GetQuestStatus(QUEST_BY_THE_SKIN_ON_HIS_TEETH) == QUEST_STATUS_INCOMPLETE && !player->HasAura(SPELL_PRISON_SCENE_AURA))
+        {
+            creature->CastSpell(player, SPELL_BY_THE_SKIN_ON_HIS_TEETH, true);
+            StartDempseyWaves(creature);
+        }
+        return false; // the normal quest menu still opens
+    }
+
+    static void StartDempseyWaves(Creature* creature)
+    {
+        if (Creature* dempsey = GetClosestCreatureWithEntry(creature, NPC_SEAN_DEMPSEY, 100.0f))
+        {
+            if (npc_sean_dempsey::npc_sean_dempseyAI* ai = CAST_AI(npc_sean_dempsey::npc_sean_dempseyAI, dempsey->AI()))
+            {
+                ai->EventActive = true; // Start Event
+                ai->tEvent_Timer = Event_Time; // Event lasts for 2 minutes - We'll stop spawning a few seconds short (Blizz-like)
+            }
+        }
     }
 
     CreatureAI* GetAI(Creature* creature) const

@@ -82,6 +82,7 @@ enum SpellIds
     SPELL_DEMORALIZING_SHOUT                           = 61044,
     SPELL_SNAP_KICK                                    = 67827,
     SPELL_BY_THE_SKIN_ON_HIS_TEETH                     = 66914,
+    SPELL_PRISON_SCENE_AURA                            = 68218, // 2-minute scene aura from 66914 -> 66894; its tick completes 14154
     SPELL_SHOOT                                        = 6660,
     SPELL_WORGEN_BITE                                  = 72870,
     SPELL_INFECTED_BITE                                = 72872,
