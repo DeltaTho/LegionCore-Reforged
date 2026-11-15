@@ -5147,6 +5147,26 @@ void AuraEffect::HandleAuraModIncreaseHealth(AuraApplication const* aurApp, uint
             return;
     }
 
+    // A malus: the current health follows the maximum (lowered first, raised after it), and a living target keeps at least 1
+    // health. The old way below took a negative amount twice (once through the clamp of the lowered maximum, once more by
+    // ModifyHealth) and could leave its target alive at 0 health.
+    if (amount < 0)
+    {
+        if (apply)
+        {
+            if (target->IsAlive())
+                target->ModifyHealth(std::max<int64>(1 - int64(target->GetHealth()), amount), nullptr, GetId());
+            target->HandleStatModifier(UNIT_MOD_HEALTH, TOTAL_VALUE, float(amount), apply);
+        }
+        else
+        {
+            target->HandleStatModifier(UNIT_MOD_HEALTH, TOTAL_VALUE, float(amount), apply);
+            if (target->IsAlive())
+                target->ModifyHealth(-amount, nullptr, GetId());
+        }
+        return;
+    }
+
     if (apply)
     {
         target->HandleStatModifier(UNIT_MOD_HEALTH, TOTAL_VALUE, float(amount), apply);
