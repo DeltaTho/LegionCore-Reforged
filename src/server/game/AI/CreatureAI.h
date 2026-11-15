@@ -192,6 +192,10 @@ public:
 
     virtual void PassengerBoarded(Unit* /*passenger*/, int8 /*seatId*/, bool /*apply*/) {}
 
+    // Called on the vehicle's AI as a passenger boards: pos is the seat's attachment offset with orientation 0; the AI may move
+    // it or give the passenger a facing relative to the seat. Vehicles whose AI leaves it untouched board exactly as before.
+    virtual void GetPassengerEnterPosition(Unit* /*passenger*/, int8 /*seatId*/, Position& /*pos*/) {}
+
     virtual void OnSpellClick(Unit* /*clicker*/) { }
 
     virtual bool CanSeeAlways(WorldObject const* /*obj*/) { return false; }

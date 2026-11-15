@@ -1143,10 +1143,21 @@ bool VehicleJoinEvent::Execute(uint64, uint32)
         if (VehicleAttachmentOffset const* attachmentOffset = sObjectMgr->GetVehicleAttachmentOffset(vehicle, Seat->first))
             offset = attachmentOffset->Pos;
 
+    // The vehicle's AI may move the passenger in its seat or give it a facing relative to the seat (Drek'thar's Wheelchair turns
+    // its wheels along its sides). Untouched, the boarding is the same as before: offset as computed, facing 0.
+    Position enterPos(offset.m_positionX, offset.m_positionY, offset.m_positionZ, 0.0f);
+    if (Target->IsCreature() && Target->ToCreature()->IsAIEnabled)
+    {
+        Target->ToCreature()->AI()->GetPassengerEnterPosition(Passenger, Seat->first, enterPos);
+        if (enterPos.m_positionX != offset.m_positionX || enterPos.m_positionY != offset.m_positionY || enterPos.m_positionZ != offset.m_positionZ
+            || enterPos.GetOrientation() != 0.0f)
+            Passenger->m_movementInfo.transport.Pos.Relocate(enterPos);
+    }
+
     Movement::MoveSplineInit init(*Passenger);
     init.DisableTransportPathTransformations();
-    init.MoveTo(offset.m_positionX, offset.m_positionY, offset.m_positionZ, false, true);
-    init.SetFacing(0.0f);
+    init.MoveTo(enterPos.m_positionX, enterPos.m_positionY, enterPos.m_positionZ, false, true);
+    init.SetFacing(enterPos.GetOrientation());
     init.SetTransportEnter();
     init.Launch();
 
