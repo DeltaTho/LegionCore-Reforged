@@ -33,14 +33,20 @@ enum Durnholde
 {
     NPC_ZEPHYRUS        = 49263,
     NPC_TERACULA        = 49265,
+    NPC_INFERNUS        = 49266,
 
     SPELL_TORNADO_AURA  = 80065, // periodic trigger of 80064 (damage and knockback around the tornado) every 500 ms
     SPELL_RUPTURE_SPIKE = 89933, // trigger missile with a fixed 2 s delay (speed 2, SPELL_ATTR9_SPECIAL_DELAY_CALCULATION) of 89936
+    SPELL_FLAME_PATCH   = 75024, // persistent fire area, radius 3, 8 s, damage every second
 };
 
 // Rupture Line spikes: 89936 hits enemies within 2 yd of its spot (radius index 7), and a player's 1.5 yd size adds to that.
 float const RUPTURE_SPIKE_REACH   = 3.5f;
 float const RUPTURE_SPIKE_SPACING = 2.0f * RUPTURE_SPIKE_REACH + 0.5f;
+
+// Rush of Flame patches: a patch reaches about 4.9 yd (3 yd radius, the patch's own 0.39 and the player's 1.5 yd size). At 5 yd
+// apart no spot is within reach of three patches.
+float const FLAME_PATCH_SPACING   = 5.0f;
 
 // Tornado 42895, summoned for 5 s at Zephyrus's target by Tornado 80066.
 // Legion's template is a level 1 civilian with Tornado 80065 only in creature_template_spell, which the generic AI casts in
@@ -101,6 +107,49 @@ class spell_durnholde_rupture_line : public SpellScript
         OnEffectHitTarget += SpellEffectFn(spell_durnholde_rupture_line::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
     }
 };
+
+// 75025 - Rush of Flame: "The fire elemental rushes forward, leaving a blazing train behind."
+// Effect 0 charges to a point 20 yd ahead (TARGET_DEST_CASTER_FRONT; the charge starts at launch, so the caster is still at the
+// start when effect 1 hits). Effect 1 is a script effect naming 75024 (misc 5), which nothing handled: he only charged.
+// Ours: patches of 75024 laid along the charge from start to end. MoP laid 5 patches 4 yd apart, so a player could stand in three
+// (dynamic object auras stack, Aura::CanStackWith), about 14 a second each at level 25. 7.3.5 rebalance: 75024 now has 55 base
+// points with level-based damage, about 40 a tick on a level 25 player and 49 on a level 30 one (he fights at the player's level
+// +2), three times MoP's per patch for players whose health grew far less; so the patches stand 5 yd apart (4 on a full 20 yd
+// charge, fewer on a charge cut short), and a player stands in two at most: about 80-100 a second instead of 120-150 in three.
+class spell_durnholde_rush_of_flame : public SpellScript
+{
+    PrepareSpellScript(spell_durnholde_rush_of_flame);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        Unit* caster = GetCaster();
+        WorldLocation const* dest = GetExplTargetDest();
+        if (!caster || !dest || caster->GetEntry() != NPC_INFERNUS)
+            return;
+
+        float const startX = caster->GetPositionX();
+        float const startY = caster->GetPositionY();
+        float const length = caster->GetExactDist2d(dest->GetPositionX(), dest->GetPositionY());
+        if (length < 0.1f)
+            return;
+
+        int32 const patches = std::max(1, int32(length / FLAME_PATCH_SPACING));
+        for (int32 i = 1; i <= patches; ++i)
+        {
+            float const fraction = std::min(1.0f, float(i) * FLAME_PATCH_SPACING / length);
+            float const x = startX + (dest->GetPositionX() - startX) * fraction;
+            float const y = startY + (dest->GetPositionY() - startY) * fraction;
+            float z = caster->GetPositionZ();
+            caster->UpdateGroundPositionZ(x, y, z);
+            caster->CastSpell(x, y, z, SPELL_FLAME_PATCH, true);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_durnholde_rush_of_flame::HandleScript, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
 }
 
 void AddSC_hillsbrad_durnholde()
@@ -108,4 +157,5 @@ void AddSC_hillsbrad_durnholde()
     using namespace HillsbradDurnholde;
     RegisterCreatureAI(npc_durnholde_tornado);
     RegisterSpellScript(spell_durnholde_rupture_line);
+    RegisterSpellScript(spell_durnholde_rush_of_flame);
 }
