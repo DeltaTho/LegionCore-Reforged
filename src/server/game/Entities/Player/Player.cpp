@@ -20755,23 +20755,15 @@ void Player::AreaExploredOrEventHappens(uint32 questId)
         uint16 log_slot = FindQuestSlot(questId);
         if (log_slot < MAX_QUEST_LOG_SIZE)
         {
-            TC_LOG_ERROR("entities.player", "Deprecated function AreaExploredOrEventHappens called for quest %u", questId);
-
-            /** @todo
-            This function was previously used for area triggers but now those are a part of quest objective system
-            Currently this function is used to complete quests with no objectives (needs verifying) so probably rename it?
-            **/
             QuestStatusData* q_status = getQuestStatus(questId);
             if (!q_status)
                 return;
 
-            if (q_status->Status != QUEST_STATUS_COMPLETE)
-            {
-                q_status->Status = QUEST_STATUS_COMPLETE;
-                m_QuestStatusSave[questId] = QUEST_DEFAULT_SAVE_TYPE;
-                SetQuestSlotState(log_slot, QUEST_STATE_COMPLETE);
-                SendQuestComplete(qInfo);
-             }
+            // a failed quest stays failed, as in TrinityCore
+            if (q_status->Status == QUEST_STATUS_FAILED)
+                return;
+
+            bool const complete = q_status->Status == QUEST_STATUS_INCOMPLETE;
             // a simple credit on a counted objective makes the client print garbage counters (32758/-168305937):
             // counted objectives are filled to their amount, flag objectives get their own bit, once
             for (QuestObjective const& obj : qInfo->GetObjectives())
@@ -20793,8 +20785,20 @@ void Player::AreaExploredOrEventHappens(uint32 questId)
                     }
                 }
             }
+
+            // The event completes the quest, through CompleteQuest so that SetQuestStatus runs (spell_area auras, phases) and
+            // OnQuestComplete with it. Writing the status here, as before, left the CanCompleteQuest check after it false for a quest
+            // already COMPLETE, so none of that ran until the next area change. TrinityCore sets an explored flag that
+            // CanCompleteQuest checks instead; Legion's status has none, and its CanCompleteQuest refuses an
+            // EXPLORATION_OR_EVENT quest that is not yet COMPLETE.
+            if (complete)
+            {
+                SendQuestComplete(qInfo);
+                CompleteQuest(questId);
+            }
         }
-        if (CanCompleteQuest(questId))
+        // an auto-complete quest not in the log
+        else if (CanCompleteQuest(questId))
             CompleteQuest(questId);
 
         if ((qInfo->IsAutoComplete() && qInfo->IsRepeatable() && !qInfo->IsDailyOrWeekly())/* || quest->HasFlag(QUEST_FLAGS_AUTOCOMPLETE)*/)

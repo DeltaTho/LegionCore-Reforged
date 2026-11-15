@@ -64,13 +64,6 @@ void CreditSceneQuest(Player* player, uint32 questId)
         return;
 
     player->AreaExploredOrEventHappens(questId);
-    FinishSceneQuestCredit(player, questId);
-}
-
-void FinishSceneQuestCredit(Player* player, uint32 questId)
-{
-    if (player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && !player->CanCompleteQuest(questId))
-        player->CompleteQuest(questId);
 }
 
 void StartScene(Player* player, uint32 questId, uint32 cameraEntry, uint32 summonSpellId)
@@ -540,14 +533,9 @@ void npc_hillsbrad_scene_camera::Finish()
                     if (dest->target_mapId == player->GetMapId())
                         player->NearTeleportTo(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
 
-            // The end spell's QUEST_COMPLETE, done directly if the spell could not hit (still on a vehicle, spell failed); either
-            // way finished as Legion's AreaExploredOrEventHappens leaves out (CreditSceneQuest)
-            if (wasOpen)
-            {
-                if (player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
-                    player->AreaExploredOrEventHappens(questId);
-                FinishSceneQuestCredit(player, questId);
-            }
+            // The end spell's QUEST_COMPLETE, done directly if the spell could not hit (still on a vehicle, spell failed)
+            if (wasOpen && player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
+                player->AreaExploredOrEventHappens(questId);
 
             if (hook)
                 RunReturnHook(player, hook, endSpellId, 20);
