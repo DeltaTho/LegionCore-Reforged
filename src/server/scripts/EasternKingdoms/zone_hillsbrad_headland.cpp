@@ -44,6 +44,7 @@ enum HeadlandLilith
 {
     QUEST_INFILTRATION                  = 28603,
     QUEST_DECEPTION_AND_TRICKERY        = 28604,
+    QUEST_DOMINATION                    = 28605,
 
     NPC_LILITH                          = 49035,
 
@@ -64,6 +65,9 @@ namespace
     // How long she stays, without her quests and her spell, once she is no longer wanted
     uint32 const LilithLeaveDelay = 2 * IN_MILLISECONDS;
 
+    // How long she waits for the player to accept Domination from the window her reward of Deception and Trickery opened (ours)
+    uint32 const LilithDominationDelay = 30 * IN_MILLISECONDS;
+
     bool IsQuestInLog(Player const* player, uint32 questId)
     {
         QuestStatus status = player->GetQuestStatus(questId);
@@ -79,12 +83,24 @@ namespace
                 && player->GetQuestStatus(QUEST_DECEPTION_AND_TRICKERY) == QUEST_STATUS_NONE);
     }
 
-    // Her periodic goes first: left running it would disguise the player again during the delay
-    void SendLilithAway(TempSummon* lilith, uint32 delay)
+    // Her periodic goes first: left running it would disguise the player again during the delay. She keeps only her quest-giver
+    // flag when the player is to accept Domination from her (UnSummon marks her as leaving at once, Creature::IsDespawn)
+    void SendLilithAway(TempSummon* lilith, uint32 delay, bool keepQuestGiver = false)
     {
         lilith->RemoveAurasDueToSpell(SPELL_SI7_DISGUISE_PERIODIC);
-        lilith->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        lilith->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, keepQuestGiver ? UNIT_NPC_FLAG_QUESTGIVER : UNIT_NPC_FLAG_NONE);
         lilith->UnSummon(delay);
+    }
+
+    // Deception and Trickery was just handed in to her as the last of the pair: RewardQuest marked it rewarded, then took the
+    // controller off (RemoveActiveQuest -> SetQuestUpdate), and the reward handler offers her next quest, Domination, from her
+    // (HandleQuestgiverChooseReward -> GetNextQuest on her guid). Its Accept is refused unless she still exists with her
+    // quest-giver flag (HandleQuestGiverAcceptQuest -> CanInteractWithQuestGiver -> GetNPCIfCanInteractWith, Player.cpp:3254)
+    bool IsOfferingDomination(Player const* player)
+    {
+        return player->GetQuestStatus(QUEST_INFILTRATION) == QUEST_STATUS_REWARDED
+            && player->GetQuestStatus(QUEST_DECEPTION_AND_TRICKERY) == QUEST_STATUS_REWARDED
+            && player->GetQuestStatus(QUEST_DOMINATION) == QUEST_STATUS_NONE;
     }
 
     // The player's own Liliths: the player's summon list by entry (TempSummon::InitStats), map-wide, because a teleport on the same
@@ -155,15 +171,25 @@ struct npc_hillsbrad_lilith : public ScriptedAI
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
-            // Not while leaving (SendLilithAway clears her flags). Afterwards her periodic does it, also when the player comes back
-            // from the dead
-            if (eventId == EVENT_FIRST_DISGUISE && me->GetUInt32Value(UNIT_FIELD_NPC_FLAGS))
+            // Not while leaving (SendLilithAway). Afterwards her periodic does it, also when the player comes back from the dead
+            if (eventId == EVENT_FIRST_DISGUISE && !me->IsDespawn())
                 DoCast(me, SPELL_SI7_DISGUISE, true);
+        }
+
+        // Waiting to give Domination: gone as soon as the player has it (from her or from Melisara)
+        if (me->IsDespawn() && me->GetUInt32Value(UNIT_FIELD_NPC_FLAGS) && (_checkTimer += diff) >= 1000)
+        {
+            _checkTimer = 0;
+            Player* player = ObjectAccessor::GetPlayer(*me, me->GetOwnerGUID());
+            if (!player || player->GetQuestStatus(QUEST_DOMINATION) != QUEST_STATUS_NONE)
+                if (TempSummon* summon = me->ToTempSummon())
+                    summon->UnSummon();
         }
     }
 
 private:
     EventMap _events;
+    uint32 _checkTimer = 0;
 };
 
 // 91391 - Lilith Summon Controller
@@ -197,8 +223,12 @@ class spell_hillsbrad_lilith_summon_controller : public AuraScript
         if (!player)
             return;
 
+        bool const offering = player->IsInWorld() && IsOfferingDomination(player);
         for (TempSummon* lilith : GetLiliths(player))
-            SendLilithAway(lilith, player->IsInWorld() && lilith->IsInWorld() && lilith->IsAlive() ? LilithLeaveDelay : 0);
+        {
+            bool const present = player->IsInWorld() && lilith->IsInWorld() && lilith->IsAlive();
+            SendLilithAway(lilith, present ? (offering ? LilithDominationDelay : LilithLeaveDelay) : 0, present && offering);
+        }
 
         player->RemoveAurasDueToSpell(SPELL_SI7_DISGUISE);
         player->RemoveAurasDueToSpell(SPELL_SUMMON_LILITH);
