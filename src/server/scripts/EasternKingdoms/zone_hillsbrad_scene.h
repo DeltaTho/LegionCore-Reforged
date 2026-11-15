@@ -135,6 +135,10 @@ public:
     // the departing player and never runs (the save came before), so the quest stays open and the giver replays the scene.
     void UpdateAI(uint32 diff) override;
 
+    // The scene's quest and end spell (for the login set-down)
+    uint32 GetSceneQuestId() const { return _questId; }
+    uint32 GetSceneEndSpellId() const { return _endSpellId; }
+
 protected:
     typedef void (*ReturnHook)(Player*);
 

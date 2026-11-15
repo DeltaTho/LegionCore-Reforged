@@ -39,7 +39,14 @@
 #include "DB2Stores.h"
 #include "WorldSession.h"
 #include "Containers.h"
+#include <algorithm>
 #include "zone_hillsbrad_scene.h"
+#include <mutex>
+#include <unordered_map>
+
+// The login set-down's memory (see player_hillsbrad_scene_logout below)
+static void RememberSceneSetDown(Player* player, uint32 questId, uint32 endSpellId);
+static void ForgetSceneSetDown(Player* player);
 
 ObjectGuid FindOwnSummon(Player* player, uint32 entry, float range /*= 100.0f*/)
 {
@@ -484,7 +491,13 @@ void npc_hillsbrad_scene_camera::Finish()
             me->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE, _playerGUID);
 
         if (hover)
+        {
             HoldInAir(player);
+
+            // Until the end spell has set the player down, a logout leaves them saved in the air (the lambda below dies with
+            // them): the login set-down takes them to the giver then
+            RememberSceneSetDown(player, _questId, _endSpellId);
+        }
 
         uint32 questId = _questId;
         uint32 endSpellId = _endSpellId;
@@ -511,7 +524,10 @@ void npc_hillsbrad_scene_camera::Finish()
 
             // Once set down: the teleport cast in the player's own update only goes out at the end of it
             if (hover)
+            {
+                ForgetSceneSetDown(player);
                 ScheduleGravityRestore(player);
+            }
         });
     }
 
@@ -592,8 +608,112 @@ class spell_hillsbrad_scene_camera_ride : public AuraScript
     bool _hidden = false;
 };
 
+// A player who logs out (or whose client crashes) in a scene camera is saved at the camera's position: WorldSession::LogoutPlayer
+// saves the player (WorldSession.cpp:739) before leaving the map (:784) and never takes them off the vehicle first. That is up
+// to 125 yd above a hostile camp, and the player would fall to their death on logging in. Ours, as retail's scenes could not be
+// left. Such a player is set down at the scene's end spot, in front of the quest giver who plays it again (ReplayScene).
+//
+// Who is moved is decided on the player's map thread, where the camera is known: at logout (PlayerScript::OnLogout runs after the
+// save and before the vehicle exit, WorldSession.cpp:767) a rider seated in a scene camera, and a rider the camera let out and
+// holds in the air until the end spell (Finish) is remembered with the scene's quest and end spell. At login the remembered
+// player, the quest still open, is moved to the end spell's spot (spell_target_position) with Relocate in PlayerScript::
+// OnLoadFromDB, before the client is told where the player is, so no teleport is needed. That hook runs on the world thread
+// while the map runs on its own, so it touches only the player and this list (no grid, no terrain). Nobody standing on the
+// ground is ever moved: only a player who really was in a camera. On MoP the same set-down guessed it at login from the quest,
+// the distance and the height above the ground and also moved someone who had logged out mid-jump.
+//
+// The memory lives in the worldserver: a scene interrupted by a server shutdown or crash is not remembered, and that player logs
+// in where the camera was (the giver still replays the scene).
+//
+// To add a scene to the set-down: its quest in the list below (one line).
+static uint32 const HillsbradSetDownQuests[] =
+{
+    28600,  // Matters of Loyalty
+    28506,  // March of the Stormpike
+    28616,  // Stormpike Apocalypse
+};
+
+struct HillsbradSceneSetDown
+{
+    uint32 QuestId;
+    uint32 EndSpellId;
+};
+
+static std::mutex HillsbradSetDownLock;
+static std::unordered_map<ObjectGuid, HillsbradSceneSetDown> HillsbradSetDowns;
+
+static void RememberSceneSetDown(Player* player, uint32 questId, uint32 endSpellId)
+{
+    if (std::find(std::begin(HillsbradSetDownQuests), std::end(HillsbradSetDownQuests), questId) == std::end(HillsbradSetDownQuests))
+        return;
+
+    if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+        return;
+
+    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
+    HillsbradSetDowns[player->GetGUID()] = { questId, endSpellId };
+}
+
+static void ForgetSceneSetDown(Player* player)
+{
+    std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
+    HillsbradSetDowns.erase(player->GetGUID());
+}
+
+class player_hillsbrad_scene_logout : public PlayerScript
+{
+public:
+    player_hillsbrad_scene_logout() : PlayerScript("player_hillsbrad_scene_logout") { }
+
+    // The player's map thread, after the save, still seated
+    void OnLogout(Player* player) override
+    {
+        Unit* base = player->GetVehicleBase();
+        Creature* camera = base ? base->ToCreature() : nullptr;
+        if (!camera || !camera->IsAIEnabled)
+            return;
+
+        if (npc_hillsbrad_scene_camera const* scene = dynamic_cast<npc_hillsbrad_scene_camera const*>(camera->AI()))
+        {
+            TC_LOG_DEBUG("scripts", "player_hillsbrad_scene_logout: %s logged out in camera %u, quest %u",
+                player->GetName(), camera->GetEntry(), scene->GetSceneQuestId());
+            RememberSceneSetDown(player, scene->GetSceneQuestId(), scene->GetSceneEndSpellId());
+        }
+    }
+
+    // The world thread, before the player is on any map: only the player and the list
+    void OnLoadFromDB(Player* player) override
+    {
+        HillsbradSceneSetDown setDown;
+        {
+            std::lock_guard<std::mutex> guard(HillsbradSetDownLock);
+            auto itr = HillsbradSetDowns.find(player->GetGUID());
+            if (itr == HillsbradSetDowns.end())
+                return;
+
+            setDown = itr->second;
+            HillsbradSetDowns.erase(itr);
+        }
+
+        if (!player->IsAlive() || player->GetQuestStatus(setDown.QuestId) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(setDown.EndSpellId);
+        if (!dest || dest->target_mapId != player->GetMapId())
+            return;
+
+        TC_LOG_DEBUG("scripts", "player_hillsbrad_scene_logout: %s logged out in the scene of quest %u at %.1f %.1f %.1f, setting them down",
+            player->GetName(), setDown.QuestId, player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+        player->Relocate(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
+        player->SetFallInformation(0, dest->target_Z);
+        // LoadFromDB stored the recall position at the camera's spot (Player.cpp:22595)
+        player->SaveRecallPosition();
+    }
+};
+
 void AddSC_hillsbrad_scene()
 {
+    new player_hillsbrad_scene_logout();
     RegisterCreatureAI(npc_hillsbrad_scene_actor);
     RegisterAuraScript(spell_hillsbrad_scene_camera_ride);
 }
