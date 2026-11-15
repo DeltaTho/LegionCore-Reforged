@@ -330,9 +330,206 @@ private:
     bool _saved = false;
 };
 
+// ============================================================================================================
+// Stout Mountain Horse 38765: the scripted rides of 14465 "To Greymane Manor" (Duskhaven -> Greymane Manor, path 38765)
+// and 24677 "Flank the Forsaken" (Lord Hewell -> Livery Outpost, path 387650, scope C1's data).
+// Player sees (MoP fork #483, Wowpedia "To Greymane Manor"): the horse carries him along the road; the Duskhaven gates
+// open on the way; at the end he is set down and the horse goes.
+// Both rides are summoned by 72772 (SummonProperties 161 = vehicle category) with the summoner seated. Vehicle 542's
+// seat 6366 has VEHICLE_SEAT_FLAG_CAN_CONTROL, so the rider charms the horse: OnCharmed is overridden to keep this AI
+// (CreatureAI::OnCharmed would swap in PossessedAI), client control is taken back on boarding, and the ride goes point
+// by point over the `waypoints` path (SmartWaypointMgr), as in MoP zone_gilneas.cpp (fork smoke-tested).
+// Interface for other scripts: none needed. The path is the one of PATH_DUSKHAVEN_TO_MANOR / PATH_HEWELL_TO_LIVERY whose
+// first point is nearest to where the horse was summoned; SetData(DATA_PATH_ID, pathId) before the rider boards
+// forces another `waypoints` path.
+// ============================================================================================================
+namespace GilneasStoutMountainHorse
+{
+    enum
+    {
+        PATH_DUSKHAVEN_TO_MANOR     = 38765,    // 14465, gates at points 3 and 13
+        PATH_HEWELL_TO_LIVERY       = 387650,   // 24677
+        GO_DUSKHAVEN_GATE_1         = 196863,
+        GO_DUSKHAVEN_GATE_2         = 196864,
+        POINT_RIDE_BASE             = 1000,
+        DATA_PATH_ID                = 1,
+    };
+}
+
+struct npc_stout_mountain_horse : public ScriptedAI
+{
+    npc_stout_mountain_horse(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+    void OnCharmed(bool /*apply*/) override { }
+
+    void SetData(uint32 type, uint32 value) override
+    {
+        if (type == GilneasStoutMountainHorse::DATA_PATH_ID && !_started)
+            _forcedPathId = value;
+    }
+
+    uint32 SelectPath() const
+    {
+        using namespace GilneasStoutMountainHorse;
+
+        if (_forcedPathId)
+            return _forcedPathId;
+
+        uint32 best = 0;
+        float bestDist = 0.0f;
+        for (uint32 pathId : { uint32(PATH_DUSKHAVEN_TO_MANOR), uint32(PATH_HEWELL_TO_LIVERY) })
+        {
+            WPPath* path = sSmartWaypointMgr->GetPath(pathId);
+            if (!path)
+                continue;
+
+            auto first = path->find(1);
+            if (first == path->end())
+                continue;
+
+            float dist = me->GetDistance2d(first->second->x, first->second->y);
+            if (!best || dist < bestDist)
+            {
+                best = pathId;
+                bestDist = dist;
+            }
+        }
+        return best;
+    }
+
+    void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+    {
+        if (!who || !who->IsPlayer())
+            return;
+
+        if (!apply)
+        {
+            // Rider gone before the end (logout, death, teleport): the horse goes too.
+            if (!_arrived)
+            {
+                _arrived = true;
+                _scheduler.CancelAll();
+                me->DespawnOrUnsummon(1000);
+            }
+            return;
+        }
+
+        if (_started)
+            return;
+
+        _started = true;
+        who->ToPlayer()->SetClientControl(me, false);
+        _pathId = SelectPath();
+        _path = _pathId ? sSmartWaypointMgr->GetPath(_pathId) : nullptr;
+        if (!_path || _path->empty())
+        {
+            Finish();
+            return;
+        }
+
+        _lastPoint = 0;
+        for (auto const& node : *_path)
+            _lastPoint = std::max(_lastPoint, node.first);
+
+        _point = 1;
+        me->SetWalk(false);
+        _scheduler.Schedule(1s, [this](TaskContext /*context*/) { MoveNext(); });
+    }
+
+    void MoveNext()
+    {
+        using namespace GilneasStoutMountainHorse;
+
+        if (_arrived || !_path)
+            return;
+
+        _legMs = 0;
+        auto itr = _path->find(_point);
+        if (itr == _path->end())
+        {
+            if (++_point > _lastPoint)
+                Finish();
+            else
+                MoveNext();
+            return;
+        }
+
+        WayPoint const* wp = itr->second;
+        me->GetMotionMaster()->MovePoint(POINT_RIDE_BASE + _point, wp->x, wp->y, wp->z, false);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        using namespace GilneasStoutMountainHorse;
+
+        if (type != POINT_MOTION_TYPE || !_started || _arrived || pointId != POINT_RIDE_BASE + _point)
+            return;
+
+        uint32 delayMs = 1;
+        if (_pathId == PATH_DUSKHAVEN_TO_MANOR && (_point == 3 || _point == 13))
+        {
+            if (GameObject* gate = me->FindNearestGameObject(_point == 3 ? GO_DUSKHAVEN_GATE_1 : GO_DUSKHAVEN_GATE_2, 30.0f))
+            {
+                gate->SetLootState(GO_READY);
+                gate->UseDoorOrButton();
+            }
+            delayMs = 1000;
+        }
+
+        if (++_point > _lastPoint)
+        {
+            _scheduler.Schedule(std::chrono::milliseconds(delayMs), [this](TaskContext /*context*/) { Finish(); });
+            return;
+        }
+
+        _scheduler.Schedule(std::chrono::milliseconds(delayMs), [this](TaskContext /*context*/) { MoveNext(); });
+    }
+
+    void Finish()
+    {
+        _arrived = true;
+        _scheduler.CancelAll();
+        if (Vehicle* kit = me->GetVehicleKit())
+            kit->RemoveAllPassengers();
+        me->DespawnOrUnsummon(1500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        // Stall guard: a leg that does not finish in 20 s is re-issued (blocked spline or lost inform).
+        if (_started && !_arrived && _path)
+        {
+            _legMs += diff;
+            if (_legMs >= 20000)
+                MoveNext();
+        }
+    }
+
+private:
+    TaskScheduler _scheduler;
+    WPPath* _path = nullptr;
+    uint32 _forcedPathId = 0;
+    uint32 _pathId = 0;
+    uint32 _point = 0;
+    uint32 _lastPoint = 0;
+    uint32 _legMs = 0;
+    bool _started = false;
+    bool _arrived = false;
+};
+
 void AddSC_gilneas_duskhaven()
 {
     RegisterCreatureAI(npc_krennan_aranas_pillory);
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
+    RegisterCreatureAI(npc_stout_mountain_horse);
 }
