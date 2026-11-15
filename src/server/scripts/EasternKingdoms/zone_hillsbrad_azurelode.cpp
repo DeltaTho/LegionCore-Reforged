@@ -16,7 +16,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-// Hillsbrad Foothills: Azurelode Mine (Coastal Delicacies).
+// Hillsbrad Foothills: Azurelode Mine (Coastal Delicacies, Deep Mine Rescue).
 //
 // Coastal Delicacies! (28146): the Hungry Mine Creeper eats the murlocs its player killed.
 // Sourced: the quest text ("Whatever you kill, it'll eat!"), Wowhead comments from 4.0.3 (the spider eats the corpses of the
@@ -24,15 +24,28 @@
 // dummy with its own visual; the same in 7.3.5) and the credit NPC 47752 Murloc Eaten Proxy.
 // Ours (as on MoP, where the user played it): the 30 yd search, the pause while it eats and the give-up time when a corpse
 // cannot be reached. Legion-only and ours: one spider at a time and a new one 2 s after the old one died or expired.
+//
+// Deep Mine Rescue (28156): Dumass follows the player out of the mine to Captain Keyton.
+// Sourced: the story (warcraft.wiki.gg, 4.0.3: the player cuts Dumass free by accepting, he follows the player out, attacks every
+// webbed human he comes near, which frees it, and the player kills the freed ones; at Captain Keyton he and Keyton talk and the
+// quest completes), every line (BroadcastText 48057-48075), the webbed humans (Hillsbrad Miner 2269, Sentry 2270 and Foreman
+// 2503 carry the Paralytic Poisons 87969/87972/87973 in their template addon in Legion, a stun that breaks on damage).
+// Ours (as on MoP): no source scripts this quest. Dumass is a summon so that the webbed quest giver stays for other players; the
+// 8 yd at which he goes for a webbed human, which lines he says when (48059 "I'M LEAVING! BYE!" is not placed by any source; it
+// is his line when the escort fails), the chatter timer, the 12 yd arrival range at Keyton, the scene timings, the 60 yd leash and
+// failing the quest when he dies, the player dies or the player leaves him behind.
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "Player.h"
 #include "PetDefines.h"
+#include "GossipDef.h"
+#include "TemporarySummon.h"
 #include "ObjectAccessor.h"
 #include "SpellScript.h"
 #include "SpellMgr.h"
 #include "WorldSession.h"
+#include "Group.h"
 #include <set>
 
 namespace
@@ -308,10 +321,388 @@ class spell_hillsbrad_hungry_mine_creeper : public AuraScript
     }
 };
 
+/*######
+## Deep Mine Rescue (28156)
+######*/
+
+enum DeepMineRescue
+{
+    QUEST_DEEP_MINE_RESCUE          = 28156,
+    NPC_DUMASS                      = 47681,
+    NPC_CAPTAIN_KEYTON              = 47554,
+    NPC_HILLSBRAD_MINER             = 2269,
+    NPC_HILLSBRAD_SENTRY            = 2270,
+    NPC_HILLSBRAD_FOREMAN           = 2503,
+    SPELL_PARALYTIC_POISON          = 87969,    // the web on the quest giver (creature_addon of his spawn)
+
+    // Dumass (creature_text 47681)
+    TALK_DUMASS_THANKS              = 0,        // 48057, on accept
+    TALK_DUMASS_ESCORT_EMOTE        = 1,        // 48058, boss whisper to the player
+    TALK_DUMASS_CHATTER             = 2,        // 48064, 48066, 48069, 48071-48075 while following
+    TALK_DUMASS_WEBBED_HUMAN        = 3,        // 48063, 48065, 48067, 48070 when he goes for a webbed human
+    TALK_DUMASS_BACK                = 4,        // 48060, at Keyton
+    TALK_DUMASS_TARREN_MILL         = 5,        // 48062, leaving Keyton
+    TALK_DUMASS_LEAVING             = 6,        // 48059, the escort failed
+
+    // Captain Keyton (creature_text 47554)
+    TALK_KEYTON_SCURRY_ALONG        = 0,        // 48061
+
+    EVENT_DUMASS_CHECK              = 1,
+    EVENT_DUMASS_CHATTER,
+    EVENT_DUMASS_KEYTON,
+    EVENT_DUMASS_TARREN_MILL,
+    EVENT_DUMASS_LEAVE,
+    EVENT_DUMASS_DESPAWN,
+
+    POINT_DUMASS_LEAVE              = 1,
+
+    DATA_ESCORT_OVER                = 1         // GetData: 1 once the escort has arrived, failed or left
+};
+
+uint32 const ParalyticPoisons[] = { 87969, 87972, 87973 };
+uint32 const WebbedHumans[] = { NPC_HILLSBRAD_MINER, NPC_HILLSBRAD_SENTRY, NPC_HILLSBRAD_FOREMAN };
+float const WebbedHumanRange = 8.0f;
+float const KeytonArrivalRange = 12.0f;
+float const DumassLeashRange = 60.0f;
+
+// Whether the player already has a Dumass escorting them (one whose escort is over, about to despawn, does not count)
+bool HasOwnDumass(Player* player)
+{
+    std::list<Creature*> creatures;
+    player->GetCreatureListWithEntryInGrid(creatures, NPC_DUMASS, 250.0f);
+    for (Creature* creature : creatures)
+        if (creature->IsAlive() && creature->isSummon() && creature->ToTempSummon()->GetSummonerGUID() == player->GetGUID()
+            && creature->IsAIEnabled && !creature->AI()->GetData(DATA_ESCORT_OVER))
+            return true;
+    return false;
+}
+
+// Fails the quest for the escorting player and for the group members near this Dumass who have it open (shared to them)
+// without a Dumass of their own: one failed escort must not end the others'
+void FailDeepMineRescue(Player* player, Creature* dumass)
+{
+    if (player->GetQuestStatus(QUEST_DEEP_MINE_RESCUE) == QUEST_STATUS_INCOMPLETE)
+        player->FailQuest(QUEST_DEEP_MINE_RESCUE);
+
+    if (Group* group = player->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref != nullptr; ref = ref->next())
+            if (Player* member = ref->getSource())
+                if (member != player && member->IsInMap(dumass) && member->IsAtGroupRewardDistance(dumass)
+                    && member->GetQuestStatus(QUEST_DEEP_MINE_RESCUE) == QUEST_STATUS_INCOMPLETE && !HasOwnDumass(member))
+                    member->FailQuest(QUEST_DEEP_MINE_RESCUE);
+}
+
+// The webbed Dumass, deep in the mine (the quest giver): accepting cuts him free, which summons a Dumass of the same entry next
+// to him who follows the player (npc_hillsbrad_dumass_escort), while this one stays webbed so that other players can still take
+// the quest. A public summon, not a personal one: the freed humans must be able to fight him back.
+void SummonDumassEscort(Player* player, Creature* webbed)
+{
+    if (HasOwnDumass(player))
+        return;
+
+    Position pos = webbed->GetNearPosition(2.0f, webbed->GetRelativeAngle(player));
+    pos.SetOrientation(webbed->GetAngle(player));
+    player->SummonCreature(NPC_DUMASS, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 10000);
+}
+
+struct npc_hillsbrad_dumass_webbed : public ScriptedAI
+{
+    explicit npc_hillsbrad_dumass_webbed(Creature* creature) : ScriptedAI(creature) { }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// 47681 - Dumass, summoned by his player on accepting Deep Mine Rescue
+// Follows the player and goes for every webbed human that comes within 8 yd; the first hit breaks the human's Paralytic Poison
+// and it fights back. Within 12 yd of Captain Keyton the quest completes for the player (and the group), then the two talk and he
+// leaves for "the Barrens". He fails the quest when he dies, the player dies or the player is 60 yd away; he leaves quietly when
+// the player is gone (logout) or the quest is no longer open (abandoned, or completed by a group member's Dumass).
+struct npc_hillsbrad_dumass_escort : public ScriptedAI
+{
+    explicit npc_hillsbrad_dumass_escort(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _playerGUID = player->GetGUID();
+
+        // The quest giver's web, stun and quest giver flags are not his (the web is on the spawn's addon only; this is in case)
+        me->RemoveAurasDueToSpell(SPELL_PARALYTIC_POISON);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED);
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS + 1, 0);
+        me->SetReactState(REACT_DEFENSIVE);
+
+        Talk(TALK_DUMASS_THANKS, player->GetGUID());
+        Talk(TALK_DUMASS_ESCORT_EMOTE, player->GetGUID());
+        Follow(player);
+
+        _events.ScheduleEvent(EVENT_DUMASS_CHECK, 1s);
+        _events.ScheduleEvent(EVENT_DUMASS_CHATTER, 15s, 25s);
+    }
+
+    void EnterEvadeMode() override
+    {
+        if (!_EnterEvadeMode())
+            return;
+
+        Reset();
+        if (_done)
+            return;
+
+        // Back to his player, never to the spot he was summoned on
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            Follow(player);
+    }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_DEFENSIVE);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+        if (_done)
+            return;
+
+        _done = true;
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            FailDeepMineRescue(player, me);
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_ESCORT_OVER && _done ? 1 : 0;
+    }
+
+    // He never takes a human below half its health: the kill, its credit and its loot must be the player's
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
+    {
+        if (!IsWebbedHumanEntry(victim->GetEntry()))
+            return;
+
+        uint64 floor = victim->GetMaxHealth() / 2 + 1;
+        uint64 health = victim->GetHealth();
+        damage = health > floor ? uint32(std::min<uint64>(damage, health - floor)) : 0;
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == POINT_MOTION_TYPE && pointId == POINT_DUMASS_LEAVE)
+            me->DespawnOrUnsummon();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_DUMASS_CHECK:
+                    Check();
+                    break;
+                case EVENT_DUMASS_CHATTER:
+                    if (!me->isInCombat())
+                        Talk(TALK_DUMASS_CHATTER, _playerGUID);
+                    _events.ScheduleEvent(EVENT_DUMASS_CHATTER, 20s, 35s);
+                    break;
+                case EVENT_DUMASS_KEYTON:
+                    if (Creature* keyton = ObjectAccessor::GetCreature(*me, _keytonGUID))
+                        if (keyton->IsAIEnabled)
+                            keyton->AI()->Talk(TALK_KEYTON_SCURRY_ALONG, _playerGUID);
+                    _events.ScheduleEvent(EVENT_DUMASS_TARREN_MILL, 10s);
+                    break;
+                case EVENT_DUMASS_TARREN_MILL:
+                    Talk(TALK_DUMASS_TARREN_MILL, _playerGUID);
+                    _events.ScheduleEvent(EVENT_DUMASS_LEAVE, 4s);
+                    break;
+                case EVENT_DUMASS_LEAVE:
+                {
+                    // Runs off, away from Keyton, and is gone
+                    Position pos = me->GetPosition();
+                    if (Creature* keyton = ObjectAccessor::GetCreature(*me, _keytonGUID))
+                        me->MovePositionToFirstCollision(pos, 20.0f, me->GetRelativeAngle(keyton) + float(M_PI));
+                    me->SetWalk(false);
+                    me->GetMotionMaster()->MovePoint(POINT_DUMASS_LEAVE, pos);
+                    _events.ScheduleEvent(EVENT_DUMASS_DESPAWN, 8s);
+                    break;
+                }
+                case EVENT_DUMASS_DESPAWN:
+                    me->DespawnOrUnsummon();
+                    return;
+                default:
+                    break;
+            }
+        }
+
+        if (_done)
+            return;
+
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    static bool IsWebbedHumanEntry(uint32 entry)
+    {
+        for (uint32 human : WebbedHumans)
+            if (entry == human)
+                return true;
+        return false;
+    }
+
+    void Follow(Player* player)
+    {
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, float(PET_FOLLOW_ANGLE));
+    }
+
+    void Check()
+    {
+        if (_done)
+            return;
+
+        _events.ScheduleEvent(EVENT_DUMASS_CHECK, 1s);
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->IsInMap(me) || player->GetQuestStatus(QUEST_DEEP_MINE_RESCUE) != QUEST_STATUS_INCOMPLETE)
+        {
+            _done = true;
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!player->IsAlive() || !me->IsWithinDistInMap(player, DumassLeashRange))
+        {
+            _done = true;
+            _events.Reset();
+            me->CombatStop(true);
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveIdle();
+            Talk(TALK_DUMASS_LEAVING, _playerGUID);
+            FailDeepMineRescue(player, me);
+            me->DespawnOrUnsummon(3000);
+            return;
+        }
+
+        if (me->isInCombat())
+            return;
+
+        // An evade out here must not walk him back into the mine, and a chase must not leash to the summon spot
+        me->SetHomePosition(me->GetPosition());
+
+        if (Creature* keyton = me->FindNearestCreature(NPC_CAPTAIN_KEYTON, KeytonArrivalRange))
+        {
+            Arrive(player, keyton);
+            return;
+        }
+
+        if (Creature* human = FindWebbedHuman())
+        {
+            Talk(TALK_DUMASS_WEBBED_HUMAN, _playerGUID);
+            AttackStart(human);
+            return;
+        }
+
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            Follow(player);
+    }
+
+    Creature* FindWebbedHuman() const
+    {
+        std::list<Creature*> humans;
+        for (uint32 entry : WebbedHumans)
+            me->GetCreatureListWithEntryInGridAppend(humans, entry, WebbedHumanRange);
+
+        Creature* nearest = nullptr;
+        for (Creature* human : humans)
+        {
+            if (!human->IsAlive() || human->isInCombat() || !me->IsWithinLOSInMap(human))
+                continue;
+
+            bool webbed = false;
+            for (uint32 spellId : ParalyticPoisons)
+                if (human->HasAura(spellId))
+                    webbed = true;
+
+            if (webbed && (!nearest || me->GetExactDist2dSq(human) < me->GetExactDist2dSq(nearest)))
+                nearest = human;
+        }
+        return nearest;
+    }
+
+    void Arrive(Player* player, Creature* keyton)
+    {
+        _done = true;
+        _keytonGUID = keyton->GetGUID();
+        _events.Reset();
+
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+        me->SetFacingToObject(keyton);
+
+        // Completed on arrival, so that a player who walks on during the talk keeps the credit
+        player->GroupEventHappens(QUEST_DEEP_MINE_RESCUE, me);
+
+        Talk(TALK_DUMASS_BACK, _playerGUID);
+        _events.ScheduleEvent(EVENT_DUMASS_KEYTON, 4s);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    ObjectGuid _keytonGUID;
+    bool _done = false;     // arrived at Keyton, failed or left: the escort logic is over
+};
+
+// 47681 - Dumass: the webbed spawn is the quest giver, a summoned one is the escort
+class npc_hillsbrad_dumass : public CreatureScript
+{
+public:
+    npc_hillsbrad_dumass() : CreatureScript("npc_hillsbrad_dumass") { }
+
+    bool OnQuestAccept(Player* player, Creature* creature, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_DEEP_MINE_RESCUE && !creature->isSummon())
+            SummonDumassEscort(player, creature);
+        return false;
+    }
+
+    // A player whose escort was lost while the quest stayed open (logout, server restart) gets a new one by talking to him again
+    bool OnGossipHello(Player* player, Creature* creature) override
+    {
+        if (creature->isSummon() || player->GetQuestStatus(QUEST_DEEP_MINE_RESCUE) != QUEST_STATUS_INCOMPLETE || HasOwnDumass(player))
+            return false;
+
+        player->PlayerTalkClass->SendCloseGossip();
+        SummonDumassEscort(player, creature);
+        return true;
+    }
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        if (creature->isSummon())
+            return new npc_hillsbrad_dumass_escort(creature);
+        return new npc_hillsbrad_dumass_webbed(creature);
+    }
+};
+
 } // namespace
 
 void AddSC_hillsbrad_azurelode()
 {
     RegisterCreatureAI(npc_hillsbrad_hungry_mine_creeper);
     RegisterAuraScript(spell_hillsbrad_hungry_mine_creeper);
+    new npc_hillsbrad_dumass();
 }
