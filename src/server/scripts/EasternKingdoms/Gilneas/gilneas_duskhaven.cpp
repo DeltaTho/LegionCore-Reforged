@@ -332,6 +332,80 @@ private:
 };
 
 // ============================================================================================================
+// 14382 "Two By Sea": the Forsaken Catapults on Duskmist Shore.
+// Player sees (Wowpedia "Two By Sea"; TCPP gilneas_chapter_2.cpp npc_gilneas_forsaken_catapult): a Forsaken Machinist
+// sits in each catapult, which cannot be targeted while he is there; once he is killed the catapult turns friendly and
+// can be boarded; its Launch (68659, spell_gen_launch, on the action bar from spell1) throws the player onto a ship deck,
+// and the catapult disappears 9 s after he leaves it (respawn on the spawn timer, machinist included).
+// Ported from TCPP (machinist board/leave, friendly faction, 9 s despawn); TCPP's own launch mechanism (66251/96114) and
+// the fiery boulders are not ported (Legion's spell_gen_launch does the throw). Seat 0 has CAN_CONTROL: OnCharmed is
+// overridden so this AI stays and sees the player leave.
+// ============================================================================================================
+namespace GilneasTwoBySea
+{
+    enum
+    {
+        NPC_FORSAKEN_MACHINIST  = 36292,
+        FACTION_FRIENDLY        = 35,
+    };
+}
+
+struct npc_forsaken_catapult_duskhaven : public ScriptedAI
+{
+    npc_forsaken_catapult_duskhaven(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        // Legion's respawn keeps faction and unit flags: back to the template's, the machinist accessory sets the rest.
+        me->RestoreFaction();
+        if (!HasMachinist())
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+    }
+
+    bool HasMachinist() const
+    {
+        if (Vehicle* kit = me->GetVehicleKit())
+            for (auto const& seat : kit->Seats)
+                if (Unit* passenger = ObjectAccessor::GetUnit(*me, seat.second.Passenger.Guid))
+                    if (passenger->GetEntry() == GilneasTwoBySea::NPC_FORSAKEN_MACHINIST && passenger->IsAlive())
+                        return true;
+        return false;
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+    void OnCharmed(bool /*apply*/) override { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        using namespace GilneasTwoBySea;
+
+        if (!passenger)
+            return;
+
+        if (passenger->GetEntry() == NPC_FORSAKEN_MACHINIST)
+        {
+            if (apply)
+            {
+                me->RestoreFaction();
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                passenger->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            }
+            else
+            {
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                me->setFaction(FACTION_FRIENDLY);
+            }
+        }
+        else if (passenger->IsPlayer() && !apply)
+            me->DespawnOrUnsummon(9000);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// ============================================================================================================
 // 24468 "Stranded at the Marsh": every Crash Survivor is locked in combat with a Swamp Crocolisk; killing it saves him
 // and he runs back to the crash site.
 // Player sees (Wowpedia "Stranded at the Marsh", via the MoP fork #483): "The survivors are locked in combat with Swamp
@@ -773,6 +847,7 @@ void AddSC_gilneas_duskhaven()
     RegisterCreatureAI(npc_krennan_aranas_pillory);
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
+    RegisterCreatureAI(npc_forsaken_catapult_duskhaven);
     RegisterCreatureAI(npc_crash_survivor);
     RegisterCreatureAI(npc_koroth_the_hillbreaker);
     RegisterGameObjectAI(go_koroth_banner);
