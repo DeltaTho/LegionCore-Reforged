@@ -98,6 +98,9 @@ void AddSC_boss_captain_cookie();
 void AddSC_boss_vanessa_vancleef();
 
 void AddSC_gilneas();                        // Gilneas
+void AddSC_gilneas_duskhaven();
+void AddSC_gilneas_battle();
+void AddSC_gilneas_endgame();
 
 void AddSC_gnomeregan();                     // Gnomeregan
 void AddSC_instance_gnomeregan();
@@ -344,6 +347,9 @@ void AddEasternKingdomsScripts()
     AddSC_boss_vanessa_vancleef();
 
     AddSC_gilneas();                        // Gilneas
+    AddSC_gilneas_duskhaven();
+    AddSC_gilneas_battle();
+    AddSC_gilneas_endgame();
 
     AddSC_gnomeregan();                     // Gnomeregan
     AddSC_instance_gnomeregan();
