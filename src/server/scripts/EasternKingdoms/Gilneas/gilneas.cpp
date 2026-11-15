@@ -2025,6 +2025,18 @@ public:
             DoCast(me, SPELL_SHADOWSTALKER_STEALTH);
         }
 
+        // The player's Gilnean Mastiff (35631, a guardian on PetAI) leaps on a lurker with Attack Lurker (67805): the lurker
+        // leaves stealth and fights the mastiff. (npc_gilnean_mastiff did this from SpellHitTarget but 35631 has no ScriptName.)
+        void SpellHit(Unit* caster, SpellInfo const* spell) override
+        {
+            if (spell->Id != SPELL_ATTACK_LURKER || !caster || !me->IsAlive())
+                return;
+
+            me->RemoveAurasDueToSpell(SPELL_SHADOWSTALKER_STEALTH);
+            if (!me->isInCombat())
+                AttackStart(caster);
+        }
+
         void UpdateAI(uint32 diff) override
         {
             if (tSeek <= diff)
