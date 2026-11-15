@@ -32,6 +32,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "SmartScriptMgr.h"
+#include "World.h"
 
 // ============================================================================================================
 // 14375 "Last Chance at Humanity": the pillory scene in Duskhaven.
@@ -455,6 +456,123 @@ private:
 };
 
 // ============================================================================================================
+// 24472 "Introductions Are in Order": looting Koroth's Banner makes Koroth yell, come to the banner, yell again and
+// go home (MoP fork #476: "Who dares to touch Koroth's banner!?" / "You puny thief! Koroth find you! ...").
+// Ported from MoP zone_gilneas.cpp npc_koroth_the_hillbreaker / go_koroth_banner. Legion has no MoveSplinePath: the
+// two path points are walked with MovePoint. The yells are sent by BroadcastText (BT 36914 / 36913): Legion's creature_text
+// group 3 of 36294 holds both lines, so Talk(3) would open with the thief line one time in three.
+// ============================================================================================================
+namespace GilneasKoroth
+{
+    enum
+    {
+        NPC_KOROTH_THE_HILLBREAKER  = 36294,
+        ACTION_START_KOROTH_EVENT   = 1,
+        BT_KOROTH_WHO_DARES         = 36914,
+        BT_KOROTH_PUNY_THIEF        = 36913,
+        POINT_KOROTH_PATH_FIRST     = 1,
+        POINT_KOROTH_PATH_LAST      = 2,
+    };
+
+    Position const KorothPath[] =
+    {
+        { -2271.431f, 1963.941f, 99.342613f, 0.0f },
+        { -2284.237f, 1963.801f, 95.656654f, 0.0f },
+    };
+}
+
+struct npc_koroth_the_hillbreaker : public ScriptedAI
+{
+    npc_koroth_the_hillbreaker(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _sceneRunning = false;
+    }
+
+    void DoAction(int32 const action) override
+    {
+        using namespace GilneasKoroth;
+
+        // The banner calls this on open (GO_ACTIVATED) and again when its loot is released (GO_JUST_DEACTIVATED).
+        if (action != ACTION_START_KOROTH_EVENT || _sceneRunning || me->isInCombat())
+            return;
+
+        _sceneRunning = true;
+        Yell(BT_KOROTH_WHO_DARES);
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_KOROTH_PATH_FIRST, KorothPath[0]);
+
+        // Safety: a scene cut short (blocked path, lost inform) ends here.
+        _scheduler.Schedule(20s, [this](TaskContext /*context*/)
+        {
+            if (!me->isInCombat())
+                me->GetMotionMaster()->MoveTargetedHome();
+            _sceneRunning = false;
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        using namespace GilneasKoroth;
+
+        if (type != POINT_MOTION_TYPE || !_sceneRunning)
+            return;
+
+        if (pointId == POINT_KOROTH_PATH_FIRST)
+            me->GetMotionMaster()->MovePoint(POINT_KOROTH_PATH_LAST, KorothPath[1]);
+        else if (pointId == POINT_KOROTH_PATH_LAST)
+        {
+            Yell(GilneasKoroth::BT_KOROTH_PUNY_THIEF);
+            _scheduler.CancelAll();
+            _scheduler.Schedule(3500ms, [this](TaskContext /*context*/)
+            {
+                if (!me->isInCombat())
+                    me->GetMotionMaster()->MoveTargetedHome();
+                _sceneRunning = false;
+            });
+        }
+    }
+
+    void Yell(uint32 broadcastTextId)
+    {
+        me->Talk(broadcastTextId, CHAT_MSG_MONSTER_YELL, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), nullptr);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+    bool _sceneRunning = false;
+};
+
+struct go_koroth_banner : public GameObjectAI
+{
+    go_koroth_banner(GameObject* go) : GameObjectAI(go) { }
+
+    void OnStateChanged(uint32 state, Unit* /*unit*/) override
+    {
+        // The chest is opened (GO_ACTIVATED) and reaches GO_JUST_DEACTIVATED once its loot is released: react to both
+        // (Koroth ignores the second call). 80 yd: Koroth stands 25 yd from the banner.
+        if (state != GO_ACTIVATED && state != GO_JUST_DEACTIVATED)
+            return;
+
+        if (Creature* koroth = go->FindNearestCreature(GilneasKoroth::NPC_KOROTH_THE_HILLBREAKER, 80.0f))
+            if (koroth->IsAIEnabled)
+                koroth->AI()->DoAction(GilneasKoroth::ACTION_START_KOROTH_EVENT);
+    }
+};
+
+// ============================================================================================================
 // Stout Mountain Horse 38765: the scripted rides of 14465 "To Greymane Manor" (Duskhaven -> Greymane Manor, path 38765)
 // and 24677 "Flank the Forsaken" (Lord Hewell -> Livery Outpost, path 387650, scope C1's data).
 // Player sees (MoP fork #483, Wowpedia "To Greymane Manor"): the horse carries him along the road; the Duskhaven gates
@@ -656,5 +774,7 @@ void AddSC_gilneas_duskhaven()
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
     RegisterCreatureAI(npc_crash_survivor);
+    RegisterCreatureAI(npc_koroth_the_hillbreaker);
+    RegisterGameObjectAI(go_koroth_banner);
     RegisterCreatureAI(npc_stout_mountain_horse);
 }
