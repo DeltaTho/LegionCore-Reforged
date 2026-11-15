@@ -219,6 +219,34 @@ class spell_gilneas_forcecast_worgen_intro_completion : public SpellScript
 };
 
 // ============================================================================================================
+// 14368 "Save the Children!": 68596 / 68597 / 68598 (the click on James / Cynthia / Ashley) - the player tells the child
+// where to go. Each spell's SCRIPT_EFFECT on the caster carries the line's BroadcastText as its value (BT 36328 "Your
+// mother's in the basement next door. Get to her now!", 36329 "It's not safe here. Go to the Allens' basement.", 36331
+// "Join the others inside the basement next door. Hurry!"). Source: TCPP gilneas_chapter_2.cpp
+// spell_gilneas_quest_save_the_children (player->Talk(BasePoints, CHAT_MSG_SAY, ..., child)); the credit and the child's
+// answer stay in the children's SmartAI.
+// ============================================================================================================
+class spell_gilneas_save_the_children : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_save_the_children);
+
+    void HandleScript(SpellEffIndex effIndex)
+    {
+        Player* player = GetHitPlayer();
+        SpellEffectInfo const* effect = GetSpellInfo()->GetEffect(effIndex);
+        if (!player || !effect)
+            return;
+
+        player->Talk(uint32(effect->BasePoints), CHAT_MSG_SAY, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_SAY), GetExplTargetUnit());
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_save_the_children::HandleScript, EFFECT_ALL, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// ============================================================================================================
 // 14395 "Gasping for Breath": the watchman rides the player and is saved on the shore.
 // Player sees (Wowpedia "Gasping for Breath", via the MoP fork #483): click a drowning watchman, he climbs onto you,
 // swim him ashore; he thanks you there and the rescue counts. DB2: 68735 "Rescue Drowning Watchman" gives the clicker
@@ -1133,6 +1161,7 @@ void AddSC_gilneas_duskhaven()
 {
     RegisterCreatureAI(npc_krennan_aranas_pillory);
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
+    RegisterSpellScript(spell_gilneas_save_the_children);
     RegisterCreatureAI(npc_drowning_watchman);
     RegisterCreatureAI(npc_forsaken_catapult_duskhaven);
     RegisterSpellScript(spell_gilneas_catapult_launch);
