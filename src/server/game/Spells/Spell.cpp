@@ -8386,8 +8386,17 @@ SpellCastResult Spell::CheckRange(bool strict)
         }
     }
 
+    // The Gilneas Glaive Thrower 37927 (24681): its bar spells 70735 / 70732 (range index 13) trigger the 150 yd impact spells
+    // 84874 / 70738 at the aimed spot. A triggered child inherits only the parent's destination, not its missile speed, so its
+    // own shorter range was tested again and every volley beyond 150 yd did nothing (all the orcs stand 216+ yd away).
+    // The same fault exists for other vehicle weapons whose trigger child has a shorter range than the parent (Wintergrasp
+    // catapult, battleground and Isle of Conquest demolishers and glaive throwers, Northwatch Shore Battery, Wellson Cannon)
+    // and for vehicle-kitted bosses (Rajh's Sun Strike). It is left alone there on purpose: only this quest vehicle is exempt.
+    bool const glaiveThrowerImpact = IsTriggered() && m_caster->GetEntry() == 37927 && m_caster->IsCreature()
+        && (m_spellInfo->Id == 84874 || m_spellInfo->Id == 70738);
+
     // the explicit unit only: the original target is a client value that stays set when a ground spell was sent with a unit
-    if (!m_targets.GetUnitTarget() && m_targets.HasDst())
+    if (!m_targets.GetUnitTarget() && m_targets.HasDst() && !glaiveThrowerImpact)
     {
         // The speed that marks a trajectory is sent by the client, so these spells get the same range test with a margin for the flight
         bool const hasTraj = m_targets.HasTraj();
