@@ -25,15 +25,22 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "PassiveAI.h"
+#include "SpellScript.h"
 
 namespace HillsbradDurnholde
 {
 enum Durnholde
 {
     NPC_ZEPHYRUS        = 49263,
+    NPC_TERACULA        = 49265,
 
     SPELL_TORNADO_AURA  = 80065, // periodic trigger of 80064 (damage and knockback around the tornado) every 500 ms
+    SPELL_RUPTURE_SPIKE = 89933, // trigger missile with a fixed 2 s delay (speed 2, SPELL_ATTR9_SPECIAL_DELAY_CALCULATION) of 89936
 };
+
+// Rupture Line spikes: 89936 hits enemies within 2 yd of its spot (radius index 7), and a player's 1.5 yd size adds to that.
+float const RUPTURE_SPIKE_REACH   = 3.5f;
+float const RUPTURE_SPIKE_SPACING = 2.0f * RUPTURE_SPIKE_REACH + 0.5f;
 
 // Tornado 42895, summoned for 5 s at Zephyrus's target by Tornado 80066.
 // Legion's template is a level 1 civilian with Tornado 80065 only in creature_template_spell, which the generic AI casts in
@@ -54,10 +61,51 @@ struct npc_durnholde_tornado : public NullCreatureAI
         me->CastSpell(me, SPELL_TORNADO_AURA, true);
     }
 };
+
+// 89932 - Rupture Line: "Breaks up the ground in front of the caster, causing it to erupt in a spike of earth after 2 sec."
+// The DB2 has two dummies only (unchanged in 7.3.5). As in boss_grilek (whose dummy value is his line's length), effect 0's value
+// is the line's length, 15 yd, towards the target, cut short by walls; the 2 s of the tooltip and the comments is the missile's
+// delay. Ours: a straight line of spikes 7.5 yd apart from 3.5 yd out, all landing on the same tick, so one spike at most can reach
+// a player: the first covers 0-7 yd, the second 7.5-14.5 yd. 7.3.5 check: the spike's radius is the same as in 5.4.8, but 89936
+// now deals 1388 base with SPELL_ATTR0_LEVEL_DAMAGE_CALCULATION, about 1000 to a level 25 player and 1250 to a level 30 one (half
+// a player's health; MoP's spikes did about 360 at level 25): a second spike on the same player would kill, so the one-spike
+// spacing is kept as it is and the damage is left to the DB2. The spikes are dodged by stepping out of the line.
+class spell_durnholde_rupture_line : public SpellScript
+{
+    PrepareSpellScript(spell_durnholde_rupture_line);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || caster->GetEntry() != NPC_TERACULA)
+            return;
+
+        float const relativeAngle = caster->GetRelativeAngle(target);
+        float const angle = caster->GetOrientation() + relativeAngle;
+        Position const end = caster->GetFirstCollisionPosition(float(GetEffectValue()), relativeAngle);
+        float const length = caster->GetExactDist2d(end.GetPositionX(), end.GetPositionY());
+
+        for (float distance = std::min(RUPTURE_SPIKE_REACH, length); distance <= length; distance += RUPTURE_SPIKE_SPACING)
+        {
+            float const x = caster->GetPositionX() + distance * std::cos(angle);
+            float const y = caster->GetPositionY() + distance * std::sin(angle);
+            float z = caster->GetPositionZ();
+            caster->UpdateGroundPositionZ(x, y, z);
+            caster->CastSpell(x, y, z, SPELL_RUPTURE_SPIKE, true);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_durnholde_rupture_line::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
 }
 
 void AddSC_hillsbrad_durnholde()
 {
     using namespace HillsbradDurnholde;
     RegisterCreatureAI(npc_durnholde_tornado);
+    RegisterSpellScript(spell_durnholde_rupture_line);
 }
