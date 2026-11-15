@@ -33,6 +33,7 @@
 #include "GridNotifiersImpl.h"
 #include "SmartScriptMgr.h"
 #include "World.h"
+#include "GameTime.h"
 #include "ScriptedEscortAI.h"
 
 // ============================================================================================================
@@ -804,10 +805,16 @@ struct npc_koroth_the_hillbreaker : public ScriptedAI
     {
         using namespace GilneasKoroth;
 
-        // The banner calls this on open (GO_ACTIVATED) and again when its loot is released (GO_JUST_DEACTIVATED).
+        // The banner calls this on open (GO_ACTIVATED) and again when its loot is released (GO_JUST_DEACTIVATED),
+        // which can come after the scene has ended (loot window left open): one scene per minute.
         if (action != ACTION_START_KOROTH_EVENT || _sceneRunning || me->isInCombat())
             return;
 
+        time_t now = GameTime::GetGameTime();
+        if (_lastScene && now - _lastScene < 60)
+            return;
+
+        _lastScene = now;
         _sceneRunning = true;
         Yell(BT_KOROTH_WHO_DARES);
         me->SetWalk(false);
@@ -862,6 +869,7 @@ struct npc_koroth_the_hillbreaker : public ScriptedAI
 private:
     TaskScheduler _scheduler;
     bool _sceneRunning = false;
+    time_t _lastScene = 0;
 };
 
 struct go_koroth_banner : public GameObjectAI
