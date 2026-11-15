@@ -19,6 +19,7 @@
 // Hillsbrad Foothills: Ruins of Southshore and Purgation Isle.
 //  - Studies in Lethality (28324): the Blight Slimes' anger meter.
 //  - *Gurgle* HELP! *Gurgle* (28345): Kingslayer Orkus drowning in the shallows, talked ashore; Kasha collapses on the beach.
+//  - Stormpike Rendezvous (28348): the Orkus Camera scene, on the shared scene camera (zone_hillsbrad_scene.h).
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -205,7 +206,7 @@ enum PurgationPoints
 };
 
 /*######
-## *Gurgle* HELP! *Gurgle* (28345): Kingslayer Orkus at the Ruins of Southshore
+## *Gurgle* HELP! *Gurgle* (28345), Stormpike Rendezvous (28348): Kingslayer Orkus at the Ruins of Southshore
 ######*/
 
 // The drowning Orkus (a spawn of his own, phase 186 while 28345 is not done) and his spots. Sourced: Wowhead's pin of 48218 in the
@@ -218,10 +219,66 @@ Position const OrkusAshorePos                   = { -930.003f, -584.923f, 2.1306
 Position const RescueKashaSkyPos                = { -945.0f, -545.0f, 20.0f, 5.03f };
 Position const RescueKashaLandingPos            = { -935.08f, -587.023f, 1.92238f, 0.780843f }; // the collapsed Kasha (250829)
 
+// Stormpike Rendezvous: the camera (Summon Orkus Camera 89971 -> ride 89970 -> Orkus Camera 48395) and its end (Cancel Cinematic
+// 89987: the teleport back to Orkus and the quest credit).
+enum StormpikeRendezvous
+{
+    NPC_ORKUS_CAMERA                            = 48395,
+    NPC_RENDEZVOUS_KASHA                        = 48396,
+    NPC_RENDEZVOUS_ORKUS                        = 48397,
+    NPC_RENDEZVOUS_VANNDAR                      = 48403,
+    NPC_RENDEZVOUS_BALINDA                      = 48407,
+
+    SPELL_SUMMON_ORKUS_CAMERA                   = 89971,
+    SPELL_CANCEL_CINEMATIC_RENDEZVOUS           = 89987,
+    SPELL_TELEPORT_VISUAL_ONLY                  = 51347,
+
+    // Orkus Camera (the narration)
+    TALK_RENDEZVOUS_FACILITIES                  = 0,    // 48624
+    TALK_RENDEZVOUS_OUTHOUSE                    = 1,    // 48626
+    // Kingslayer Orkus 48397
+    TALK_RENDEZVOUS_ORKUS_SMELL                 = 0,    // 48625
+    TALK_RENDEZVOUS_ORKUS_HELLSCREAM            = 1,    // 48627
+    TALK_RENDEZVOUS_ORKUS_YOU_FACE              = 2,    // 48643
+    TALK_RENDEZVOUS_ORKUS_KASHA                 = 3,    // 48644
+    // Vanndar Stormpike 48403
+    TALK_RENDEZVOUS_VANNDAR_WHERE               = 0,    // 48635
+    TALK_RENDEZVOUS_VANNDAR_LOOK                = 1,    // 48641
+    TALK_RENDEZVOUS_VANNDAR_ENOUGH              = 2,    // 48645
+    TALK_RENDEZVOUS_VANNDAR_LEAVE               = 3,    // 48646
+    // Captain Balinda Stonehearth 48407
+    TALK_RENDEZVOUS_BALINDA_PURGATION           = 0,    // 48639
+    TALK_RENDEZVOUS_BALINDA_SMELL               = 1,    // 48640
+    TALK_RENDEZVOUS_BALINDA_AYE                 = 2,    // 48647
+
+    POINT_RENDEZVOUS_KASHA_LANDED               = 1,
+    POINT_RENDEZVOUS_KASHA_SEA                  = 2,
+
+    EVENT_RENDEZVOUS_ORKUS_SMELL                = EVENT_SCENE_FIRST,
+    EVENT_RENDEZVOUS_OUTHOUSE,
+    EVENT_RENDEZVOUS_ORKUS_HELLSCREAM,
+    EVENT_RENDEZVOUS_VANNDAR_WHERE,
+    EVENT_RENDEZVOUS_BALINDA_PURGATION,
+    EVENT_RENDEZVOUS_BALINDA_SMELL,
+    EVENT_RENDEZVOUS_VANNDAR_LOOK,
+    EVENT_RENDEZVOUS_ORKUS_JUMP_UP,
+    EVENT_RENDEZVOUS_ORKUS_YOU_FACE,
+    EVENT_RENDEZVOUS_ORKUS_ATTACKS,
+    EVENT_RENDEZVOUS_FIGHT,
+    EVENT_RENDEZVOUS_ORKUS_KASHA,
+    EVENT_RENDEZVOUS_KASHA_LANDING,
+    EVENT_RENDEZVOUS_VANNDAR_ENOUGH,
+    EVENT_RENDEZVOUS_VANNDAR_LEAVE,
+    EVENT_RENDEZVOUS_BALINDA_AYE,
+    EVENT_RENDEZVOUS_TELEPORT_OUT,
+    EVENT_RENDEZVOUS_END
+};
+
 // 48218 - Kingslayer Orkus (Ruins of Southshore)
 // Both of his spawns run this AI, derived from SmartAI so that his entry's SmartAI rows keep running (the Road to Purgation option
 // and his lines at the Kasha Will Fly Again turn-in, 2026_11_16_25/28).
-// - The Orkus ashore (Legion's 250828, phase 187): his SmartAI rows only, for now.
+// - The Orkus ashore (Legion's 250828, phase 187): accepting Stormpike Rendezvous starts the scene (Summon Orkus Camera, cast on the
+//   player); talking to him with the quest still open plays it again (the CreatureScript's gossip hello below).
 // - The drowning Orkus (146950200, phase 186): the rescue. The player who picks "Explain to Orkus that he is standing in shallow
 //   water." says the line, he regains his senses, runs ashore and calls Kasha, who flies in from the sea and collapses where the
 //   collapsed Kasha (250829, phase 200) lies; the player is credited 12 s after the call, which swaps the phases: the kneeling Orkus
@@ -255,6 +312,14 @@ struct npc_hillsbrad_kingslayer_orkus_southshoreAI : public SmartAI
         _rescueEvents.Reset();
         _rescuerGUID.Clear();
         _kashaGUID.Clear();
+    }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        SmartAI::sQuestAccept(player, quest);
+
+        if (quest->GetQuestId() == QUEST_STORMPIKE_RENDEZVOUS)
+            StartScene(player, QUEST_STORMPIKE_RENDEZVOUS, NPC_ORKUS_CAMERA, SPELL_SUMMON_ORKUS_CAMERA);
     }
 
     void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
@@ -433,10 +498,229 @@ class npc_hillsbrad_kingslayer_orkus_southshore : public CreatureScript
 public:
     npc_hillsbrad_kingslayer_orkus_southshore() : CreatureScript("npc_hillsbrad_kingslayer_orkus_southshore") { }
 
+    // Legion's AI gossip hello cannot stop the menu (void, and it fires on the quest-giver hello too): the replay is decided here
+    bool OnGossipHello(Player* player, Creature* /*creature*/) override
+    {
+        return ReplayScene(player, QUEST_STORMPIKE_RENDEZVOUS, NPC_ORKUS_CAMERA, SPELL_SUMMON_ORKUS_CAMERA);
+    }
+
     CreatureAI* GetAI(Creature* creature) const override
     {
         return new npc_hillsbrad_kingslayer_orkus_southshoreAI(creature);
     }
+};
+
+// Orkus tells how he ended up in the water: on the docks of the Ruins of Southshore he overheard Vanndar Stormpike and Captain
+// Balinda Stonehearth, who meet Ivar Bloodfang at Purgation Isle, fought them, called Kasha, and was thrown into the sea.
+// Sourced: the spells (89971 Summon Orkus Camera, whose effect value names the ride 89970 Orkus Camera with phase 343 "Stormpike
+// Rendezvous" and quest invisibility 4; 89987 Cancel Cinematic, teleport + QUEST_COMPLETE 28348), the camera's vehicle (1325),
+// every line (broadcast_text 48624-48647), the order of the scene (warcraft.wiki.gg; a Wowhead comment quoting the lines in
+// order) and that it is a skippable camera scene in which Kasha lands and fights (Wowhead comments, 2010). Orkus', Vanndar's and
+// Balinda's spots and Orkus' two jumps are those of LoA's old SmartAI for the scene (source unknown; they fit the docks).
+// Ours: the camera's spot, every timing, Kasha's flight and landing spot, where Vanndar throws Orkus (into the shallows off the
+// docks), the dwarves leaving by teleport (the wiki says they teleport out; Teleport Visual Only is ours), that the actors are
+// the player's private summons summoned from here rather than by their spells, and that the fight is played with attack
+// animations: the actors never enter combat. Retail's actors were real hostile mobs (a comment: skipping the scene left a
+// hostile Balinda on the shore).
+Position const RendezvousOuthousePos        = { -890.572f, -574.041f, 7.29059f, 2.36f };
+Position const RendezvousOuthouseTopPos     = { -891.764f, -571.821f, 8.60625f, 0.0f };
+Position const RendezvousVanndarPos         = { -904.302f, -560.513f, 6.87974f, 2.25001f };
+Position const RendezvousBalindaPos         = { -901.909f, -557.962f, 6.87974f, 2.25001f };
+// Ours, all on the dock's surface or in the shallows off it: Orkus lands in front of Vanndar; Kasha comes out of the sky inland,
+// out of the camera's view, and lands on the dock 3 yd from Balinda; Vanndar throws Orkus into the shallows, and Kasha flies
+// after him. The kneeling Orkus (250828) and the collapsed Kasha (250829) stay in sight in the scene (phases 187 and 200: the
+// scene's phase 343 is added to the player's, it takes none away), so the camera stands with them at its back and the throw goes
+// away from them.
+Position const RendezvousOrkusFightPos      = { -902.0f, -562.6f, 6.88f, 0.0f };
+Position const RendezvousKashaSkyPos        = { -880.0f, -605.0f, 35.0f, 0.0f };
+Position const RendezvousKashaLandPos       = { -899.6f, -556.2f, 6.88f, 0.0f };
+Position const RendezvousOrkusSeaPos        = { -924.5f, -557.0f, -1.4f, 0.0f };
+Position const RendezvousKashaSeaPos        = { -927.0f, -560.0f, 4.0f, 0.0f };
+
+// 48395 - Orkus Camera
+// Summoned on the player by Summon Orkus Camera (spell_target_position: 10 yd above the shore between Orkus and the docks), looking
+// at the docks with Orkus and Kasha at its back. Cancel Cinematic puts the player back in front of Orkus and completes the quest.
+struct npc_hillsbrad_orkus_camera : public npc_hillsbrad_scene_camera
+{
+    explicit npc_hillsbrad_orkus_camera(Creature* creature) :
+        npc_hillsbrad_scene_camera(creature, QUEST_STORMPIKE_RENDEZVOUS, SPELL_CANCEL_CINEMATIC_RENDEZVOUS, 1.0f) { }
+
+    void Start(Player* /*player*/) override
+    {
+        FaceTo(-897.0f, -566.0f);
+
+        if (Creature* orkus = SummonActor(NPC_RENDEZVOUS_ORKUS, RendezvousOuthousePos))
+            _orkusGUID = orkus->GetGUID();
+        if (Creature* vanndar = SummonActor(NPC_RENDEZVOUS_VANNDAR, RendezvousVanndarPos))
+            _vanndarGUID = vanndar->GetGUID();
+        if (Creature* balinda = SummonActor(NPC_RENDEZVOUS_BALINDA, RendezvousBalindaPos))
+            _balindaGUID = balinda->GetGUID();
+
+        // "I had just finished making use of the facilities on the docks when..."
+        SceneTalk(me, TALK_RENDEZVOUS_FACILITIES);
+        _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_SMELL, 6s);
+    }
+
+    void SceneEvent(uint32 eventId, Player* /*player*/) override
+    {
+        Creature* orkus = GetActor(_orkusGUID);
+        Creature* vanndar = GetActor(_vanndarGUID);
+        Creature* balinda = GetActor(_balindaGUID);
+        if (!orkus || !vanndar || !balinda)
+        {
+            Finish();
+            return;
+        }
+
+        switch (eventId)
+        {
+            case EVENT_RENDEZVOUS_ORKUS_SMELL:
+                SceneTalk(orkus, TALK_RENDEZVOUS_ORKUS_SMELL);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_OUTHOUSE, 6s);
+                break;
+            case EVENT_RENDEZVOUS_OUTHOUSE:
+                // "As I emerged from the outhouse, I saw them!"
+                SceneTalk(me, TALK_RENDEZVOUS_OUTHOUSE);
+                orkus->SetFacingToObject(vanndar);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_HELLSCREAM, 6s);
+                break;
+            case EVENT_RENDEZVOUS_ORKUS_HELLSCREAM:
+                SceneTalk(orkus, TALK_RENDEZVOUS_ORKUS_HELLSCREAM);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_VANNDAR_WHERE, 3s);
+                break;
+            case EVENT_RENDEZVOUS_VANNDAR_WHERE:
+                vanndar->SetFacingToObject(balinda);
+                SceneTalk(vanndar, TALK_RENDEZVOUS_VANNDAR_WHERE);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_BALINDA_PURGATION, 7s);
+                break;
+            case EVENT_RENDEZVOUS_BALINDA_PURGATION:
+                balinda->SetFacingToObject(vanndar);
+                SceneTalk(balinda, TALK_RENDEZVOUS_BALINDA_PURGATION);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_BALINDA_SMELL, 6s);
+                break;
+            case EVENT_RENDEZVOUS_BALINDA_SMELL:
+                balinda->SetFacingToObject(orkus);
+                SceneTalk(balinda, TALK_RENDEZVOUS_BALINDA_SMELL);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_VANNDAR_LOOK, 6s);
+                break;
+            case EVENT_RENDEZVOUS_VANNDAR_LOOK:
+                vanndar->SetFacingToObject(orkus);
+                SceneTalk(vanndar, TALK_RENDEZVOUS_VANNDAR_LOOK);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_JUMP_UP, 3s);
+                break;
+            case EVENT_RENDEZVOUS_ORKUS_JUMP_UP:
+                orkus->GetMotionMaster()->MoveJump(RendezvousOuthouseTopPos, 10.0f, 10.0f);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_YOU_FACE, 2s);
+                break;
+            case EVENT_RENDEZVOUS_ORKUS_YOU_FACE:
+                orkus->SetFacingToObject(vanndar);
+                SceneTalk(orkus, TALK_RENDEZVOUS_ORKUS_YOU_FACE);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_ATTACKS, 3s);
+                break;
+            case EVENT_RENDEZVOUS_ORKUS_ATTACKS:
+                orkus->GetMotionMaster()->MoveJump(RendezvousOrkusFightPos, 15.0f, 15.0f);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_FIGHT, 1500ms);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_ORKUS_KASHA, 6s);
+                break;
+            case EVENT_RENDEZVOUS_FIGHT:
+            {
+                // The fight, played with attack animations only (see above)
+                orkus->SetFacingToObject(vanndar);
+                vanndar->SetFacingToObject(orkus);
+                orkus->HandleEmoteCommand(urand(0, 1) ? EMOTE_ONESHOT_ATTACK1H : EMOTE_ONESHOT_ATTACK2HTIGHT);
+                vanndar->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                Creature* kasha = _kashaLanded ? GetActor(_kashaGUID) : nullptr;
+                if (kasha)
+                {
+                    kasha->SetFacingToObject(balinda);
+                    balinda->SetFacingToObject(kasha);
+                    kasha->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    balinda->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST_OMNI);
+                }
+                else
+                {
+                    balinda->SetFacingToObject(orkus);
+                    balinda->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST_OMNI);
+                }
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_FIGHT, Milliseconds(urand(1200, 1700)));
+                break;
+            }
+            case EVENT_RENDEZVOUS_ORKUS_KASHA:
+                SceneTalk(orkus, TALK_RENDEZVOUS_ORKUS_KASHA);
+                // Summoned in mid-air, out of the camera's view; KeepAloft keeps her up between the splines (she has no movement
+                // row: Creature::UpdateMovementFlags would drop her after each one)
+                if (Creature* kasha = SummonActor(NPC_RENDEZVOUS_KASHA, RendezvousKashaSkyPos))
+                {
+                    _kashaGUID = kasha->GetGUID();
+                    KeepAloft(kasha);
+                    kasha->GetMotionMaster()->MovePoint(POINT_RENDEZVOUS_KASHA_LANDED, RendezvousKashaLandPos, false);
+                    _events.ScheduleEvent(EVENT_RENDEZVOUS_KASHA_LANDING, 500ms);
+                }
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_VANNDAR_ENOUGH, 16s);
+                break;
+            case EVENT_RENDEZVOUS_KASHA_LANDING:
+                // Kasha lands on the dock and joins the fight: on the dock's surface KeepAloft's flight movement gives her gravity
+                // back by itself (gravity off only while off the ground)
+                if (Creature* kasha = GetActor(_kashaGUID))
+                {
+                    if (kasha->GetExactDist(&RendezvousKashaLandPos) > 1.0f)
+                    {
+                        _events.ScheduleEvent(EVENT_RENDEZVOUS_KASHA_LANDING, 500ms);
+                        break;
+                    }
+
+                    kasha->SetDisableGravity(false);
+                    _kashaLanded = true;
+                }
+                break;
+            case EVENT_RENDEZVOUS_VANNDAR_ENOUGH:
+                _events.CancelEvent(EVENT_RENDEZVOUS_FIGHT);
+                _events.CancelEvent(EVENT_RENDEZVOUS_KASHA_LANDING);
+                _kashaLanded = false;
+                SceneTalk(vanndar, TALK_RENDEZVOUS_VANNDAR_ENOUGH);
+                vanndar->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK2HTIGHT);
+                orkus->GetMotionMaster()->MoveJump(RendezvousOrkusSeaPos, 20.0f, 12.0f);
+                if (Creature* kasha = GetActor(_kashaGUID))
+                {
+                    KeepAloft(kasha);
+                    kasha->GetMotionMaster()->MovePoint(POINT_RENDEZVOUS_KASHA_SEA, RendezvousKashaSeaPos, false);
+                }
+                // Between the dock and the spot in the sea: both stay in view, the kneeling Orkus and the collapsed Kasha behind
+                FaceTo(-913.25f, -559.8f);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_VANNDAR_LEAVE, 5s);
+                break;
+            case EVENT_RENDEZVOUS_VANNDAR_LEAVE:
+                FaceTo(-899.0f, -562.0f);
+                vanndar->SetFacingToObject(balinda);
+                SceneTalk(vanndar, TALK_RENDEZVOUS_VANNDAR_LEAVE);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_BALINDA_AYE, 5s);
+                break;
+            case EVENT_RENDEZVOUS_BALINDA_AYE:
+                balinda->SetFacingToObject(vanndar);
+                SceneTalk(balinda, TALK_RENDEZVOUS_BALINDA_AYE);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_TELEPORT_OUT, 2s);
+                break;
+            case EVENT_RENDEZVOUS_TELEPORT_OUT:
+                vanndar->CastSpell(vanndar, SPELL_TELEPORT_VISUAL_ONLY, true);
+                balinda->CastSpell(balinda, SPELL_TELEPORT_VISUAL_ONLY, true);
+                vanndar->DespawnOrUnsummon(1000);
+                balinda->DespawnOrUnsummon(1000);
+                _events.ScheduleEvent(EVENT_RENDEZVOUS_END, 4s);
+                break;
+            case EVENT_RENDEZVOUS_END:
+                Finish();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    ObjectGuid _orkusGUID;
+    ObjectGuid _vanndarGUID;
+    ObjectGuid _balindaGUID;
+    ObjectGuid _kashaGUID;
+    bool _kashaLanded = false;
 };
 
 /*######
@@ -597,6 +881,7 @@ public:
 void AddSC_hillsbrad_purgation()
 {
     new npc_hillsbrad_kingslayer_orkus_southshore();
+    RegisterCreatureAI(npc_hillsbrad_orkus_camera);
     RegisterSpellScript(spell_hillsbrad_specimen_collected);
     RegisterAuraScript(spell_hillsbrad_slime_anger);
     new player_hillsbrad_studies_in_lethality();
