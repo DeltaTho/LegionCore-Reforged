@@ -2427,6 +2427,8 @@ public:
         void WaypointReached(uint32 i) override
         {
             Player* player = GetPlayerForEscort();
+            if (!player) // MoP #998: the rider logged out or disconnected mid-ride
+                return;
 
             switch(i)
             {
@@ -2463,8 +2465,9 @@ public:
 
             if (PlayerOn)
             {
-                player->SetClientControl(me, 0);
                 PlayerOn = false;
+                if (player) // MoP #998: null when the rider is gone
+                    player->SetClientControl(me, 0);
             }
 
             if (KrennanOn) // Do Not yell for help after krennan is on
@@ -2474,7 +2477,7 @@ public:
             {
                 if (Creature* krennan = me->FindNearestCreature(NPC_KRENNAN_ARANAS_TREE, 70.0f, true))
                 {
-                    krennan->AI()->Talk(SAY_NPC_KRENNAN_ARANAS_TREE, player->GetGUID());
+                    krennan->AI()->Talk(SAY_NPC_KRENNAN_ARANAS_TREE, player ? player->GetGUID() : ObjectGuid::Empty);
                     krennansay = urand(4000,7000);//Repeat every 4 to 7 seconds
                 }
             }
@@ -2752,9 +2755,12 @@ public:
         void WaypointReached(uint32 i)
         {
             Vehicle *pVehicle = me->GetVehicleKit();
+            if (!pVehicle)
+                return;
             Player* player = GetPlayerForEscort();
-            Creature* crowley = (Creature*)pVehicle->GetPassenger(1);
-            if (!pVehicle || !player || !crowley)
+            Unit* passenger = pVehicle->GetPassenger(1);
+            Creature* crowley = passenger ? passenger->ToCreature() : nullptr;
+            if (!player || !crowley)
                 return;
 
             switch (i)
@@ -2812,9 +2818,11 @@ public:
 
             if (CrowleySpawn && !CrowleyOn)
             {
-                Creature* crowley = me->FindNearestCreature(NPC_DARIUS_CROWLEY, 5, true);
-                crowley->CastSpell(me, SPELL_RIDE_HORSE, true); //Mount Crowley in seat 1
-                CrowleyOn = true;
+                if (Creature* crowley = me->FindNearestCreature(NPC_DARIUS_CROWLEY, 5, true))
+                {
+                    crowley->CastSpell(me, SPELL_RIDE_HORSE, true); //Mount Crowley in seat 1
+                    CrowleyOn = true;
+                }
             }
 
             if (!Run)
