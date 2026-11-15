@@ -175,7 +175,7 @@ private:
 // change (SpellInfo::CheckLocation). That replaces MoP's quest script (quest_hillsbrad_lilith_disguise). Its dummy brings
 // Lilith here; it checks every 5 s that the quests still want her and that she is there (ours, as on MoP). Its force reaction needs
 // no script. When it goes, for whatever reason, everything it brought goes with it. It is never saved (spell_area spells are not:
-// Aura::CanBeSaved), and neither is the disguise while Lilith is there (auras cast by a summon are not); the removal takes it anyway.
+// Aura::CanBeSaved). The disguise is (see player_hillsbrad_lilith_disguise_login).
 class spell_hillsbrad_lilith_summon_controller : public AuraScript
 {
     PrepareAuraScript(spell_hillsbrad_lilith_summon_controller);
@@ -232,6 +232,33 @@ class spell_hillsbrad_lilith_summon_controller : public AuraScript
         AfterEffectRemove += AuraEffectRemoveFn(spell_hillsbrad_lilith_summon_controller::OnRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
         DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_hillsbrad_lilith_summon_controller::CalcPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
         OnEffectPeriodic += AuraEffectPeriodicFn(spell_hillsbrad_lilith_summon_controller::OnPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
+// The SI:7 disguise (91395, permanent) is saved at logout: the save comes before the logout takes the controller off, and Aura::
+// CanBeSaved keeps auras cast by a plain TempSummon such as Lilith (it skips only guardians, pets, totems and vehicles,
+// Unit::isAnySummons). Logged out after Infiltration with Deception and Trickery still to take (the controller's keeping state,
+// which does not cast it again at login), or with the server going down, a player would have logged in an SI:7 Operative for
+// good, with no Lilith to take it away. At login the disguise goes unless the controller is already back; with a quest in the
+// log spell_area casts the controller again and Lilith disguises the player within a few seconds (ours).
+class player_hillsbrad_lilith_disguise_login : public PlayerScript
+{
+public:
+    player_hillsbrad_lilith_disguise_login() : PlayerScript("player_hillsbrad_lilith_disguise_login") { }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->HasAura(SPELL_LILITH_SUMMON_CONTROLLER))
+            return;
+
+        if (player->HasAura(SPELL_SI7_DISGUISE))
+        {
+            TC_LOG_DEBUG("scripts", "player_hillsbrad_lilith_disguise_login: %s logged in with the SI:7 disguise and no Lilith, removing it", player->GetName());
+            player->RemoveAurasDueToSpell(SPELL_SI7_DISGUISE);
+        }
+
+        // Summon Lilith's dummy aura on the caster (91393 effect 1, permanent, cast by the player) is saved the same way
+        player->RemoveAurasDueToSpell(SPELL_SUMMON_LILITH);
     }
 };
 
@@ -771,6 +798,7 @@ void AddSC_hillsbrad_headland()
 {
     RegisterCreatureAI(npc_hillsbrad_lilith);
     RegisterAuraScript(spell_hillsbrad_lilith_summon_controller);
+    new player_hillsbrad_lilith_disguise_login();
     RegisterCreatureAI(npc_hillsbrad_si7_agent);
     RegisterCreatureAI(npc_hillsbrad_banshee);
     RegisterSpellScript(spell_hillsbrad_carried_by_banshee);
