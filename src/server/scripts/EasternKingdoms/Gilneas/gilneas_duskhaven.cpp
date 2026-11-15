@@ -331,6 +331,130 @@ private:
 };
 
 // ============================================================================================================
+// 24468 "Stranded at the Marsh": every Crash Survivor is locked in combat with a Swamp Crocolisk; killing it saves him
+// and he runs back to the crash site.
+// Player sees (Wowpedia "Stranded at the Marsh", via the MoP fork #483): "The survivors are locked in combat with Swamp
+// Crocolisks. Kill the crocolisk to save the survivor, who will quickly run back to the crash site".
+// Ported from MoP zone_gilneas.cpp npc_crash_survivor (fork smoke-tested). The survivor deals no damage to creatures and
+// cannot drop below 50% to them, so only players kill the crocolisks (the objective counts 37078 kills). Unlike the
+// fork, Legion's static Swamp Crocolisks 36882 stay (sniffed; KillCredit1 37078).
+// ============================================================================================================
+namespace GilneasStrandedAtTheMarsh
+{
+    enum
+    {
+        NPC_SWAMP_CROCOLISK     = 37078,
+        SAY_SURVIVOR_SAVED      = 3,        // Legion's group 3: BT 36909 / 36910
+        POINT_CRASH_SITE        = 1,
+    };
+
+    Position const CrashSitePos = { -2149.4f, 1775.73f, 6.31862f, 0.0f };
+}
+
+struct npc_crash_survivor : public ScriptedAI
+{
+    npc_crash_survivor(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        if (_saved)
+            return;
+
+        _scheduler.CancelAll();
+        _scheduler.Schedule(1s, [this](TaskContext context)
+        {
+            using namespace GilneasStrandedAtTheMarsh;
+
+            if (_saved)
+                return;
+
+            Creature* croc = ObjectAccessor::GetCreature(*me, _crocGuid);
+            if (!croc || !croc->IsAlive())
+            {
+                float x, y, z;
+                me->GetNearPoint(me, x, y, z, 0.0f, 3.0f, me->GetOrientation());
+                if (TempSummon* summon = me->SummonCreature(NPC_SWAMP_CROCOLISK, x, y, z, me->GetAngle(x, y) + float(M_PI), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 10000))
+                {
+                    _crocGuid = summon->GetGUID();
+                    summon->AI()->AttackStart(me);
+                    AttackStart(summon);
+                }
+            }
+            else if (!me->isInCombat())
+                AttackStart(croc);
+
+            context.Repeat(5s);
+        });
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (attacker && attacker->IsCreature() && me->HealthBelowPctDamaged(50, damage))
+            damage = 0;
+    }
+
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
+    {
+        if (victim && victim->IsCreature())
+            damage = 0;
+    }
+
+    void EnterEvadeMode() override
+    {
+        // Keep the staged fight going while the crocolisk lives; it may be busy with a player.
+        if (!_saved)
+            if (Creature* croc = ObjectAccessor::GetCreature(*me, _crocGuid))
+                if (croc->IsAlive())
+                    return;
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* killer) override
+    {
+        using namespace GilneasStrandedAtTheMarsh;
+
+        if (summon->GetGUID() != _crocGuid || _saved)
+            return;
+
+        _saved = true;
+        _scheduler.CancelAll();
+        me->CombatStop(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        Player* player = killer ? killer->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        Talk(SAY_SURVIVOR_SAVED, player ? player->GetGUID() : ObjectGuid::Empty);
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_CRASH_SITE, CrashSitePos);
+
+        _scheduler.Schedule(7s, [this](TaskContext /*context*/)
+        {
+            // Static spawn: the DB respawn timer brings him back with a new crocolisk.
+            _saved = false;
+            _crocGuid.Clear();
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            me->SetReactState(REACT_AGGRESSIVE);
+            me->DespawnOrUnsummon();
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _crocGuid;
+    bool _saved = false;
+};
+
+// ============================================================================================================
 // Stout Mountain Horse 38765: the scripted rides of 14465 "To Greymane Manor" (Duskhaven -> Greymane Manor, path 38765)
 // and 24677 "Flank the Forsaken" (Lord Hewell -> Livery Outpost, path 387650, scope C1's data).
 // Player sees (MoP fork #483, Wowpedia "To Greymane Manor"): the horse carries him along the road; the Duskhaven gates
@@ -531,5 +655,6 @@ void AddSC_gilneas_duskhaven()
     RegisterCreatureAI(npc_krennan_aranas_pillory);
     RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
     RegisterCreatureAI(npc_drowning_watchman);
+    RegisterCreatureAI(npc_crash_survivor);
     RegisterCreatureAI(npc_stout_mountain_horse);
 }
