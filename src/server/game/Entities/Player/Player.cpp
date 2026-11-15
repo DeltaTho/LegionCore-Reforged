@@ -3268,12 +3268,12 @@ Creature* Player::GetNPCIfCanInteractWith(ObjectGuid guid, uint32 npcflagmask, u
     if (FactionTemplateEntry const* factionTemplate = sFactionTemplateStore.LookupEntry(creature->getFaction()))
         if (factionTemplate->Faction)
             if (FactionEntry const* faction = sFactionStore.LookupEntry(factionTemplate->Faction))
-                if (faction->CanHaveReputation() && GetReputationMgr().GetRank(faction) <= REP_UNFRIENDLY)
+                if (faction->CanHaveReputation())
                 {
-                    // A forced reaction that raises the standing (SPELL_AURA_FORCE_REACTION, a disguise) lets the player talk to the
-                    // faction, as the client shows it friendly. A forced rank lower than the standing refuses nothing new here.
+                    // A forced reaction (SPELL_AURA_FORCE_REACTION) overrules the standing, as it does in Unit::GetReactionTo and on
+                    // the client: a disguise raised to Neutral or better lets the player talk, a rank forced to Unfriendly refuses.
                     ReputationRank const* forcedRank = GetReputationMgr().GetForcedRankIfAny(factionTemplate);
-                    if (!forcedRank || *forcedRank <= REP_UNFRIENDLY)
+                    if ((forcedRank ? *forcedRank : GetReputationMgr().GetRank(faction)) <= REP_UNFRIENDLY)
                         return NULL;
                 }
 
