@@ -3043,36 +3043,30 @@ public:
     {
         npc_captured_riding_batAI(Creature* creature) : npc_escortAI(creature) {}
 
-        bool PlayerOn;
-
         void AttackStart(Unit* /*who*/) {}
         void EnterCombat(Unit* /*who*/) {}
         void EnterEvadeMode() {}
 
-        void Reset() override
-        {
-             PlayerOn       = false;
-        }
-
+        // The seat has CAN_CONTROL: boarding charms the bat and hands the rider client control (Unit::SetCharmedBy runs
+        // before this hook), so the bat takes it back here and flies its path. Leaving the seat gives control back
+        // through Unit::RemoveCharmedBy.
         void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
         {
-            if (who->IsPlayer())
-            {
-                PlayerOn = true;
+            if (!who || !who->IsPlayer() || !apply)
+                return;
 
-                if (apply)
-                    Start(false, true, who->GetGUID(), NULL, NULL, true);
-            }
+            who->ToPlayer()->SetClientControl(me, false);
+            Start(false, true, who->GetGUID(), NULL, NULL, true);
         }
 
         void WaypointReached(uint32 i) override
         {
-            Player* player = GetPlayerForEscort();
             switch (i)
             {
                 case 36:
-                    player->ExitVehicle();
-                    player->SetClientControl(me, 1);
+                    if (Player* player = GetPlayerForEscort())
+                        if (player->GetVehicleBase() == me)
+                            player->ExitVehicle();
                     break;
                 default:
                     break;
@@ -3086,16 +3080,6 @@ public:
         void UpdateAI(uint32 diff)
         {
             npc_escortAI::UpdateAI(diff);
-
-            Player* player = GetPlayerForEscort();
-            if (player)
-                return;
-
-            if (PlayerOn)
-            {
-                player->SetClientControl(me, 0);
-                PlayerOn = false;
-            }
         }
     };
 };
