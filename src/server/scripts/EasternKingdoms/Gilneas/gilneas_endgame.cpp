@@ -406,6 +406,8 @@ struct npc_lorna_crowley_endgame : public ScriptedAI
         if (_armTimer <= diff)
         {
             _armTimer = 2000;
+            if (!_kormReleased)
+                SecureKorm();
             if (!_running)
             {
                 if (HasEligiblePlayerNearby(40.0f))
@@ -634,6 +636,7 @@ private:
         if (Creature* korm = me->FindNearestCreature(GilneasEndgame::NPC_KORM_BONEGRIND, 250.0f))
         {
             _kormGuid = korm->GetGUID();
+            _kormReleased = true;
             korm->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
             korm->SetReactState(REACT_AGGRESSIVE);
             Player* target = korm->SelectNearestPlayer(60.0f);
@@ -666,12 +669,31 @@ private:
     // it starts 45 s after the furnace beat, when "hold them off" is over.
     void BeginEscape()
     {
+        // The ship blows: a Korm still alive goes back to waiting, immune, at once (not 2 min later at the reset).
+        _kormReleased = false;
+        SecureKorm();
         _events.CancelEvent(EVENT_ENDGAME_KORM_POLL);
         _events.CancelEvent(EVENT_ENDGAME_EXPLOSION);
         _abandonedPolls = 0;
         _events.ScheduleEvent(EVENT_ENDGAME_WYVERN_YELL, 750ms);
         _events.ScheduleEvent(EVENT_ENDGAME_LAUNCH, 3200ms);
         _events.ScheduleEvent(EVENT_ENDGAME_RESET, 123s);
+    }
+
+    // Korm waits immune in the furnace room except between the furnace beat and the explosion. Legion's respawn does not
+    // restore the template's unit_flags (768), so a Korm who died and respawned comes back attackable: checked every 2 s.
+    void SecureKorm()
+    {
+        Creature* korm = me->FindNearestCreature(GilneasEndgame::NPC_KORM_BONEGRIND, 250.0f);
+        if (!korm || korm->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC))
+            return;
+
+        korm->AttackStop();
+        korm->CombatStop(true);
+        korm->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        Position const home = korm->GetHomePosition();
+        if (korm->GetExactDist(&home) > 5.0f)
+            korm->NearTeleportTo(home);
     }
 
     // 81779 gives the credit, summons the wyvern and seats the caster.
@@ -695,16 +717,8 @@ private:
 
     void ResetEvent()
     {
-        // A Korm who outlived the boarding (the usual end: the explosion comes first) goes back to waiting, immune, in the
-        // furnace room, so the next party doesn't meet him before the furnace beat. His template flags are 768.
-        Creature* korm = _kormGuid.IsEmpty() ? me->FindNearestCreature(GilneasEndgame::NPC_KORM_BONEGRIND, 250.0f) : ObjectAccessor::GetCreature(*me, _kormGuid);
-        if (korm && korm->IsAlive())
-        {
-            korm->AttackStop();
-            korm->CombatStop(true);
-            korm->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
-            korm->NearTeleportTo(korm->GetHomePosition());
-        }
+        _kormReleased = false;
+        SecureKorm();
 
         std::list<Creature*> squad;
         GetSquad(squad, 250.0f);
@@ -725,6 +739,7 @@ private:
 
     EventMap _events;
     bool _running = false;
+    bool _kormReleased = false;
     uint32 _armTimer = 2000;
     uint32 _abandonedPolls = 0;
     ObjectGuid _kormGuid;
