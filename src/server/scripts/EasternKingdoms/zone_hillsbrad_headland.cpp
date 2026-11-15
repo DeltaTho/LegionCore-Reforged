@@ -17,6 +17,11 @@
  */
 
 // Hillsbrad Foothills: Melisara's fingers of the Stormpike hand, Sofera's Naze and the Headland.
+//  - Infiltration (28603) and Deception and Trickery (28604): Lilith goes with the player as a personal companion and disguises them as
+//    an SI:7 Operative, and the Stormpike Guard takes them for one of its own.
+// Sourced: the spells, their summon properties and area group (7.3.5 DB2 = 5.4.8); that she comes as 28603 is accepted, that the
+// disguise holds through the zone and that its vendors, Rufus and Magnus can be talked to (Wowhead comments on 28603 and 28604).
+// Ours: the state that keeps her after Infiltration, the leash and the timings; nothing was sniffed.
 //  - Cry of the Banshee (28538): the Banshee called by the Banshee Mirror lifts the agent and flies off with it. See npc_hillsbrad_banshee.
 
 #include "ScriptMgr.h"
@@ -30,6 +35,205 @@
 #include "ModelIgnoreFlags.h"
 #include "Vehicle.h"
 #include "zone_hillsbrad_scene.h"
+
+/*######
+## Infiltration (28603) and Deception and Trickery (28604): Lilith and the SI:7 disguise
+######*/
+
+enum HeadlandLilith
+{
+    QUEST_INFILTRATION                  = 28603,
+    QUEST_DECEPTION_AND_TRICKERY        = 28604,
+
+    NPC_LILITH                          = 49035,
+
+    SPELL_LILITH_SUMMON_CONTROLLER      = 91391,    // on the player: the companion and the force reaction (Stormpike Guard 730 friendly)
+    SPELL_SUMMON_LILITH                 = 91393,    // Summon Properties 3081: ally, personal, no duration; the player is her owner
+    SPELL_SI7_DISGUISE_PERIODIC         = 91396,    // on Lilith: every 5 s casts 91395
+    SPELL_SI7_DISGUISE                  = 91395,    // aimed at her master: the transform
+
+    EVENT_FIRST_DISGUISE                = 1
+};
+
+namespace
+{
+    // She is left behind by a mount, a flight or a teleport on the same map; creatures only update near players, so this is the
+    // player's check
+    float const LilithLeash = 100.0f;
+
+    // How long she stays, without her quests and her spell, once she is no longer wanted
+    uint32 const LilithLeaveDelay = 2 * IN_MILLISECONDS;
+
+    bool IsQuestInLog(Player const* player, uint32 questId)
+    {
+        QuestStatus status = player->GetQuestStatus(questId);
+        return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    }
+
+    // The states of the controller's spell_area rows: either quest in the log, or Infiltration turned in with Deception and Trickery
+    // never taken (she is its giver in the field; that row only keeps her, so a relog there leaves the quest to Melisara)
+    bool WantsLilith(Player const* player)
+    {
+        return IsQuestInLog(player, QUEST_INFILTRATION) || IsQuestInLog(player, QUEST_DECEPTION_AND_TRICKERY)
+            || (player->GetQuestStatus(QUEST_INFILTRATION) == QUEST_STATUS_REWARDED
+                && player->GetQuestStatus(QUEST_DECEPTION_AND_TRICKERY) == QUEST_STATUS_NONE);
+    }
+
+    // Her periodic goes first: left running it would disguise the player again during the delay
+    void SendLilithAway(TempSummon* lilith, uint32 delay)
+    {
+        lilith->RemoveAurasDueToSpell(SPELL_SI7_DISGUISE_PERIODIC);
+        lilith->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        lilith->UnSummon(delay);
+    }
+
+    // The player's own Liliths: the player's summon list by entry (TempSummon::InitStats), map-wide, because a teleport on the same
+    // map leaves the old one where she was. Those already on their way out (UnSummon only queues the removal) are skipped.
+    std::vector<TempSummon*> GetLiliths(Player* player)
+    {
+        std::vector<TempSummon*> liliths;
+        GuidList const summons = *player->GetSummonList(NPC_LILITH);
+        for (ObjectGuid const& guid : summons)
+            if (Creature* creature = ObjectAccessor::GetCreature(*player, guid))
+                if (TempSummon* lilith = creature->ToTempSummon())
+                    if (!lilith->IsDespawn() && lilith->GetUInt32Value(UNIT_FIELD_NPC_FLAGS))
+                        liliths.push_back(lilith);
+        return liliths;
+    }
+
+    // One Lilith near the player
+    void SummonLilith(Player* player)
+    {
+        if (!player->IsInWorld() || player->IsBeingTeleported())
+            return;
+
+        bool found = false;
+        for (TempSummon* lilith : GetLiliths(player))
+        {
+            if (!found && lilith->IsInWorld() && lilith->IsAlive() && lilith->IsWithinDist(player, LilithLeash))
+                found = true;
+            else
+                SendLilithAway(lilith, 0);
+        }
+
+        // Summon spells do nothing for a dead caster (and the player's death unsummons her: Unit::RemoveAllControlled, Summon
+        // Properties flag 0x8): the next check brings her
+        if (found || !player->IsAlive() || player->isInFlight() || player->GetVehicle())
+            return;
+
+        player->CastSpell(player, SPELL_SUMMON_LILITH, true);
+    }
+}
+
+// 49035 - Lilith
+// The player's own (Summon Lilith 91393), and the giver and ender of Deception and Trickery and a giver of Domination wherever she
+// is: summons keep their template's npcflag and quest relations. She follows and never fights. The owner is set by the summon effect
+// after IsSummonedBy (SpellEffects.cpp, SUMMON_CATEGORY_ALLY), so the disguise, which is aimed at her master, can only be cast later.
+struct npc_hillsbrad_lilith : public ScriptedAI
+{
+    explicit npc_hillsbrad_lilith(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, me->GetFollowAngle());
+        DoCast(me, SPELL_SI7_DISGUISE_PERIODIC, true);
+        _events.ScheduleEvent(EVENT_FIRST_DISGUISE, 1s);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            // Not while leaving (SendLilithAway clears her flags). Afterwards her periodic does it, also when the player comes back
+            // from the dead
+            if (eventId == EVENT_FIRST_DISGUISE && me->GetUInt32Value(UNIT_FIELD_NPC_FLAGS))
+                DoCast(me, SPELL_SI7_DISGUISE, true);
+        }
+    }
+
+private:
+    EventMap _events;
+};
+
+// 91391 - Lilith Summon Controller
+// spell_area gives it in Hillsbrad Foothills (also its casting requirement: area group 2822 = zone 267) and takes it away when the
+// player leaves the zone or the quests no longer want it. Legion re-checks spell_area on a quest status change (Player::
+// SetQuestUpdate, from AddQuest, SetQuestStatus and RemoveActiveQuest, which RewardQuest calls after the quest is marked
+// rewarded), but only the rows keyed on the changed quest (its quest_start or quest_end): each in-the-log row therefore names the
+// other quest as quest_end with every status allowed, so both quests' changes see all the rows (see the SQL); and on every area
+// change (SpellInfo::CheckLocation). That replaces MoP's quest script (quest_hillsbrad_lilith_disguise). Its dummy brings
+// Lilith here; it checks every 5 s that the quests still want her and that she is there (ours, as on MoP). Its force reaction needs
+// no script. When it goes, for whatever reason, everything it brought goes with it. It is never saved (spell_area spells are not:
+// Aura::CanBeSaved), and neither is the disguise while Lilith is there (auras cast by a summon are not); the removal takes it anyway.
+class spell_hillsbrad_lilith_summon_controller : public AuraScript
+{
+    PrepareAuraScript(spell_hillsbrad_lilith_summon_controller);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_SUMMON_LILITH, SPELL_SI7_DISGUISE_PERIODIC, SPELL_SI7_DISGUISE });
+    }
+
+    void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            SummonLilith(player);
+    }
+
+    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player)
+            return;
+
+        for (TempSummon* lilith : GetLiliths(player))
+            SendLilithAway(lilith, player->IsInWorld() && lilith->IsInWorld() && lilith->IsAlive() ? LilithLeaveDelay : 0);
+
+        player->RemoveAurasDueToSpell(SPELL_SI7_DISGUISE);
+        player->RemoveAurasDueToSpell(SPELL_SUMMON_LILITH);
+    }
+
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = 5 * IN_MILLISECONDS;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld())
+            return;
+
+        // spell_area does this at once; this is for what passes it by
+        if (!WantsLilith(player))
+        {
+            Remove();
+            return;
+        }
+
+        SummonLilith(player);
+    }
+
+    void Register() override
+    {
+        OnEffectApply += AuraEffectApplyFn(spell_hillsbrad_lilith_summon_controller::OnApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_hillsbrad_lilith_summon_controller::OnRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_hillsbrad_lilith_summon_controller::CalcPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_hillsbrad_lilith_summon_controller::OnPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
 
 /*######
 ## Cry of the Banshee (28538): the Banshee carries the agent off
@@ -565,6 +769,8 @@ class spell_hillsbrad_carried_by_banshee : public SpellScript
 
 void AddSC_hillsbrad_headland()
 {
+    RegisterCreatureAI(npc_hillsbrad_lilith);
+    RegisterAuraScript(spell_hillsbrad_lilith_summon_controller);
     RegisterCreatureAI(npc_hillsbrad_si7_agent);
     RegisterCreatureAI(npc_hillsbrad_banshee);
     RegisterSpellScript(spell_hillsbrad_carried_by_banshee);
