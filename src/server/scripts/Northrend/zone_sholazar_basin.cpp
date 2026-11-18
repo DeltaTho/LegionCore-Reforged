@@ -309,6 +309,11 @@ enum utils
     NPC_TAMARA  = 28568,
     SPELL_OFFER = 51962,
     QUEST_ENTRY = 12645,
+
+    // stable master menu (Hadrius Harlowe): "I'd like to heal and revive my battle pets." (10 silver)
+    GOSSIP_MENU_STABLE_MASTER       = 9821,
+    GOSSIP_OPTION_HEAL_BATTLE_PETS  = 2,
+    SPELL_REVIVE_BATTLE_PETS        = 133994,
 };
 
 class npc_jungle_punch_target : public CreatureScript
@@ -378,6 +383,14 @@ public:
             }
             else
                 sayTimer -= uiDiff;
+        }
+
+        // a C++ AI gets no SmartAI rows: heal the battle pets here, as the SmartAI stable masters do (invoker cast 133994);
+        // Player::OnGossipSelect takes the option's fee afterwards
+        void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+        {
+            if (menuId == GOSSIP_MENU_STABLE_MASTER && gossipListId == GOSSIP_OPTION_HEAL_BATTLE_PETS)
+                player->CastSpell(player, SPELL_REVIVE_BATTLE_PETS, false);
         }
 
         void SpellHit(Unit* caster, const SpellInfo* proto) override
