@@ -1428,8 +1428,8 @@ private:
             player->KilledMonsterCredit(creditEntry);
     }
 
-    // Player::FailQuest sets FAILED even for a quest no longer in the log (abandoned within the 1 s passenger check), which
-    // could then neither be taken again nor abandoned: fail only a quest still in progress
+    // fail only a quest still in progress (abandoned within the 1 s passenger check); Player::FailQuest also checks this
+    // since the Hinterlands port
     void FailQuestInLog(Player* player) const
     {
         uint32 questId = GetQuestId();

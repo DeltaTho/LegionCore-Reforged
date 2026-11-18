@@ -284,7 +284,7 @@ class npc_professor_phizzlethorpe : public CreatureScript
                     FailIfOnQuest(player);
             }
 
-            // FailQuest doesn't check the quest is in the log
+            // fail only a quest still in progress (Player::FailQuest also checks this since the Hinterlands port)
             static void FailIfOnQuest(Player* player)
             {
                 if (player->GetQuestStatus(QUEST_GOGGLE_BOGGLE) == QUEST_STATUS_INCOMPLETE)
@@ -502,7 +502,7 @@ struct npc_shakes_obreen : public ScriptedAI
     }
 
 private:
-    // FailQuest doesn't check the quest is in the log
+    // fail only a quest still in progress (Player::FailQuest also checks this since the Hinterlands port)
     static void FailIfOnQuest(Player* player)
     {
         if (player->GetQuestStatus(QUEST_DEATH_FROM_BELOW) == QUEST_STATUS_INCOMPLETE)
