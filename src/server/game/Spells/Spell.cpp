@@ -2672,6 +2672,13 @@ void Spell::DoAllEffectOnTarget(TargetInfoPtr target)
         }
     }
 
+    // if target is flagged for pvp also flag caster if a player, decided before the effects as TrinityCore 84996901cc does
+    // (a kill would clear the target's combat state, and the hit itself may make the target fight): a player or
+    // player-controlled target, a target already in combat, or one this spell puts in combat (the CombatStart condition
+    // below) flags the caster; buffing/healing a pvp-flagged npc that is not fighting does not
+    bool enablePvP = m_caster->IsPlayer() && unit->IsPvP() && (unit->isInCombat() || unit->isCharmedOwnedByPlayerOrPlayer()
+        || (missInfo != SPELL_MISS_EVADE && m_caster->IsValidAttackTarget(unit) && (m_spellInfo->CanStartCombat() || m_spellInfo->HasEffect(SPELL_EFFECT_DISPEL))));
+
     if (missInfo != SPELL_MISS_NONE)
     {
         if (m_caster->IsCreature() && m_caster->ToCreature()->IsAIEnabled)
@@ -3047,8 +3054,8 @@ void Spell::DoAllEffectOnTarget(TargetInfoPtr target)
         // Needs to be called after dealing damage/healing to not remove breaking on damage auras
         DoTriggersOnSpellHit(spellHitTarget, mask);
 
-        // if target is fallged for pvp also flag caster if a player
-        if (unit->IsPvP() && m_caster->IsPlayer())
+        // pvp flag of the caster, decided above before the effects
+        if (enablePvP)
             m_caster->ToPlayer()->UpdatePvP(true);
 
         CallScriptAfterHitHandlers();
