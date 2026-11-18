@@ -1,0 +1,11 @@
+-- Arathi Highlands: Kinelory offers Kinelory Strikes (26116) only after Quae Trusts You (26114) is handed in to her, instead of
+-- to anyone who reaches her at Go'Shek Farm. Legion-only.
+-- Legion: 26116 has PrevQuestID 0 and no quest points NextQuestID at it, so Kinelory showed it from the first visit, ahead of
+-- Quae and Kinelory, Just Like Old Times and Quae Trusts You.
+-- Source: the quest texts. Quae Trusts You sends the player to Kinelory ("You go with Kin, and get those invasion plans ...
+-- keep her safe"), which is Kinelory Strikes' errand. Ours: the gate itself; neither TDB has one (both have PrevQuestID 0).
+-- Mechanism: PrevQuestID alone gates it (Player::SatisfyQuestPreviousQuest). 26114 has NextQuestID 0 and RewardNextQuest 0, so
+-- no chain rule fights it; For Southshore (26117) keeps PrevQuestID 26116. A player already holding 26116 keeps it (prerequisites
+-- are checked when a quest is taken).
+-- Overwrites Legion rows: quest_template_addon 26116 PrevQuestID 0 -> 26114.
+UPDATE `quest_template_addon` SET `PrevQuestID`=26114 WHERE `ID`=26116;
