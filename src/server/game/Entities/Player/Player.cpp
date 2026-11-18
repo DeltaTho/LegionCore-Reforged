@@ -19837,10 +19837,40 @@ void Player::SetRewardedQuest(uint32 quest_id)
     m_RewardedQuestsSave[quest_id] = QUEST_DEFAULT_SAVE_TYPE;
 }
 
+// A quest that is complete as soon as it is taken: nothing to do but (at most) hand in the items it gives on accept
+// (TrinityCore computes this as QUEST_SPECIAL_FLAGS_COMPLETED_AT_START at load)
+static bool IsQuestCompletedAtStart(Quest const* quest)
+{
+    if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
+        return false;
+
+    for (QuestObjective const& obj : quest->GetObjectives())
+    {
+        if (obj.Flags & QUEST_OBJECTIVE_FLAG_OPTIONAL)
+            continue;
+
+        if (obj.Type != QUEST_OBJECTIVE_ITEM || !quest->SourceItemId || uint32(obj.ObjectID) != quest->SourceItemId
+            || obj.Amount > int32(quest->SourceItemIdCount))
+            return false;
+    }
+
+    return true;
+}
+
 void Player::FailQuest(uint32 questId)
 {
     if (Quest const* quest = sQuestDataStore->GetQuestTemplate(questId))
     {
+        QuestStatus qStatus = GetQuestStatus(questId);
+
+        // we can only fail incomplete quest or...
+        if (qStatus != QUEST_STATUS_INCOMPLETE)
+        {
+            // completed timed quest with no requirements
+            if (qStatus != QUEST_STATUS_COMPLETE || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_TIMED) || !IsQuestCompletedAtStart(quest))
+                return;
+        }
+
         SetQuestStatus(questId, QUEST_STATUS_FAILED);
 
         uint16 log_slot = FindQuestSlot(questId);
