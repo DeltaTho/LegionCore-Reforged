@@ -1,0 +1,11 @@
+-- Arathi Highlands: Witherbark Village has its sniffed trolls once, not two and three times over.
+-- Legion: besides the 70 Witherbark Witch Doctors, Headhunters and Shadow Hunters (2555/2556/2557) on respawn 120 s, which match the
+-- TDB 4.4.2 and 12.1.0 spawns one for one (29 + 30 + 11, every one within 0.0 yd of its TDB spot), the village has 60 more of the
+-- same three entries on respawn 400 s (30) and 600 s (30), 0.3 to 36 yd off the sniffed spots and in no source (TDB 4.4.2, TDB 12.1.0,
+-- nor MoP, which has about 29/33/9). Witherbark Village had 38 Witch Doctors, 56 Headhunters and 36 Shadow Hunters (TDB 29/30/11).
+-- 55 of the 60 carry areaId 317 (Witherbark Village) and 5 areaId 45 (the zone) while standing in the village (guids 152975, 152984,
+-- 152992, 152996, 153017); 13 of the 600 s copies are 10-40 yd below the sniffed spot they shadow.
+-- Sourced: TDB 4.4.2 / 12.1.0 spawn counts and positions. Ours: the 400 s and 600 s copies are the ones that go.
+-- Removes Legion rows: these 60 creature spawns (guids below, entries 2555/2556/2557 only). None has creature_addon,
+-- game_event_creature, pool_creature, creature_formations, linked_respawn, per-guid smart_scripts, idle-chat or event npcflag/model rows.
+DELETE FROM `creature` WHERE `id` IN (2555,2556,2557) AND `spawntimesecs` IN (400,600) AND `guid` IN (152357,152358,152359,152360,152361,152362,152363,152375,152377,152378,152379,152380,152381,152382,152383,152384,152385,152386,152387,152388,152389,152390,152395,152396,152400,152401,152402,152403,152404,152409,152938,152941,152943,152945,152946,152948,152950,152953,152957,152962,152964,152969,152973,152974,152975,152978,152983,152984,152990,152991,152992,152996,152999,153001,153004,153006,153007,153010,153017,153023);
