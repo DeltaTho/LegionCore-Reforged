@@ -818,6 +818,34 @@ uint32 const HordeSoldierId[3] =
 ## npc_doctor (handles both Gustaf Vanhowzen and Gregory Victor)
 ######*/
 
+// Triage (Horde 6622, Doctor Gregory Victor 12920 in Hammerfall; Alliance 6624, Doctor Gustaf VanHowzen 12939 in Theramore).
+// Accepting the quest starts the event for that player: every 10 s a wounded soldier is laid on a free bunk. A critically,
+// badly or simply injured soldier bleeds out in about 15, 30 or 45 s (the Wowhead guides: criticals die "after you heal 2
+// other patients", badly injured "after 4", injured "have a long time"; the bandage takes 7 s). A Triage Bandage saves him: he
+// gets up, thanks the doctor and runs out, and his bunk is free again. 15 saves complete the quest, 6 deaths fail it. Saves by
+// members of the event player's group count too ("if you are partied together, you can do it together"); a save by anyone
+// else still frees the bunk. Group members on the same quest nearby are credited with the event player.
+// The doctor is busy (not selectable) while the event runs. It ends, patients cleared and doctor free, when the quest is
+// completed or failed, or when the event player abandons it, logs out, dies away or goes more than 100 yd from the doctor;
+// an event that ended with the quest still open starts again when that player talks to the doctor.
+// A patient of the event that vanishes without being saved (the 60 s safety despawn, a GM command) counts as a death.
+enum TriageData
+{
+    QUEST_TRIAGE_HORDE          = 6622,
+    QUEST_TRIAGE_ALLIANCE       = 6624,
+    SPELL_TRIAGE_BANDAGE        = 20804,
+
+    TRIAGE_SAVES_TO_COMPLETE    = 15,
+    TRIAGE_DEATHS_TO_FAIL       = 6,
+    TRIAGE_PATIENT_INTERVAL     = 10000,
+    TRIAGE_CHECK_INTERVAL       = 1000,
+    TRIAGE_PATIENT_LIFETIME     = 60000,    // safety only: patients bleed out within 45 s
+    TRIAGE_BLEED_TICK           = 200,
+    TRIAGE_BLEED_TICKS_PER_MAX  = 300,      // a full health bar lasts 60 s: 25 / 50 / 75 % = 15 / 30 / 45 s
+};
+
+float const TRIAGE_LEASH_DISTANCE = 100.0f;
+
 class npc_doctor : public CreatureScript
 {
     public:
@@ -828,27 +856,30 @@ class npc_doctor : public CreatureScript
             npc_doctorAI(Creature* creature) : ScriptedAI(creature) {}
 
             ObjectGuid PlayerGUID;
+            uint32 QuestId = 0;
 
-            uint32 SummonPatientTimer;
-            uint32 SummonPatientCount;
-            uint32 PatientDiedCount;
-            uint32 PatientSavedCount;
+            uint32 SummonPatientTimer = TRIAGE_PATIENT_INTERVAL;
+            uint32 CheckTimer = TRIAGE_CHECK_INTERVAL;
+            uint32 PatientDiedCount = 0;
+            uint32 PatientSavedCount = 0;
 
-            bool Event;
+            bool Event = false;
 
-            GuidList Patients;
-            std::vector<Location*> Coordinates;
+            std::map<ObjectGuid, Location*> Patients;     // patients lying on a bunk, and the bunk
+            std::vector<Location*> Coordinates;           // free bunks
 
             void Reset() override
             {
-                PlayerGUID.Clear();
+                DespawnPatients();
 
-                SummonPatientTimer = 10000;
-                SummonPatientCount = 0;
+                PlayerGUID.Clear();
+                QuestId = 0;
+
+                SummonPatientTimer = TRIAGE_PATIENT_INTERVAL;
+                CheckTimer = TRIAGE_CHECK_INTERVAL;
                 PatientDiedCount = 0;
                 PatientSavedCount = 0;
 
-                Patients.clear();
                 Coordinates.clear();
 
                 Event = false;
@@ -856,14 +887,24 @@ class npc_doctor : public CreatureScript
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
             }
 
-            void BeginEvent(Player* player)
+            void DespawnPatients()
             {
-                PlayerGUID = player->GetGUID();
+                std::map<ObjectGuid, Location*> patients;
+                patients.swap(Patients);
+                for (auto const& itr : patients)
+                    if (Creature* patient = ObjectAccessor::GetCreature(*me, itr.first))
+                        patient->DespawnOrUnsummon();
+            }
 
-                SummonPatientTimer = 10000;
-                SummonPatientCount = 0;
-                PatientDiedCount = 0;
-                PatientSavedCount = 0;
+            void BeginEvent(Player* player, uint32 questId)
+            {
+                if (Event)
+                    return;
+
+                Reset();
+
+                PlayerGUID = player->GetGUID();
+                QuestId = questId;
 
                 switch (me->GetEntry())
                 {
@@ -881,61 +922,72 @@ class npc_doctor : public CreatureScript
                 me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
             }
 
-            void PatientDied(Location* point)
+            Player* GetEventPlayer() const
             {
-                Player* player = Unit::GetPlayer(*me, PlayerGUID);
-                if (player && ((player->GetQuestStatus(6624) == QUEST_STATUS_INCOMPLETE) || (player->GetQuestStatus(6622) == QUEST_STATUS_INCOMPLETE)))
-                {
-                    ++PatientDiedCount;
-
-                    if (PatientDiedCount > 5 && Event)
-                    {
-                        if (player->GetQuestStatus(6624) == QUEST_STATUS_INCOMPLETE)
-                            player->FailQuest(6624);
-                        else if (player->GetQuestStatus(6622) == QUEST_STATUS_INCOMPLETE)
-                            player->FailQuest(6622);
-
-                        Reset();
-                        return;
-                    }
-
-                    Coordinates.push_back(point);
-                }
-                else
-                    // If no player or player abandon quest in progress
-                    Reset();
+                return PlayerGUID.IsEmpty() ? nullptr : ObjectAccessor::GetPlayer(*me, PlayerGUID);
             }
 
-            void PatientSaved(Creature* /*soldier*/, Player* player, Location* point)
+            // Frees the patient's bunk; false if the patient is not one of this event's.
+            bool ReleaseBunk(ObjectGuid const& patientGUID)
             {
-                if (player && PlayerGUID == player->GetGUID())
+                auto itr = Patients.find(patientGUID);
+                if (itr == Patients.end())
+                    return false;
+
+                if (Event && itr->second)
+                    Coordinates.push_back(itr->second);
+                Patients.erase(itr);
+                return true;
+            }
+
+            void PatientDied(ObjectGuid const& patientGUID)
+            {
+                if (!ReleaseBunk(patientGUID) || !Event)
+                    return;
+
+                if (++PatientDiedCount < TRIAGE_DEATHS_TO_FAIL)
+                    return;
+
+                if (Player* player = GetEventPlayer())
+                    if (player->GetQuestStatus(QuestId) == QUEST_STATUS_INCOMPLETE)
+                        player->FailQuest(QuestId);
+
+                Reset();
+            }
+
+            void PatientSaved(ObjectGuid const& patientGUID, Player* healer)
+            {
+                if (!ReleaseBunk(patientGUID) || !Event)
+                    return;
+
+                Player* player = GetEventPlayer();
+                if (!player || !healer || (healer != player && !healer->IsInSameRaidWith(player)))
+                    return;
+
+                if (++PatientSavedCount < TRIAGE_SAVES_TO_COMPLETE)
+                    return;
+
+                // the event player wherever he stands in the tent, then the group members on the same quest nearby
+                // (GroupEventHappens applies the group reward distance to the event player too)
+                player->AreaExploredOrEventHappens(QuestId);
+                player->GroupEventHappens(QuestId, me);
+                Reset();
+            }
+
+            // An event that ended without completing or failing the quest (the player left, the doctor evaded, or the quest
+            // was accepted while another player's event ran) starts again when the player talks to the doctor.
+            void sGossipHello(Player* player) override
+            {
+                if (Event || !player)
+                    return;
+
+                for (uint32 questId : { uint32(QUEST_TRIAGE_HORDE), uint32(QUEST_TRIAGE_ALLIANCE) })
                 {
-                    if ((player->GetQuestStatus(6624) == QUEST_STATUS_INCOMPLETE) || (player->GetQuestStatus(6622) == QUEST_STATUS_INCOMPLETE))
+                    if (player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
                     {
-                        ++PatientSavedCount;
-
-                        if (PatientSavedCount == 15)
-                        {
-                            if (!Patients.empty())
-                            {
-                                GuidList::const_iterator itr;
-                                for (itr = Patients.begin(); itr != Patients.end(); ++itr)
-                                {
-                                    if (Creature* patient = Unit::GetCreature((*me), *itr))
-                                        patient->setDeathState(JUST_DIED);
-                                }
-                            }
-
-                            if (player->GetQuestStatus(6624) == QUEST_STATUS_INCOMPLETE)
-                                player->AreaExploredOrEventHappens(6624);
-                            else if (player->GetQuestStatus(6622) == QUEST_STATUS_INCOMPLETE)
-                                player->AreaExploredOrEventHappens(6622);
-
-                            Reset();
-                            return;
-                        }
-
-                        Coordinates.push_back(point);
+                        BeginEvent(player, questId);
+                        player->PlayerTalkClass->SendCloseGossip();
+                        return;
                     }
                 }
             }
@@ -947,8 +999,8 @@ class npc_doctor : public CreatureScript
 
         bool OnQuestAccept(Player* player, Creature* creature, Quest const* quest) override
         {
-            if ((quest->GetQuestId() == 6624) || (quest->GetQuestId() == 6622))
-                CAST_AI(npc_doctor::npc_doctorAI, creature->AI())->BeginEvent(player);
+            if ((quest->GetQuestId() == QUEST_TRIAGE_ALLIANCE) || (quest->GetQuestId() == QUEST_TRIAGE_HORDE))
+                CAST_AI(npc_doctor::npc_doctorAI, creature->AI())->BeginEvent(player, quest->GetQuestId());
 
             return true;
         }
@@ -976,14 +1028,12 @@ class npc_injured_patient : public CreatureScript
             }
 
             ObjectGuid DoctorGUID;
-            Location* Coord;
-            uint32 tickTimer;
+            uint32 tickTimer = TRIAGE_BLEED_TICK;
+            bool saved = false;
 
             void Reset() override
             {
-                DoctorGUID.Clear();
-                Coord = NULL;
-                tickTimer = 200;
+                tickTimer = TRIAGE_BLEED_TICK;
 
                 //no select
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -1010,6 +1060,15 @@ class npc_injured_patient : public CreatureScript
                 }
             }
 
+            npc_doctor::npc_doctorAI* GetDoctorAI() const
+            {
+                if (DoctorGUID)
+                    if (Creature* doctor = ObjectAccessor::GetCreature(*me, DoctorGUID))
+                        if (doctor->IsAIEnabled)
+                            return dynamic_cast<npc_doctor::npc_doctorAI*>(doctor->AI());
+                return nullptr;
+            }
+
             void EnterCombat(Unit* /*who*/) override {}
 
             void MovementInform(uint32 type, uint32 id) override
@@ -1022,62 +1081,67 @@ class npc_injured_patient : public CreatureScript
 
             void SpellHit(Unit* caster, SpellInfo const* spell) override
             {
-                if (caster->GetTypeId() == TYPEID_PLAYER && me->IsAlive() && spell->Id == 20804)
+                if (saved || !caster->IsPlayer() || !me->IsAlive() || spell->Id != SPELL_TRIAGE_BANDAGE)
+                    return;
+
+                saved = true;
+
+                // the doctor frees the bunk for any healer and counts the save for the event player's group
+                if (npc_doctor::npc_doctorAI* doctorAI = GetDoctorAI())
+                    doctorAI->PatientSaved(me->GetGUID(), caster->ToPlayer());
+
+                //make not selectable
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+
+                //stand up
+                me->SetUInt32Value(UNIT_FIELD_BYTES_1, UNIT_STAND_STATE_STAND);
+                Talk(0);
+
+                uint32 mobId = me->GetEntry();
+                me->SetWalk(false);
+
+                switch (mobId)
                 {
-                    if ((CAST_PLR(caster)->GetQuestStatus(6624) == QUEST_STATUS_INCOMPLETE) || (CAST_PLR(caster)->GetQuestStatus(6622) == QUEST_STATUS_INCOMPLETE))
-                        if (DoctorGUID)
-                            if (Creature* doctor = Unit::GetCreature(*me, DoctorGUID))
-                                CAST_AI(npc_doctor::npc_doctorAI, doctor->AI())->PatientSaved(me, CAST_PLR(caster), Coord);
-
-                    //make not selectable
-                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-
-                    //stand up
-                    me->SetUInt32Value(UNIT_FIELD_BYTES_1, UNIT_STAND_STATE_STAND);
-                    Talk(0);
-
-                    uint32 mobId = me->GetEntry();
-                    me->SetWalk(false);
-
-                    switch (mobId)
-                    {
-                        case 12923:
-                        case 12924:
-                        case 12925:
-                            me->GetMotionMaster()->MovePoint(0, H_RUNTOX, H_RUNTOY, H_RUNTOZ);
-                            break;
-                        case 12936:
-                        case 12937:
-                        case 12938:
-                            me->GetMotionMaster()->MovePoint(0, A_RUNTOX, A_RUNTOY, A_RUNTOZ);
-                            break;
-                    }
+                    case 12923:
+                    case 12924:
+                    case 12925:
+                        me->GetMotionMaster()->MovePoint(0, H_RUNTOX, H_RUNTOY, H_RUNTOZ);
+                        break;
+                    case 12936:
+                    case 12937:
+                    case 12938:
+                        me->GetMotionMaster()->MovePoint(0, A_RUNTOX, A_RUNTOY, A_RUNTOZ);
+                        break;
                 }
             }
 
             void UpdateAI(uint32 diff) override
             {
-                if (tickTimer <= diff)
-                    tickTimer = 200;
-                else
+                // only the doctor's patients bleed: Twilight Highlands' lying soldiers (no doctor) stay as they are
+                if (saved || !DoctorGUID || !me->IsAlive())
+                    return;
+
+                if (tickTimer > diff)
                 {
                     tickTimer -= diff;
                     return;
                 }
+                tickTimer = TRIAGE_BLEED_TICK;
 
-                //lower HP on every world tick makes it a useful counter, not officlone though
-                if (me->IsAlive() && me->GetHealth() > 6)
-                    me->ModifyHealth(-5);
-
-                if (me->IsAlive() && me->GetHealth() <= 6)
+                // bleeding: a share of the health bar per tick, so the time to die does not depend on the scaled health
+                uint64 step = std::max<uint64>(1, me->GetMaxHealth() / TRIAGE_BLEED_TICKS_PER_MAX);
+                if (me->GetHealth() > step)
                 {
-                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                    me->setDeathState(JUST_DIED);
-
-                    if (DoctorGUID)
-                        if (Creature* doctor = Unit::GetCreature((*me), DoctorGUID))
-                            CAST_AI(npc_doctor::npc_doctorAI, doctor->AI())->PatientDied(Coord);
+                    me->ModifyHealth(-int64(step));
+                    return;
                 }
+
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                me->setDeathState(JUST_DIED);
+                me->DespawnOrUnsummon(2000);
+
+                if (npc_doctor::npc_doctorAI* doctorAI = GetDoctorAI())
+                    doctorAI->PatientDied(me->GetGUID());
             }
         };
 
@@ -1089,54 +1153,79 @@ class npc_injured_patient : public CreatureScript
 
 void npc_doctor::npc_doctorAI::UpdateAI(uint32 diff)
 {
-    if (Event && SummonPatientCount >= 20)
+    if (!Event)
+        return;
+
+    if (CheckTimer <= diff)
     {
-        Reset();
+        CheckTimer = TRIAGE_CHECK_INTERVAL;
+
+        // the event player gave up: abandoned or finished the quest, logged out, or left the doctor
+        Player* player = GetEventPlayer();
+        if (!player || !player->IsInWorld() || player->GetMapId() != me->GetMapId() || !player->IsWithinDistInMap(me, TRIAGE_LEASH_DISTANCE)
+            || player->GetQuestStatus(QuestId) != QUEST_STATUS_INCOMPLETE)
+        {
+            Reset();
+            return;
+        }
+
+        // a patient gone without being saved or reported dead bled out
+        std::vector<ObjectGuid> gone;
+        for (auto const& itr : Patients)
+        {
+            Creature* patient = ObjectAccessor::GetCreature(*me, itr.first);
+            if (!patient || !patient->IsInWorld() || !patient->IsAlive())
+                gone.push_back(itr.first);
+        }
+        for (ObjectGuid const& guid : gone)
+        {
+            PatientDied(guid);
+            if (!Event)
+                return;
+        }
+    }
+    else
+        CheckTimer -= diff;
+
+    if (SummonPatientTimer > diff)
+    {
+        SummonPatientTimer -= diff;
         return;
     }
+    SummonPatientTimer = TRIAGE_PATIENT_INTERVAL;
 
-    if (Event)
+    if (Coordinates.empty())
+        return;
+
+    std::vector<Location*>::iterator itr = Coordinates.begin() + rand() % Coordinates.size();
+    uint32 patientEntry = 0;
+
+    switch (me->GetEntry())
     {
-        if (SummonPatientTimer <= diff)
+        case DOCTOR_ALLIANCE:
+            patientEntry = AllianceSoldierId[rand() % 3];
+            break;
+        case DOCTOR_HORDE:
+            patientEntry = HordeSoldierId[rand() % 3];
+            break;
+        default:
+            TC_LOG_ERROR("scripts", "Invalid entry for Triage doctor. Please check your database");
+            return;
+    }
+
+    if (Location* point = *itr)
+    {
+        if (Creature* Patient = me->SummonCreature(patientEntry, point->x, point->y, point->z, point->o, TEMPSUMMON_TIMED_DESPAWN, TRIAGE_PATIENT_LIFETIME))
         {
-            if (Coordinates.empty())
-                return;
+            //303, this flag appear to be required for client side item->spell to work (TARGET_SINGLE_FRIEND)
+            Patient->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PVP_ATTACKABLE);
 
-            std::vector<Location*>::iterator itr = Coordinates.begin() + rand() % Coordinates.size();
-            uint32 patientEntry = 0;
+            if (npc_injured_patient::npc_injured_patientAI* patientAI = dynamic_cast<npc_injured_patient::npc_injured_patientAI*>(Patient->AI()))
+                patientAI->DoctorGUID = me->GetGUID();
 
-            switch (me->GetEntry())
-            {
-                case DOCTOR_ALLIANCE:
-                    patientEntry = AllianceSoldierId[rand() % 3];
-                    break;
-                case DOCTOR_HORDE:
-                    patientEntry = HordeSoldierId[rand() % 3];
-                    break;
-                default:
-                    TC_LOG_ERROR("scripts", "Invalid entry for Triage doctor. Please check your database");
-                    return;
-            }
-
-            if (Location* point = *itr)
-            {
-                if (Creature* Patient = me->SummonCreature(patientEntry, point->x, point->y, point->z, point->o, TEMPSUMMON_TIMED_DESPAWN, 60000))
-                {
-                    //303, this flag appear to be required for client side item->spell to work (TARGET_SINGLE_FRIEND)
-                    Patient->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PVP_ATTACKABLE);
-
-                    Patients.push_back(Patient->GetGUID());
-                    CAST_AI(npc_injured_patient::npc_injured_patientAI, Patient->AI())->DoctorGUID = me->GetGUID();
-                    CAST_AI(npc_injured_patient::npc_injured_patientAI, Patient->AI())->Coord = point;
-
-                    Coordinates.erase(itr);
-                }
-            }
-            SummonPatientTimer = 10000;
-            ++SummonPatientCount;
+            Patients[Patient->GetGUID()] = point;
+            Coordinates.erase(itr);
         }
-        else
-            SummonPatientTimer -= diff;
     }
 }
 
