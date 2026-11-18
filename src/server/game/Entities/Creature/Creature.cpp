@@ -2770,6 +2770,10 @@ void Creature::setDeathState(DeathState s)
         SetUInt32Value(UNIT_FIELD_NPC_FLAGS, cinfo->npcflag);
         SetUInt32Value(UNIT_FIELD_NPC_FLAGS2, cinfo->npcflag2);
         ClearUnitState(uint32(UNIT_STATE_ALL_STATE));
+        // The wipe above drops the root UpdateEntry gives a creature whose creature_template_movement or
+        // creature_movement_override is Rooted: put it back, as at create (pets never take it: Pet::Create skips UpdateEntry)
+        if (!isPet() && GetMovementTemplate().IsRooted())
+            SetControlled(true, UNIT_STATE_ROOT);
         SetMeleeDamageSchool(SpellSchools(cinfo->dmgschool));
         AddDelayedEvent(10, [this]() -> void
         {
