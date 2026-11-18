@@ -7081,7 +7081,8 @@ void Spell::EffectSendTaxi(SpellEffIndex effIndex)
     if (!unitTarget || !unitTarget->IsPlayer())
         return;
 
-    unitTarget->ToPlayer()->ActivateTaxiPathTo(m_spellInfo->GetEffect(effIndex, m_diffMode)->MiscValue, m_spellInfo->Id);
+    // a spell-sent flight (quest gryphons, wyverns, drakes...) is free on retail: no fare
+    unitTarget->ToPlayer()->ActivateTaxiPathTo(m_spellInfo->GetEffect(effIndex, m_diffMode)->MiscValue, m_spellInfo->Id, true);
 }
 
 void Spell::EffectPullTowards(SpellEffIndex effIndex)

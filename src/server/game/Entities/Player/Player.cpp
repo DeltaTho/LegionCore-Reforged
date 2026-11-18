@@ -28138,7 +28138,7 @@ void Player::RemovePetitionsAndSigns(ObjectGuid guid)
     CharacterDatabase.CommitTransaction(trans);
 }
 
-bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc /*= NULL*/, uint32 spellid /*= 0*/, uint32 preferredMountDisplay /*= 0*/)
+bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc /*= NULL*/, uint32 spellid /*= 0*/, uint32 preferredMountDisplay /*= 0*/, bool freeOfCharge /*= false*/)
 {
     if (nodes.size() < 2)
     {
@@ -28277,6 +28277,13 @@ bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc 
     if (npc)
         totalcost = (uint32)ceil(totalcost*GetReputationPriceDiscount(npc));
 
+    // a flight sent by a spell (SPELL_EFFECT_SEND_TAXI) or by a quest NPC's script costs nothing: only a flight master charges
+    if (freeOfCharge)
+    {
+        totalcost = 0;
+        firstcost = 0;
+    }
+
     if (money < totalcost)
     {
         GetSession()->SendActivateTaxiReply(ERR_TAXINOTENOUGHMONEY);
@@ -28363,7 +28370,7 @@ bool Player::ShortTaxiPathTo(TaxiNodesEntry const* from, TaxiNodesEntry const* t
     return true;
 }
 
-bool Player::ActivateTaxiPathTo(uint32 taxi_path_id, uint32 spellid /*= 0*/)
+bool Player::ActivateTaxiPathTo(uint32 taxi_path_id, uint32 spellid /*= 0*/, bool freeOfCharge /*= false*/)
 {
     TaxiPathEntry const* entry = sTaxiPathStore.LookupEntry(taxi_path_id);
     if (!entry)
@@ -28375,7 +28382,7 @@ bool Player::ActivateTaxiPathTo(uint32 taxi_path_id, uint32 spellid /*= 0*/)
     nodes[0] = entry->FromTaxiNode;
     nodes[1] = entry->ToTaxiNode;
 
-    return ActivateTaxiPathTo(nodes, NULL, spellid);
+    return ActivateTaxiPathTo(nodes, NULL, spellid, 0, freeOfCharge);
 }
 
 void Player::CleanupAfterTaxiFlight(bool zoneUpdate /*true*/)

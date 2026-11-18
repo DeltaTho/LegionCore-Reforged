@@ -2400,7 +2400,7 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                 {
                     case 32474: // Buffeting Winds of Susurrus
                         if (!onReapply && target->IsPlayer())
-                            target->ToPlayer()->ActivateTaxiPathTo(506, GetId());
+                            target->ToPlayer()->ActivateTaxiPathTo(506, GetId(), true);
                         break;
                     case 33572: // Gronn Lord's Grasp, becomes stoned
                         if (GetStackAmount() >= 5 && !target->HasAura(33652))

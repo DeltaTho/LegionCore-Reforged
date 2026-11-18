@@ -498,7 +498,7 @@ enum SMART_ACTION
     SMART_ACTION_ATTACK_START                       = 49,     //
     SMART_ACTION_SUMMON_GO                          = 50,     // GameObjectID, DespawnTime in ms,
     SMART_ACTION_KILL_UNIT                          = 51,     //
-    SMART_ACTION_ACTIVATE_TAXI                      = 52,     // TaxiID
+    SMART_ACTION_ACTIVATE_TAXI                      = 52,     // TaxiID, free (0 = the path's fare as at a flight master, 1 = no fare: a quest NPC's flight)
     SMART_ACTION_WP_START                           = 53,     // run/walk, pathID, canRepeat, quest, despawntime, reactState
     SMART_ACTION_WP_PAUSE                           = 54,     // time
     SMART_ACTION_WP_STOP                            = 55,     // despawnTime, quest, fail?
@@ -873,6 +873,7 @@ struct SmartAction
         struct
         {
             uint32 id;
+            uint32 freeFlight;
         } taxi;
 
         struct

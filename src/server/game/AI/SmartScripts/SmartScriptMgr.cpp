@@ -884,6 +884,11 @@ bool SmartAIMgr::IsEventValid(SmartScriptHolder& e)
                     TC_LOG_ERROR("sql.sql", "SmartAIMgr: Entry %ld SourceType %u Event %u Action %u uses invalid Taxi path ID %u, skipped.", e.entryOrGuid, e.GetScriptType(), e.event_id, e.GetActionType(), e.action.taxi.id);
                     return false;
                 }
+                if (e.action.taxi.freeFlight > 1)
+                {
+                    TC_LOG_ERROR("sql.sql", "SmartAIMgr: Entry %ld SourceType %u Event %u Action %u uses invalid free value %u (0 or 1), skipped.", e.entryOrGuid, e.GetScriptType(), e.event_id, e.GetActionType(), e.action.taxi.freeFlight);
+                    return false;
+                }
                 break;
             }
         case SMART_ACTION_RANDOM_EMOTE:
