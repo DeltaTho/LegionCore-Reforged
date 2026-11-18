@@ -853,6 +853,10 @@ bool Creature::UpdateEntry(uint32 entry, uint32 team, const CreatureData* data)
             SetPvP(false);
     }
 
+    // and the addon's PvP flag: TrinityCore reloads the whole addon here, Legion only at create, respawn and evade, so a
+    // creature transformed by UpdateEntry would lose the flag the faction rule just reset
+    ApplyAddonPvPFlag(GetCreatureAddon());
+
     // trigger creature is always not selectable and can not be attacked
     if (isTrigger())
         SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -3416,6 +3420,34 @@ CreatureAddon const* Creature::GetCreatureAddon() const
     return sObjectMgr->GetCreatureTemplateAddon(GetCreatureTemplate()->Entry);
 }
 
+// PvP state flag from the sniffed addon (TrinityCore 2237926c): bit 0x01 of bytes2 byte 1 only, added to the FactionTemplate
+// 0x800 flag of UpdateEntry and never cleared here. Not for a creature a player controls, owns or summoned: a pet, guardian
+// or charmed unit takes its player's flag (Unit::SetMinion, Unit::SetCharmedBy, Player::SetPvP) and a player's other
+// summons keep the faction rule. The summoner chain is followed a few steps, so the accessories of a vehicle a player
+// summoned (Vehicle::InstallAccessory summons them with the vehicle as summoner) are skipped too.
+void Creature::ApplyAddonPvPFlag(CreatureAddon const* addon)
+{
+    if (!addon || !((addon->bytes2 >> 8) & UNIT_BYTE2_FLAG_PVP))
+        return;
+
+    if (isCharmedOwnedByPlayerOrPlayer())
+        return;
+
+    Unit* unit = this;
+    for (uint8 depth = 0; depth < 4 && unit && unit->isSummon(); ++depth)
+    {
+        TempSummon* summon = unit->ToTempSummon();
+        if (summon->GetSummonerGUID().IsPlayer())
+            return;
+
+        unit = summon->GetSummoner();
+        if (unit && unit->isCharmedOwnedByPlayerOrPlayer())
+            return;
+    }
+
+    SetPvP(true);
+}
+
 //creature_addon table
 bool Creature::LoadCreaturesAddon(bool /*reload*/)
 {
@@ -3455,6 +3487,7 @@ bool Creature::LoadCreaturesAddon(bool /*reload*/)
 
         SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_SHEATH_STATE, uint8(cainfo->bytes2 & 0xFF));
         //SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, uint8((cainfo->bytes2 >> 8) & 0xFF));
+        ApplyAddonPvPFlag(cainfo);
         //SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, uint8((cainfo->bytes2 >> 16) & 0xFF));
         SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, 0);
         //SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_SHAPESHIFT_FORM, uint8((cainfo->bytes2 >> 24) & 0xFF));

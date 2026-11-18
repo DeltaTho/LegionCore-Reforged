@@ -554,6 +554,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
 
         bool Create(ObjectGuid::LowType guidlow, Map* map, uint32 phaseMask, uint32 Entry, int32 vehId, uint32 team, float x, float y, float z, float ang, const CreatureData* data = nullptr);
         bool LoadCreaturesAddon(bool reload = false);
+        void ApplyAddonPvPFlag(CreatureAddon const* addon);
         void SelectLevel(const CreatureTemplate* cInfo);
         void LoadEquipment(int8 id = 1, bool force=false);
         void SetSpawnHealth();
