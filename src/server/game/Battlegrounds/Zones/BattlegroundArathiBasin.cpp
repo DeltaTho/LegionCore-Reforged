@@ -361,6 +361,10 @@ void BattlegroundArathiBasin::EventPlayerClickedOnFlag(Player* source, GameObjec
 
     if (_capturePoints[i].Status == NODE_STATUS_ASSAULT)
     {
+        // every assault (neutral claim, contested re-assault, enemy-held base), never a defend:
+        // The Battle for Arathi Basin! 8105 / 8120 "X Assaulted"
+        source->KilledMonsterCredit(BG_AB_QUEST_CREDIT_BASE + i);
+
         UpdateWorldState(WorldStates::OCCOPIED_BASES_ALLIANCE, _GetCapturedNodesForTeam(TEAM_ALLIANCE));
         UpdateWorldState(WorldStates::OCCOPIED_BASES_HORDE, _GetCapturedNodesForTeam(TEAM_HORDE));
     }

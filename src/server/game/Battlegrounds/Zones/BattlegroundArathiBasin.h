@@ -88,6 +88,11 @@ enum BG_AB_BattlegroundNodes
     BG_AB_ALL_NODES_COUNT       = 7,                        // all nodes (dynamic and static)
 };
 
+enum BG_AB_QuestCredit
+{
+    BG_AB_QUEST_CREDIT_BASE     = 15001,                    // + node index: "Stable/Blacksmith/Farm/Lumber Mill/Mine Assaulted" markers
+};
+
 
 WorldStates const AbNodeStatesWS[BG_AB_DYNAMIC_NODES_COUNT][5] =
 {
