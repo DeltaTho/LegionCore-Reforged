@@ -22546,6 +22546,11 @@ void Unit::SetControlled(bool apply, UnitState state)
                 break;
             case UNIT_STATE_ROOT:
                 {
+                    // a creature set Rooted in its movement data stays rooted when a root aura ends, it leaves a vehicle or
+                    // a script unroots it (TC Unit.cpp:11287, AC Unit.cpp:15786, CPP Unit.cpp:10997)
+                    if (IsCreature() && ToCreature()->IsRootedByMovementTemplate())
+                        return;
+
                     if (HasAuraType(SPELL_AURA_MOD_ROOT) || HasAuraType(SPELL_AURA_MOD_ROOTED) || GetVehicle())
                         return;
 

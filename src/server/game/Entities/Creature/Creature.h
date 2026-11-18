@@ -572,6 +572,9 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         bool isGuard() const { return (GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_GUARD) != 0; }
 
         CreatureMovementData const& GetMovementTemplate() const;
+        // Rooted in creature_template_movement / creature_movement_override: rooted at create and respawn and never freed
+        // (pets excluded: Pet::Create skips UpdateEntry, so they never take this root)
+        bool IsRootedByMovementTemplate() const { return !isPet() && GetMovementTemplate().IsRooted(); }
         // Replaces the db flight movement until the next load, for creatures that only fly part of the time
         void SetFlightMovement(CreatureFlightMovementType flight);
         bool CanWalk() const { return GetMovementTemplate().IsGroundAllowed(); }

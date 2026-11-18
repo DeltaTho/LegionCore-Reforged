@@ -1865,12 +1865,20 @@ void Spell::EffectTriggerRitualOfSummoning(SpellEffIndex effIndex)
     m_caster->CastSpell(static_cast<Unit*>(nullptr), spellInfo, false);
 }
 
+// A creature set Rooted in its movement data is not jumped or pulled by spell effects, as knockback already skips a rooted
+// target: Death Grip makes its target cast a triggered jump, which skips the cast's root check.
+static bool IsRootedByMovementTemplate(Unit const* unit)
+{
+    Creature const* creature = unit->ToCreature();
+    return creature && creature->IsRootedByMovementTemplate();
+}
+
 void Spell::EffectJump(SpellEffIndex effIndex)
 {
     if (effectHandleMode != SPELL_EFFECT_HANDLE_LAUNCH_TARGET)
         return;
 
-    if (m_caster->isInFlight())
+    if (m_caster->isInFlight() || IsRootedByMovementTemplate(m_caster))
         return;
 
     if (!unitTarget || m_caster == unitTarget)
@@ -1926,7 +1934,7 @@ void Spell::EffectJumpDest(SpellEffIndex effIndex)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_LAUNCH)
         return;
 
-    if (m_caster->isInFlight())
+    if (m_caster->isInFlight() || IsRootedByMovementTemplate(m_caster))
         return;
 
     if (!m_targets.HasDst())
@@ -7090,7 +7098,7 @@ void Spell::EffectPullTowards(SpellEffIndex effIndex)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT_TARGET)
         return;
 
-    if (!unitTarget)
+    if (!unitTarget || IsRootedByMovementTemplate(unitTarget))
         return;
 
     auto speedZ = static_cast<float>(m_spellInfo->GetEffect(effIndex, m_diffMode)->CalcValue() / 10);
