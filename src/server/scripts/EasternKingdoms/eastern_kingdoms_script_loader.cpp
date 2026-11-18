@@ -252,6 +252,8 @@ void AddSC_hillsbrad_headland();
 void AddSC_hillsbrad_durnholde();
 void AddSC_hillsbrad_brazie();
 void AddSC_hinterlands();
+void AddSC_hinterlands_shadra();
+void AddSC_hinterlands_sharpbeak();
 void AddSC_ironforge();
 void AddSC_isle_of_queldanas();
 void AddSC_loch_modan();
@@ -510,6 +512,8 @@ void AddEasternKingdomsScripts()
     AddSC_hillsbrad_durnholde();
     AddSC_hillsbrad_brazie();
     AddSC_hinterlands();
+    AddSC_hinterlands_shadra();
+    AddSC_hinterlands_sharpbeak();
     AddSC_ironforge();
     AddSC_isle_of_queldanas();
     AddSC_loch_modan();
