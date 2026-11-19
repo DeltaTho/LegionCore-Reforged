@@ -138,9 +138,177 @@ class spell_wpl_opengut_cleave : public SpellScript
     }
 };
 
+/*######
+## The Endless Flow (26922 Horde, 27161 Alliance): the burning bone piles raise Stickbone Berserkers
+######*/
+
+enum EndlessFlow
+{
+    NPC_STICKBONE_BERSERKER                     = 44329,
+
+    SPELL_HAND_GRENADE                          = 83108,    // the quests' grenades 60678 / 60849
+    SPELL_SUMMON_STICKBONE_BERSERKER_MISSILE    = 82875,    // random spot near the caster, triggers 82861 (summon 44329, 40 s)
+    SPELL_ENDLESS_FLOW_KILL_CREDIT              = 83109     // credit 44360 to players around, kills berserkers around (conditions)
+};
+
+// The pile is on the tower's ground floor: only players this close make it raise berserkers (every static berserker the sniff
+// caught at the two towers stood within this range of its pile)
+float const AnimusPlayerRange                   = 40.0f;
+// "the bones spew them at a rate of about 1 every second until there are 15 or 20 there" (Wowhead, The Endless Flow 27161)
+size_t const AnimusMaxBerserkers                = 15;
+uint32 const AnimusRaiseInterval                = 1 * IN_MILLISECONDS;
+uint32 const AnimusDespawnDelay                 = 2 * IN_MILLISECONDS;  // the burning Shadowflame State shows before it goes
+uint32 const BerserkerMissileFlightMs           = 4 * IN_MILLISECONDS;  // 82875 flies at 5 yd/s over a few yards
+
+// Drops berserkers that are gone or dead and missiles that never summoned
+static void PruneBerserkers(Creature* me, GuidSet& berserkers, std::vector<uint32>& missiles, bool outOfCombatTimer)
+{
+    for (auto itr = berserkers.begin(); itr != berserkers.end();)
+    {
+        Creature* berserker = ObjectAccessor::GetCreature(*me, *itr);
+        if (!berserker || !berserker->IsInWorld() || !berserker->IsAlive())
+        {
+            itr = berserkers.erase(itr);
+            continue;
+        }
+
+        // 82861's summons get a 40 s TEMPSUMMON_TIMED_DESPAWN that also runs in a fight; it is set after JustSummoned
+        // (WorldObject::SummonCreature), so it is changed here: TIMED_OR_DEAD_DESPAWN restarts the timer while they fight
+        if (outOfCombatTimer)
+            if (TempSummon* summon = berserker->ToTempSummon())
+                summon->SetTempSummonType(TEMPSUMMON_TIMED_OR_DEAD_DESPAWN);
+        ++itr;
+    }
+
+    uint32 const now = getMSTime();
+    while (!missiles.empty() && getMSTimeDiff(missiles.front(), now) > BerserkerMissileFlightMs)
+        missiles.erase(missiles.begin());
+}
+
+// 44360 - Scourge Bone Animus Bunny
+// The burning bone pile on the ground floor of each Andorhal tower. While a player is near, it raises a Stickbone Berserker
+// about every second until 15 of its own stand; a killed one is replaced at once ("they respawn immediately after you kill
+// them"). A Hand Grenade on the pile destroys it: Legion's two SmartAI rows of the pile still run (kill credit 44360 to the
+// thrower, Shadowflame State 82880), 83109 gives the credit to the players around and kills the berserkers near it ("Any
+// skellies hitting you when you do that die with it"), the idle berserkers go with it, and it is back after its respawn time
+// (15 s: "The respawn on the bone pile is about 15 seconds").
+struct npc_wpl_scourge_bone_animus : public SmartAI
+{
+    explicit npc_wpl_scourge_bone_animus(Creature* creature) : SmartAI(creature) { }
+
+    // Also called when the pile comes back (Creature::Respawn)
+    void Reset() override
+    {
+        SmartAI::Reset();
+        _destroyed = false;
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        SmartAI::JustSummoned(summon);
+
+        if (summon->GetEntry() != NPC_STICKBONE_BERSERKER)
+            return;
+
+        _berserkers.insert(summon->GetGUID());
+        if (!_missiles.empty())
+            _missiles.erase(_missiles.begin());
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* killer) override
+    {
+        SmartAI::SummonedCreatureDies(summon, killer);
+        _berserkers.erase(summon->GetGUID());
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        SmartAI::SummonedCreatureDespawn(summon);
+        _berserkers.erase(summon->GetGUID());
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        // Legion's rows: the thrower's credit and the Shadowflame State
+        SmartAI::SpellHit(caster, spell);
+
+        if (!caster || spell->Id != SPELL_HAND_GRENADE || _destroyed || !me->IsAlive() || !me->IsInWorld())
+            return;
+        _destroyed = true;
+
+        // The credit for the players around and the end of the berserkers around (83109's conditions: players only for the
+        // credit, Stickbone Berserkers only for the instakill)
+        DoCast(me, SPELL_ENDLESS_FLOW_KILL_CREDIT, true);
+
+        // The idle berserkers go with their pile; those in a fight stay until killed or until their 40 s run out after the
+        // fight, and stay counted (the pile comes back as the same creature and must not raise 15 more beside them).
+        // Swapped out first: each unsummon calls SummonedCreatureDespawn, which edits the set
+        GuidSet berserkers;
+        berserkers.swap(_berserkers);
+        _missiles.clear();
+
+        GuidSet fighting;
+        for (ObjectGuid const& guid : berserkers)
+            if (Creature* berserker = ObjectAccessor::GetCreature(*me, guid))
+                if (berserker->IsAlive())
+                {
+                    if (berserker->isInCombat())
+                        fighting.insert(guid);
+                    else
+                        berserker->DespawnOrUnsummon();
+                }
+        _berserkers.insert(fighting.begin(), fighting.end());
+
+        // Gone after the Shadowflame State has shown for a moment, back its spawntimesecs later (passed explicitly: a plain
+        // despawn of a living creature adds the corpse delay, Creature::setDeathState)
+        _raiseTimer = AnimusRaiseInterval;
+        me->DespawnOrUnsummon(AnimusDespawnDelay, Seconds(std::max<uint32>(me->GetRespawnDelay(), 1)));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        SmartAI::UpdateAI(diff);
+
+        if (!me->IsAlive() || _destroyed)
+            return;
+
+        if (_raiseTimer > diff)
+        {
+            _raiseTimer -= diff;
+            return;
+        }
+        _raiseTimer = AnimusRaiseInterval;
+
+        PruneBerserkers(me, _berserkers, _missiles, true);
+        if (_berserkers.size() + _missiles.size() < AnimusMaxBerserkers && PlayerNearby())
+        {
+            DoCast(me, SPELL_SUMMON_STICKBONE_BERSERKER_MISSILE, true);
+            _missiles.push_back(getMSTime());
+        }
+    }
+
+private:
+    // A living, non-GM player who sees the pile (phase 259) and stands near it
+    bool PlayerNearby() const
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, AnimusPlayerRange);
+        for (Player* player : players)
+            if (player->IsAlive() && !player->isGameMaster() && player->InSamePhase(me))
+                return true;
+        return false;
+    }
+
+    GuidSet _berserkers;
+    std::vector<uint32> _missiles;
+    uint32 _raiseTimer = AnimusRaiseInterval;
+    bool _destroyed = false;
+};
+
 void AddSC_wpl_andorhal_first()
 {
     RegisterCreatureAI(npc_wpl_andorhal_sparring);
     RegisterCreatureAI(npc_wpl_opengut_behemoth);
     RegisterSpellScript(spell_wpl_opengut_cleave);
+    RegisterCreatureAI(npc_wpl_scourge_bone_animus);
 }
