@@ -286,12 +286,13 @@ int32 CreatureTemplate::GetRandomValidModelId() const
     if (Modelid[3])
         modelIDs[c++] = Modelid[3];
 
-    // 1126 (an infernal) is Blizzard's placeholder beside the real model of invisible bunnies, never picked there
+    // 1126 (an infernal) is Blizzard's placeholder beside the real model of invisible bunnies, never picked there;
+    // 22903 likewise (sniffed creature_template_model lists it with Probability 0 beside the real model)
     if (c > 1)
     {
         uint8 kept = 0;
         for (uint8 i = 0; i < c; ++i)
-            if (modelIDs[i] != 1126)
+            if (modelIDs[i] != 1126 && modelIDs[i] != 22903)
                 modelIDs[kept++] = modelIDs[i];
         if (kept)
             c = kept;
