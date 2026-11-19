@@ -37,15 +37,20 @@ namespace WplMenders
     {
         NPC_ZENKIKI_DRUID                   = 44269,    // 26953, 26954 (Escorting Zen'Kiki 83456)
         NPC_ZENKIKI_CULTISTS                = 44904,    // 26955 (Escorting Zen'Kiki 83819)
+        NPC_DISEASED_HAWK                   = 44481,
 
         SPELL_ESCORTING_ZENKIKI_DRUID       = 83456,
         SPELL_ESCORTING_ZENKIKI_CULTISTS    = 83819,
+        SPELL_DISEASED_SPIT                 = 81236,
+
+        SAY_ZENKIKI_POKED                   = 13,       // creature_text 44269 group 13 (2026_11_20_67)
 
         AREA_MENDERS_STEAD                  = 5367
     };
 
     float const ZenKikiCatchUpDistance  = 60.0f;
     float const ZenKikiAssistDistance   = 50.0f;
+    float const WrathPullRange          = 60.0f;        // 83541's range
 
     uint32 ZenKikiEntryForSpell(uint32 spellId)
     {
@@ -91,6 +96,11 @@ namespace WplMenders
         return nullptr;
     }
 
+    bool IsPullableHawk(Creature* hawk)
+    {
+        return hawk && hawk->GetEntry() == NPC_DISEASED_HAWK && hawk->IsAlive() && !hawk->isInCombat() && !hawk->IsInEvadeMode()
+            && hawk->IsAIEnabled && hawk->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+    }
 }
 
 using namespace WplMenders;
@@ -291,9 +301,156 @@ private:
     uint32 _assistTimer = 1 * IN_MILLISECONDS;
 };
 
+// 44481 - Diseased Hawk (A Different Approach 26954)
+// The hawks circle the hill immune to players (both TDBs: unit_flags 0x100) until Zen'Kiki's Wrath pulls one down (Wowhead: "you
+// can't tame or attack them unless he pulls them down"). Legion before: no AIName (AggressorAI from the AI selector, casting its
+// creature_template_spell Diseased Spit), unit_flags 0: the hawks dived on everyone on the hilltop and could be fought and tamed
+// without Zen'Kiki. In Legion IMMUNE_TO_PC stops players hitting the hawk but not the hawk attacking players (Creature::
+// canStartAttack checks only IMMUNE_TO_NPC) and combat drops the flag (Unit::SetInCombatState). So while flagged the hawk ignores
+// players and their companions by sight and by any other AttackStart; it is defensive (Creature::CanAssistTo needs aggressive)
+// and calls no help. Reset() sets the flag again: it runs in every evade (CreatureAI::_EnterEvadeMode) and at respawn (respawn
+// itself keeps runtime unit flags).
+// Diseased Spit as in the TDB: 5-8 s into the fight, then every 12-15 s on its target.
+struct npc_wpl_diseased_hawk : public ScriptedAI
+{
+    explicit npc_wpl_diseased_hawk(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _spitTimer = 0;
+        me->SetReactState(REACT_DEFENSIVE);
+        if (!me->isInCombat())
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+    }
+
+    bool IsImmuneToPlayers() const
+    {
+        return me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (IsImmuneToPlayers())
+            return;
+
+        ScriptedAI::MoveInLineOfSight(who);
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!who || (IsImmuneToPlayers() && who->GetCharmerOrOwnerPlayerOrPlayerItself()))
+            return;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        me->SetNoCallAssistance(true);
+        _spitTimer = urand(5 * IN_MILLISECONDS, 8 * IN_MILLISECONDS);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        // AttackStop clears it (Feign Death, Vanish), and the next Attack would call the other hawks
+        me->SetNoCallAssistance(true);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_spitTimer <= diff)
+        {
+            DoCastVictim(SPELL_DISEASED_SPIT);
+            _spitTimer = urand(12 * IN_MILLISECONDS, 15 * IN_MILLISECONDS);
+        }
+        else
+            _spitTimer -= diff;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    uint32 _spitTimer = 0;
+};
+
+// 83541 - Wrath (Zen'Kiki 44269's spellclick row on A Different Approach 26954)
+// A dummy aura on the nearest Diseased Hawk (TARGET_UNIT_NEARBY_ENTRY, 60 yd; the source-13 condition names the hawk). Checked in
+// Legion's code (U2): with an implicit-target condition the nearby search keeps whatever passes the condition
+// (WorldObjectSpellTargetCheck returns the condition result; CheckTarget's is unused) and AddUnitTarget skips the validity check;
+// the spell is positive and IGNORE_HIT_RESULT, so it hits the hostile IMMUNE_TO_PC hawk without starting combat. Now: the nearest
+// hawk still circling (not one already fighting) is pulled at the player who clicked and tapped by him (Wowhead: "Even if you are
+// in Stealth, when Zen'Kiki casts Wrath on a bird, the bird will attack you"); Zen'Kiki answers each poke (BroadcastText
+// 44952-44954).
+class spell_wpl_zenkiki_wrath : public SpellScript
+{
+    PrepareSpellScript(spell_wpl_zenkiki_wrath);
+
+    Player* GetClicker() const
+    {
+        Unit* caster = GetCaster();
+        return caster ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    }
+
+    void HandleCast()
+    {
+        if (Creature* zenkiki = GetCaster()->ToCreature())
+            if (zenkiki->IsAIEnabled)
+                if (Player* player = GetClicker())
+                    zenkiki->AI()->Talk(SAY_ZENKIKI_POKED, player->GetGUID());
+    }
+
+    void SelectHawk(WorldObject*& target)
+    {
+        Creature* chosen = target ? target->ToCreature() : nullptr;
+        if (IsPullableHawk(chosen))
+            return;
+
+        Unit* caster = GetCaster();
+        std::list<Creature*> hawks;
+        caster->GetCreatureListWithEntryInGrid(hawks, NPC_DISEASED_HAWK, WrathPullRange);
+        Creature* nearest = nullptr;
+        for (Creature* hawk : hawks)
+            if (IsPullableHawk(hawk) && (!nearest || caster->GetDistance(hawk) < caster->GetDistance(nearest)))
+                nearest = hawk;
+
+        if (nearest)
+            target = nearest;
+    }
+
+    void HandleHit(SpellEffIndex /*effIndex*/)
+    {
+        Creature* hawk = GetHitCreature();
+        Player* player = GetClicker();
+        // An evading hawk is out of combat but refuses to attack: it would keep the flag off for good
+        if (!IsPullableHawk(hawk) || !player || !player->IsAlive() || !player->IsInWorld())
+            return;
+
+        hawk->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+        hawk->SetNoCallAssistance(true);
+        hawk->SetNoSearchAssistance(true);
+        hawk->SetLootRecipient(player);
+        hawk->AI()->AttackStart(player);
+
+        if (!hawk->isInCombat())
+            hawk->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+    }
+
+    void Register() override
+    {
+        OnCast += SpellCastFn(spell_wpl_zenkiki_wrath::HandleCast);
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_zenkiki_wrath::SelectHawk, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_wpl_zenkiki_wrath::HandleHit, EFFECT_0, SPELL_EFFECT_APPLY_AURA);
+    }
+};
+
 void AddSC_wpl_menders()
 {
     RegisterAuraScript(spell_wpl_escorting_zenkiki);
     RegisterSpellScript(spell_wpl_escorting_zenkiki_summon);
     RegisterCreatureAI(npc_wpl_zenkiki_escort);
+    RegisterCreatureAI(npc_wpl_diseased_hawk);
+    RegisterSpellScript(spell_wpl_zenkiki_wrath);
 }
