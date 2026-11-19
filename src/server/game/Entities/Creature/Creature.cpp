@@ -1750,9 +1750,9 @@ void Creature::SetLootRecipient(Unit* unit)
         return;
     }
 
-    if (!unit->IsPlayer() && !unit->IsVehicle())
-        return;
-
+    // a pet, guardian, totem or charmed unit taps for the player who owns or controls it, as AzerothCore does (no player or
+    // vehicle check here): ignoring them left a creature only a pet had hit untapped, so the owner got no experience
+    // (Player::GiveXP) and no skinning, and anyone else could take the tap
     Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
     if (!player)                                             // normal creature, no player involved
         return;

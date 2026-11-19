@@ -1150,17 +1150,32 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                 if (!targets)
                     break;
 
+                // the players of the list, so that a pet in the same list (threat list, victim and owner) credits its owner once
+                GuidSet credited;
+                for (WorldObject* target : *targets)
+                    if (IsPlayer(target))
+                        credited.insert(target->GetGUID());
+
                 for (ObjectList::const_iterator itr = targets->begin(); itr != targets->end(); ++itr)
                 {
                     // Special handling for vehicles
-                    if (IsUnit(*itr))
-                        if (Vehicle* vehicle = (*itr)->ToUnit()->GetVehicleKit())
-                            for (auto& Seat : vehicle->Seats)
-                                if (Player* player2 = ObjectAccessor::FindPlayer(Seat.second.Passenger.Guid))
-                                    player2->RewardPlayerAndGroupAtEvent(e.action.killedMonster.creature, player2);
+                    Vehicle* vehicle = IsUnit(*itr) ? (*itr)->ToUnit()->GetVehicleKit() : nullptr;
+                    if (vehicle)
+                        for (auto& Seat : vehicle->Seats)
+                            if (Player* player2 = ObjectAccessor::FindPlayer(Seat.second.Passenger.Guid))
+                                player2->RewardPlayerAndGroupAtEvent(e.action.killedMonster.creature, player2);
 
                     if (!IsPlayer(*itr))
+                    {
+                        // A pet, guardian or charmed unit (the invoker is the hunter's pet when it engaged first, the victim
+                        // is the pet tanking): the credit goes to the player who owns or controls it, as AzerothCore does
+                        // (SmartScript.cpp, SMART_ACTION_CALL_KILLEDMONSTER, GetCharmerOrOwnerPlayerOrPlayerItself)
+                        if (!vehicle && (*itr)->IsCreature())
+                            if (Player* owner = (*itr)->ToUnit()->GetCharmerOrOwnerPlayerOrPlayerItself())
+                                if (credited.insert(owner->GetGUID()).second)
+                                    owner->RewardPlayerAndGroupAtEvent(e.action.killedMonster.creature, owner);
                         continue;
+                    }
 
                     (*itr)->ToPlayer()->RewardPlayerAndGroupAtEvent(e.action.killedMonster.creature, (*itr)->ToPlayer());
                     TC_LOG_DEBUG("scripts.ai", "SmartScript::ProcessAction: SMART_ACTION_CALL_KILLEDMONSTER: Player %u, Killcredit: %u",
