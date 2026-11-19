@@ -425,11 +425,12 @@ public:
     }
 };
 
-// 45472 Parachute
+// 45472 Parachute (buff 44795), 85882 Parachute (the Argent Parachutes of Eastern Plaguelands, buff 85883)
+// "A portable parachute, automatically activates when the caster begins falling": effect 0 is a periodic dummy whose base
+// points name the parachute buff; once the player falls, the buff replaces this aura.
 enum ParachuteSpells
 {
     SPELL_PARACHUTE         = 45472,
-    SPELL_PARACHUTE_BUFF    = 44795,
 };
 
 class spell_gen_parachute : public SpellScriptLoader
@@ -441,11 +442,10 @@ class spell_gen_parachute : public SpellScriptLoader
         {
             PrepareAuraScript(spell_gen_parachute_AuraScript);
 
-            bool Validate(SpellInfo const* /*spell*/) override
+            bool Validate(SpellInfo const* spellInfo) override
             {
-                if (!sSpellMgr->GetSpellInfo(SPELL_PARACHUTE) || !sSpellMgr->GetSpellInfo(SPELL_PARACHUTE_BUFF))
-                    return false;
-                return true;
+                int32 buffId = spellInfo->Effects[EFFECT_0]->BasePoints;
+                return buffId > 0 && sSpellMgr->GetSpellInfo(uint32(buffId));
             }
 
             void HandleEffectPeriodic(AuraEffect const* /*aurEff*/)
@@ -454,10 +454,13 @@ class spell_gen_parachute : public SpellScriptLoader
                 {
                     if (target->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_FALLING_FAR))
                     {
-                        target->RemoveAurasDueToSpell(SPELL_PARACHUTE);
-                        target->CastSpell(target, SPELL_PARACHUTE_BUFF, true);
+                        uint32 buffId = uint32(GetSpellInfo()->Effects[EFFECT_0]->BasePoints);
+                        target->RemoveAurasDueToSpell(GetId());
+                        target->CastSpell(target, buffId, true);
                     }
-                    else if (target->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT)) // If we on land
+                    // 45472 only: the Argent Parachutes (85882) are taken a few yards from the tower's edge and last 5 s, so
+                    // walking to the edge must not take them away
+                    else if (GetId() == SPELL_PARACHUTE && target->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT)) // If we on land
                         target->RemoveAurasDueToSpell(SPELL_PARACHUTE);
                 }
             }
