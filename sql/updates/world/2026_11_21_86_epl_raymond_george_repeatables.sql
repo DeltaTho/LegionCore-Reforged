@@ -1,0 +1,18 @@
+-- Eastern Plaguelands, Light's Hope Chapel: Lord Raymond George 49856's two Argent Dawn quests, 28755 Annals of the Silver Hand
+-- and 28756 Aberrations of Bone, become repeatable, are offered only once Argent Call: The Trial of the Crypt 27464 is handed in,
+-- and are not offered at maximum Argent Dawn reputation.
+-- Sourced (Wowhead comments on quests 28755 and 28756 and NPC 49856):
+--  * Repeatable, not daily: "2000 argent dawn rep, repeatable." (28755, 2010-11-27 [+31]); "PICK UP THE QUEST AGAIN after
+--    turning it in each time" (28755, [+28]); "the quests he gives out are not daily, but are repeatable" (49856, [+12]); still
+--    farmed repeatedly in 2014 ("if, like me you repeatedly do this quest to farm rep for Argent Dawn", 28755, 2014-08-04).
+--  * After the Trial of the Crypt: 28755 / 28756 2011-03-19 [+55] / [+89]; 49856 2010-12-06 [+56] and its reply [+4].
+--  * Not at maximum Argent Dawn: 28756 2010-12-23 [+28]; 28755 reply [+18] ("Exalted (999/1000) ... now 874/1000 Exalted and
+--    I'm able to pick up these quests").
+-- Ours: the numbers. SpecialFlags 1 (QUEST_SPECIAL_FLAGS_REPEATABLE, Quest::IsRepeatable); PrevQuestID 27464 (rewarded;
+-- Player::SatisfyQuestPreviousQuest); RequiredMaxRepFaction 529 / RequiredMaxRepValue 42999 (Player::SatisfyQuestReputation
+-- refuses at standing >= the value; 42999 = Reputation_Cap, Exalted 999/1000). The reward stays 1000 Argent Dawn per turn-in
+-- (RewardFactionValue1 8), as the user ruled on MoP (2026-11-15, report 25).
+-- Legion rows overwritten: quest_template_addon 28755, 28756 (all-zero rows): PrevQuestID, RequiredMaxRepFaction,
+-- RequiredMaxRepValue, SpecialFlags.
+-- Ported-from: MoP 5.4.8 d545f6d3.
+UPDATE `quest_template_addon` SET `PrevQuestID`=27464, `RequiredMaxRepFaction`=529, `RequiredMaxRepValue`=42999, `SpecialFlags`=`SpecialFlags`|1 WHERE `ID` IN (28755,28756);
