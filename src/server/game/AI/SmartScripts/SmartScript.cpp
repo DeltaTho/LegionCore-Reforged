@@ -1029,9 +1029,19 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
         {
             if (!unit)
                 break;
-            if (IsPlayer(unit) && GetBaseObject())
+
+            // the group credit is given around the script's object; an areatrigger script has none (GetBaseObject is null), so
+            // there it is given around the player who stepped in, as CALL_KILLEDMONSTER credits him (the trigger branch).
+            // Without this an areatrigger row credited nobody.
+            WorldObject* source = GetBaseObject();
+            if (!source && trigger)
+                source = unit;
+            if (!source)
+                break;
+
+            if (IsPlayer(unit))
             {
-                unit->ToPlayer()->GroupEventHappens(e.action.quest.quest, GetBaseObject());
+                unit->ToPlayer()->GroupEventHappens(e.action.quest.quest, source);
                 TC_LOG_DEBUG("scripts.ai", "SmartScript::ProcessAction: SMART_ACTION_CALL_GROUPEVENTHAPPENS: Player %u, group credit for quest %u",
                     unit->GetGUIDLow(), e.action.quest.quest);
             }
@@ -1039,7 +1049,7 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
             if (Vehicle* vehicle = unit->GetVehicleKit())
                 for (auto& Seat : vehicle->Seats)
                     if (Player* player = ObjectAccessor::FindPlayer(Seat.second.Passenger.Guid))
-                        player->GroupEventHappens(e.action.quest.quest, GetBaseObject());
+                        player->GroupEventHappens(e.action.quest.quest, source);
             break;
         }
         case SMART_ACTION_REMOVEAURASFROMSPELL:
