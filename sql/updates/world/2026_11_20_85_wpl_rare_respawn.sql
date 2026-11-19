@@ -1,0 +1,13 @@
+-- Western Plaguelands: each of the zone's seven rares comes back 8 hours after a kill, not two or three minutes.
+-- Legion: every rare spawn of zone 28 (Classification 4; none rare-elite) is once, unpooled: Scarlet Interrogator 1838
+-- (137662, Dalson's Farm), Scarlet High Clerist 1839 (137557, Charred Outpost), Foulmane 1847 (344302, Sorrow Hill
+-- Crypt), Lord Maldazzar 1848 (138387, Malicia's Outpost), Dreadwhisper 1849 (138357, Gahrron's Withering), Scarlet Smith
+-- 1885 (138214, Redpine Dell) and Parasitus 51029 (344303, Darrowmere Lake), at 120 s (180 s for 344302/344303): the generic timers of
+-- ordinary mobs, left where nobody set one.
+-- Respawn: 8 h (28800 s), the user's ruling of 2026-11-18, as for the Hinterlands rares (2026_11_19_63). No measured Legion or
+-- retail value exists (a sniff cannot measure it). TDB 4.4.2 and 12.1.0 have 120 on 1838/1839/1848/1849/1885 (the column
+-- default, VerifiedBuild 0: no value); AzerothCore 43200-86400 on five of them at their pre-Cataclysm spots; MoP's mop_world 28800 on all six
+-- it spawns. Ours: the exact value.
+-- Legion rows overwritten: creature.spawntimesecs of the seven spawns above (120 or 180 -> 28800), for the reason above.
+-- Kept: their spots and everything else.
+UPDATE `creature` SET `spawntimesecs`=28800 WHERE (`guid`,`id`) IN ((137662,1838),(137557,1839),(344302,1847),(138387,1848),(138357,1849),(138214,1885),(344303,51029));
