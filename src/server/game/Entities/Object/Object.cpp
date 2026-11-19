@@ -21,6 +21,7 @@
 #include "ChatPackets.h"
 #include "Common.h"
 #include "Creature.h"
+#include "DB2Stores.h"
 #include "GameObjectPackets.h"
 #include "Garrison.h"
 #include "GridNotifiers.h"
@@ -1578,7 +1579,7 @@ void Object::ResetMap()
     m_currMap = nullptr;
 }
 
-WorldObject::WorldObject(bool isWorldObject): LastUsedScriptID(0), m_transport(nullptr), m_name(""), m_isActive(false), m_isWorldObject(isWorldObject), m_zoneScript(nullptr), m_InstanceId(0), m_phaseMask(PHASEMASK_NORMAL), m_ignorePhaseIdCheck(false)
+WorldObject::WorldObject(bool isWorldObject): LastUsedScriptID(0), m_transport(nullptr), m_name(""), m_isActive(false), m_isWorldObject(isWorldObject), m_zoneScript(nullptr), m_InstanceId(0), m_phaseMask(PHASEMASK_NORMAL), m_onlyCosmeticPhases(false), m_phasesFromPlayer(false), m_ignorePhaseIdCheck(false)
 {
     m_serverSideVisibility.SetValue(SERVERSIDE_VISIBILITY_GHOST, GHOST_VISIBILITY_ALIVE | GHOST_VISIBILITY_GHOST);
     m_serverSideVisibilityDetect.SetValue(SERVERSIDE_VISIBILITY_GHOST, GHOST_VISIBILITY_ALIVE);
@@ -1747,6 +1748,8 @@ void WorldObject::CleanupsBeforeDelete(bool /*finalCleanup*/)
 
     m_phaseId.clear();
     m_phaseBit.clear();
+    m_onlyCosmeticPhases = false;
+    m_phasesFromPlayer = false;
     _terrainSwaps.clear();
     _worldMapAreaSwaps.clear();
     _visibilityPlayerList.clear();
@@ -3068,6 +3071,7 @@ GameObject* WorldObject::SummonGameObject(uint32 entry, float x, float y, float 
         return nullptr;
     }
     go->SetPhaseId(GetPhases(), false);
+    go->InheritPhasesFrom(this);
     go->SetTratsport(GetTransport());
     go->SetRespawnTime(respawnTime);
 
@@ -3923,7 +3927,15 @@ ObjectGuid WorldObject::GetTransGUID() const
 //! if some has ignorePhase id - see each.
 bool WorldObject::InSamePhaseId(std::set<uint32> const& phase, bool otherUsePlayerPhasingRules) const
 {
+    return InSamePhaseId(phase, otherUsePlayerPhasingRules, phase.empty());
+}
+
+// "Unphased" is TrinityCore's PhaseShiftFlags::Unphased (PhaseShift::CanSee): an object with no phase id, or one whose phases
+// came from a player and are all Cosmetic, counts as unphased for this check; its phase ids still match those of others.
+bool WorldObject::InSamePhaseId(std::set<uint32> const& phase, bool otherUsePlayerPhasingRules, bool otherPhaseUnphased) const
+{
     bool usePlayerPhasingRules = UsesPlayerPhasingRules(this);
+    bool phaseUnphased = IsPhaseUnphased();
 
     if (IgnorePhaseId())
         return true;
@@ -3931,13 +3943,13 @@ bool WorldObject::InSamePhaseId(std::set<uint32> const& phase, bool otherUsePlay
     if (usePlayerPhasingRules && otherUsePlayerPhasingRules)
         return true;
 
-    if (phase.empty() && m_phaseId.empty())
+    if (otherPhaseUnphased && phaseUnphased)
         return true;
 
-    if (usePlayerPhasingRules && phase.empty())
+    if (usePlayerPhasingRules && otherPhaseUnphased)
         return true;
 
-    if (otherUsePlayerPhasingRules && m_phaseId.empty())
+    if (otherUsePlayerPhasingRules && phaseUnphased)
         return true;
 
     // A phase-neutral gameobject stays visible/collideable for phased creatures (scenario doors). Gameobjects only:
@@ -3969,7 +3981,33 @@ std::set<uint32> const& WorldObject::GetPhases() const
 
 bool WorldObject::InSamePhaseId(WorldObject const* obj) const
 {
-    return obj->IgnorePhaseId() || (obj->IsGameObject() && obj->GetPhases().empty()) || InSamePhaseId(obj->GetPhases(), UsesPlayerPhasingRules(obj));
+    return obj->IgnorePhaseId() || (obj->IsGameObject() && obj->GetPhases().empty()) || InSamePhaseId(obj->GetPhases(), UsesPlayerPhasingRules(obj), obj->IsPhaseUnphased());
+}
+
+// Only a player's own phases and those inherited from it through a summon or creation count: a spawned creature keeps its DB
+// phases as they are while a player charms, possesses or rides it (TC: a DB phase shift never sets Unphased).
+bool WorldObject::HasPlayerPhaseShift() const
+{
+    return m_phasesFromPlayer || IsPlayer();
+}
+
+bool WorldObject::IsPhaseUnphased() const
+{
+    return m_phaseId.empty() || (m_onlyCosmeticPhases && HasPlayerPhaseShift());
+}
+
+static bool OnlyCosmeticPhases(std::set<uint32> const& phaseIds)
+{
+    if (phaseIds.empty())
+        return false;
+
+    for (uint32 phaseId : phaseIds)
+    {
+        PhaseEntry const* phase = sPhaseStore.LookupEntry(phaseId);
+        if (!phase || !(phase->Flags & PHASE_ENTRY_FLAG_COSMETIC))
+            return false;
+    }
+    return true;
 }
 
 bool WorldObject::InSamePhase(WorldObject const* obj) const
@@ -3990,7 +4028,9 @@ bool WorldObject::RemovePhase(uint32 PhaseID)
 
     m_phaseBit[PhaseID] = false;
 
-    return m_phaseId.erase(PhaseID);
+    bool erased = m_phaseId.erase(PhaseID) != 0;
+    m_onlyCosmeticPhases = OnlyCosmeticPhases(m_phaseId);
+    return erased;
 }
 
 void WorldObject::SetPhaseId(std::set<uint32> const& newPhaseId, bool /*update*/)
@@ -4004,6 +4044,7 @@ void WorldObject::SetPhaseId(std::set<uint32> const& newPhaseId, bool /*update*/
         m_phaseBit[PhaseID] = true;
     }
     m_phaseId = newPhaseId;
+    m_onlyCosmeticPhases = OnlyCosmeticPhases(m_phaseId);
 };
 
 bool WorldObject::HasPhaseId(uint32 PhaseID) const
@@ -4126,6 +4167,8 @@ void WorldObject::Clear()
 
     m_phaseId.clear();
     m_phaseBit.clear();
+    m_onlyCosmeticPhases = false;
+    m_phasesFromPlayer = false;
     _terrainSwaps.clear();
     _worldMapAreaSwaps.clear();
     _visibilityPlayerList.clear();

@@ -497,6 +497,14 @@ class TC_GAME_API WorldObject : public Object, public WorldLocation
         std::set<uint32> const& GetPhases() const;
         bool InSamePhaseId(WorldObject const* obj) const;
         bool InSamePhaseId(std::set<uint32> const& phase, bool otherUsePlayerPhasingRules) const;
+        bool InSamePhaseId(std::set<uint32> const& phase, bool otherUsePlayerPhasingRules, bool otherPhaseUnphased) const;
+        // TrinityCore's phase shift model (PhaseShift::ModifyPhasesReferences/UpdateUnphasedFlag): the phases of a player and of
+        // everything that inherits them (summons, summoned objects) count against "unphased" only when they are not Cosmetic
+        // (Phase.db2 flag 0x10). Spawned objects keep their DB phases as they are.
+        bool HasPlayerPhaseShift() const;       // a player, or an object whose phases it inherited from one through a summon or creation path
+        bool IsPhaseUnphased() const;           // no phase id, or a player phase shift made of Cosmetic phases only
+        void SetPhasesInheritedFromPlayer(bool apply) { m_phasesFromPlayer = apply; }
+        void InheritPhasesFrom(WorldObject const* source) { SetPhasesInheritedFromPlayer(source && source->HasPlayerPhaseShift()); }
         void RebuildTerrainSwaps();
         void RebuildWorldMapAreaSwaps();
         std::set<uint32> const& GetTerrainSwaps() const { return _terrainSwaps; }
@@ -762,6 +770,8 @@ class TC_GAME_API WorldObject : public Object, public WorldLocation
         uint32 m_phaseMask;                                 // in area phase state
         std::set<uint32> m_phaseId;                         // special phase. It's new generation phase, when we should check id.
         std::vector<bool> m_phaseBit;
+        bool m_onlyCosmeticPhases;                          // m_phaseId is not empty and every id is a Cosmetic phase (Phase.db2 flag 0x10)
+        bool m_phasesFromPlayer;                            // m_phaseId was inherited from a player phase shift (see HasPlayerPhaseShift)
         bool m_ignorePhaseIdCheck;                          // like gm mode.
         std::set<uint32> _terrainSwaps;
         std::set<uint32> _worldMapAreaSwaps;

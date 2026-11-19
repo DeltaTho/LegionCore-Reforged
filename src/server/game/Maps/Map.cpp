@@ -4342,6 +4342,7 @@ TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropert
     }
 
     summon->SetPhaseId(phaseIds, false);
+    summon->InheritPhasesFrom(summoner);
 
     summon->SetUInt32Value(UNIT_FIELD_CREATED_BY_SPELL, spellId);
     if (summoner)

@@ -1276,6 +1276,21 @@ enum PvpScalingEffectTypes
 
 static uint8 const MAX_SPELL_AURA_INTERRUPT_FLAGS = 2;
 
+// Phase.db2 Flags (TrinityCore PhaseEntryFlags)
+enum PhaseEntryFlags : uint16
+{
+    PHASE_ENTRY_FLAG_READ_ONLY              = 0x001,
+    PHASE_ENTRY_FLAG_INTERNAL_PHASE         = 0x002,
+    PHASE_ENTRY_FLAG_NORMAL                 = 0x008,
+    PHASE_ENTRY_FLAG_COSMETIC               = 0x010,
+    PHASE_ENTRY_FLAG_PERSONAL               = 0x020,
+    PHASE_ENTRY_FLAG_EXPENSIVE              = 0x040,
+    PHASE_ENTRY_FLAG_EVENTS_ARE_OBSERVABLE  = 0x080,
+    PHASE_ENTRY_FLAG_USES_PRELOAD_CONDITIONS = 0x100,
+    PHASE_ENTRY_FLAG_UNSHAREABLE_PERSONAL   = 0x200,
+    PHASE_ENTRY_FLAG_OBJECTS_ARE_VISIBLE    = 0x400
+};
+
 enum PowerTypeFlags : uint16
 {
     StopRegenWhileCasting         = 0x0001,

@@ -1447,6 +1447,7 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                         {
                             summon->SetPhaseMask((*itr)->GetPhaseMask(), true);
                             summon->SetPhaseId((*itr)->GetPhases(), false);
+                            summon->InheritPhasesFrom(*itr);
                         }
                     }
                 }
@@ -2613,6 +2614,7 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                         {
                             summon->SetPhaseMask(GetBaseObject()->GetPhaseMask(), true);
                             summon->SetPhaseId(GetBaseObject()->GetPhases(), false);
+                            summon->InheritPhasesFrom(GetBaseObject());
                         }
                     }
                 }

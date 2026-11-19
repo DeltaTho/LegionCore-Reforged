@@ -471,6 +471,7 @@ TempSummon* Transport::SummonPassenger(uint32 entry, Position const& pos, TempSu
     }
 
     summon->SetPhaseId(summoner ? summoner->GetPhases() : GetPhases(), false);
+    summon->InheritPhasesFrom(summoner);
 
     summon->SetUInt32Value(UNIT_FIELD_CREATED_BY_SPELL, spellId);
 

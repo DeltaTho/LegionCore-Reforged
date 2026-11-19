@@ -235,6 +235,7 @@ bool AreaTrigger::CreateAreaTrigger(ObjectGuid::LowType guidlow, uint32 triggerE
     {
         SetPhaseMask(caster->GetPhaseMask(), false);
         SetPhaseId(caster->GetPhases(), false);
+        InheritPhasesFrom(caster);
     }
 
     if (spell && !spell->CanDestoyCastItem())

@@ -251,6 +251,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         return false;
 
     SetPhaseId(owner->GetPhases(), false);
+    InheritPhasesFrom(owner);
     setPetType(petInfo->Type);
     setFaction(owner->getFaction());
     SetUInt32Value(UNIT_FIELD_CREATED_BY_SPELL, petInfo->CreatedBySpellId);
