@@ -1051,6 +1051,281 @@ class spell_wpl_reckoning_force_phase : public AuraScript
     }
 };
 
+/*######
+## The Depravity of the Forsaken (27205, Alliance)
+######*/
+
+enum DepravityOfTheForsaken
+{
+    NPC_DEPRAVITY_THASSARIAN                    = 44453,
+    NPC_DEPRAVITY_CAMERA                        = 45245,
+    NPC_DEPRAVITY_ARADNE                        = 45246,
+    NPC_DEPRAVITY_VALKYR                        = 45252,
+
+    SPELL_DEPRAVITY_SUMMON_ARADNE               = 84484,    // SummonProperties 2993: personal
+    SPELL_DEPRAVITY_SUMMON_VALKYR               = 84503,
+    SPELL_DEPRAVITY_FORCE_PHASE                 = 84525,    // phase 272 on the camera's seat-0 passenger (TARGET_UNIT_PASSENGER_0)
+    SPELL_DEPRAVITY_ARADNE_LIGHTNING            = 84532,
+
+    // Depravity Event Camera 45245, Vehicle 1092: seat 0 (VehicleSeat 8486, CameraMode 51 "Western Plaguelands 4.x - Depravity 1"),
+    // seat 1 (8493, CameraMode 52 "Depravity 2", the zoom); both usable by override (FlagsB 0x2000000), so the ride takes seat 0
+    DEPRAVITY_SEAT_WIDE                         = 0,
+    DEPRAVITY_SEAT_ZOOM                         = 1,
+
+    TALK_THASSARIAN_VALKYR                      = 11,   // creature_text 44453 group 11, BroadcastText 45495, whispered
+
+    EVENT_DEPRAVITY_WAIT_FOR_RIDER              = 1,
+    EVENT_DEPRAVITY_LIGHTNING                   = 2,
+    EVENT_DEPRAVITY_ZOOM                        = 3,
+    EVENT_DEPRAVITY_VALKYR_LINE                 = 4,
+    EVENT_DEPRAVITY_END                         = 5
+};
+
+// 45245 - Depravity Event Camera
+// "We nearly have this battle won ... The Forsaken never stood a... What the hell is that!?" - "Find out what Thassarian is looking
+// at." The quest has no objective and is complete on accept: the scene only shows what he saw, and the quest is handed in whether it
+// played or not. Thassarian's accept (smart_scripts 44453 row 3) has the player summon the camera just north of him (84483, sniffed
+// spot), which seats him. Seated, the camera gives him the battle's val'kyr layer (Force Phase 272, as the DB2 has it: on its seat-0
+// passenger) and he summons Aradne and a val'kyr, his personal actors, 211 yd away over the town (sniffed spot; seen that far:
+// creature_template.VisibilityDistance); Aradne's lightning, the zoom seat, Thassarian whispers "Is that a.. a val'kyr?", and the
+// player is let out where the camera stands (13 s; timing ours, as MoP 9d69883b). The seats (8486 / 8493) lack CAN_ENTER_OR_EXIT, so
+// the client offers no Leave Vehicle: the player is held for the scene's 13 s. Every other way out (logout, death, a lost ride, the
+// camera gone) ends it once; Legion's seat change is asynchronous, so the gap after the zoom is no exit.
+struct npc_wpl_depravity_camera : public ScriptedAI
+{
+    explicit npc_wpl_depravity_camera(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+            _playerGUID = player->GetGUID();
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+        // The view starts at the camera: it stays where it was summoned (a flight movement, or Creature::UpdateMovementFlags would
+        // put gravity back on its next update)
+        me->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+
+        _events.ScheduleEvent(EVENT_DEPRAVITY_WAIT_FOR_RIDER, 500);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    // Out on the ground beneath the camera
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        float x = me->GetPositionX(), y = me->GetPositionY(), z = me->GetPositionZ();
+        me->UpdateGroundPositionZ(x, y, z);
+        pos.Relocate(x, y, z, me->GetOrientation());
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_done)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->IsInWorld())
+        {
+            // Logged out: the actors go on their own (npc_wpl_depravity_actor), the saved phase aura at the next login
+            Finish(nullptr);
+            return;
+        }
+
+        if (_seatChangeTimer)
+            _seatChangeTimer = _seatChangeTimer > diff ? _seatChangeTimer - diff : 0;
+
+        if (_started && player->GetVehicleBase() != me && !_seatChangeTimer)
+        {
+            Finish(player);
+            return;
+        }
+
+        if (_started && player->GetVehicleBase() == me)
+            _seatChangeTimer = 0;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_DEPRAVITY_WAIT_FOR_RIDER:
+                    if (player->GetVehicleBase() == me)
+                        Start(player);
+                    else if (++_boardTries < 10)
+                    {
+                        // The ride (asynchronous) takes the first seat usable by override; if it did not, seat 0 is named once
+                        if (_boardTries == 4 && !player->GetVehicle() && player->IsAlive())
+                            player->EnterVehicle(me, DEPRAVITY_SEAT_WIDE);
+                        _events.ScheduleEvent(EVENT_DEPRAVITY_WAIT_FOR_RIDER, 500);
+                    }
+                    else
+                        Finish(player);
+                    break;
+                case EVENT_DEPRAVITY_LIGHTNING:
+                    if (Creature* aradne = ObjectAccessor::GetCreature(*me, _aradneGUID))
+                        aradne->CastSpell(aradne, SPELL_DEPRAVITY_ARADNE_LIGHTNING, true);
+                    _events.ScheduleEvent(EVENT_DEPRAVITY_LIGHTNING, 3000);
+                    break;
+                case EVENT_DEPRAVITY_ZOOM:
+                    if (player->GetVehicleBase() == me && player->GetTransSeat() != DEPRAVITY_SEAT_ZOOM)
+                    {
+                        _seatChangeTimer = 3 * IN_MILLISECONDS;
+                        player->ChangeSeat(DEPRAVITY_SEAT_ZOOM);
+                        player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+                    }
+                    _events.ScheduleEvent(EVENT_DEPRAVITY_VALKYR_LINE, 1000);
+                    break;
+                case EVENT_DEPRAVITY_VALKYR_LINE:
+                {
+                    // The camp Thassarian, not a summoned copy (scope A's Gandling scene summons some)
+                    std::list<Creature*> thassarians;
+                    me->GetCreatureListWithEntryInGrid(thassarians, NPC_DEPRAVITY_THASSARIAN, 30.0f);
+                    for (Creature* thassarian : thassarians)
+                        if (!thassarian->isSummon() && thassarian->IsAlive())
+                        {
+                            TalkToPlayer(thassarian, TALK_THASSARIAN_VALKYR, player);
+                            break;
+                        }
+                    _events.ScheduleEvent(EVENT_DEPRAVITY_END, 7000);
+                    break;
+                }
+                case EVENT_DEPRAVITY_END:
+                    Finish(player);
+                    return;
+                default:
+                    break;
+            }
+
+            if (_done)
+                return;
+        }
+    }
+
+private:
+    void Start(Player* player)
+    {
+        _started = true;
+
+        me->CastSpell(player, SPELL_DEPRAVITY_FORCE_PHASE, true);
+        if (!player->HasAura(SPELL_DEPRAVITY_FORCE_PHASE))
+            me->AddAura(SPELL_DEPRAVITY_FORCE_PHASE, player);
+        player->CastSpell(player, SPELL_DEPRAVITY_SUMMON_ARADNE, true);
+        player->CastSpell(player, SPELL_DEPRAVITY_SUMMON_VALKYR, true);
+        if (Creature* aradne = FindOwnActor(player, NPC_DEPRAVITY_ARADNE, 250.0f))
+            _aradneGUID = aradne->GetGUID();
+        if (Creature* valkyr = FindOwnActor(player, NPC_DEPRAVITY_VALKYR, 250.0f))
+            _valkyrGUID = valkyr->GetGUID();
+
+        _events.ScheduleEvent(EVENT_DEPRAVITY_LIGHTNING, 1000);
+        _events.ScheduleEvent(EVENT_DEPRAVITY_ZOOM, 5000);
+    }
+
+    // Lets the player out on the ground beneath the camera (no teleport follows: nothing cuts the exit's jump) and takes the phase
+    // off; then the camera goes
+    void Finish(Player* player)
+    {
+        if (_done)
+            return;
+        _done = true;
+        _events.Reset();
+
+        for (ObjectGuid const& guid : { _aradneGUID, _valkyrGUID })
+            if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+                actor->DespawnOrUnsummon();
+
+        if (player)
+        {
+            if (player->GetVehicleBase() == me)
+                player->ExitVehicle();
+            else if (_seatChangeTimer)
+                me->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE, player->GetGUID());
+            player->RemoveAurasDueToSpell(SPELL_DEPRAVITY_FORCE_PHASE);
+        }
+
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    ObjectGuid _aradneGUID;
+    ObjectGuid _valkyrGUID;
+    uint32 _seatChangeTimer = 0;
+    uint8 _boardTries = 0;
+    bool _started = false;
+    bool _done = false;
+};
+
+// 45246 - Aradne, 45252 - Val'kyr (The Depravity of the Forsaken): actors in the air, passive, never in combat, gone with the camera
+struct npc_wpl_depravity_actor : public ScriptedAI
+{
+    explicit npc_wpl_depravity_actor(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _playerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = 2 * IN_MILLISECONDS;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->HasAura(SPELL_DEPRAVITY_FORCE_PHASE) || !FindOwnActor(player, NPC_DEPRAVITY_CAMERA, 50.0f))
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    ObjectGuid _playerGUID;
+    uint32 _checkTimer = 2 * IN_MILLISECONDS;
+};
+
+// 84525 - The Depravity of the Forsaken: Force Phase
+// Kept only while the player's scene camera is there: a player who logged out mid-scene gets the saved aura back at login and would
+// stay in the val'kyr layer (272) before the quest's turn-in gives it to him
+class spell_wpl_depravity_force_phase : public AuraScript
+{
+    PrepareAuraScript(spell_wpl_depravity_force_phase);
+
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = 3 * IN_MILLISECONDS;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+        Player* player = GetTarget()->ToPlayer();
+        if (player && player->IsInWorld() && !FindOwnActor(player, NPC_DEPRAVITY_CAMERA, 50.0f))
+            Remove();
+    }
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_wpl_depravity_force_phase::CalcPeriodic, EFFECT_0, SPELL_AURA_PHASE);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_wpl_depravity_force_phase::OnPeriodic, EFFECT_0, SPELL_AURA_PHASE);
+    }
+};
+
 void AddSC_wpl_andorhal_second()
 {
     new at_wpl_lurids_body();
@@ -1064,4 +1339,7 @@ void AddSC_wpl_andorhal_second()
     RegisterSpellScript(spell_wpl_reckoning_chain);
     RegisterSpellScript(spell_wpl_reckoning_channel_target);
     RegisterAuraScript(spell_wpl_reckoning_force_phase);
+    RegisterCreatureAI(npc_wpl_depravity_camera);
+    RegisterCreatureAI(npc_wpl_depravity_actor);
+    RegisterAuraScript(spell_wpl_depravity_force_phase);
 }
