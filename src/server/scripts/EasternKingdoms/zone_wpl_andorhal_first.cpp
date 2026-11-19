@@ -305,10 +305,218 @@ private:
     bool _destroyed = false;
 };
 
+/*######
+## Araj the Summoner (26925 Horde, 27164 Alliance)
+######*/
+
+enum ArajTheSummoner
+{
+    SPELL_ARAJ_FROSTBOLT                        = 9672,
+    SPELL_ARAJ_FROST_NOVA                       = 75062,
+    SPELL_ARAJ_SUMMON_BERSERKERS                = 83701,    // dummy on himself, "server-side script" (Wowhead)
+    SPELL_ARAJ_PHYLACTERY                       = 18661,    // summons Araj's Phylactery 177241 (the shard 17114) for 300 s
+
+    EVENT_ARAJ_FROSTBOLT                        = 1,
+    EVENT_ARAJ_SUMMON_BERSERKERS
+};
+
+// Ours (as MoP): no source gives the size of a batch. Comments speak of a "batch" of skeletons one grenade kills, and a retail
+// video shows a small group: three per cast. A batch lives 40 s and the next comes 50-65 s later, so the cap of six is only a
+// safety net
+uint32 const ArajBerserkersPerCast              = 3;
+size_t const ArajMaxBerserkers                  = 6;
+float const ArajFrostNovaRange                  = 8.0f;
+
+// 1852 - Araj the Summoner
+// The TDB (4.4.2 and 12.1.0) SmartAI: Frostbolt every 3.4-4.7 s standing still while the target is in range and sight
+// (SMARTCAST_COMBAT_MOVE), Frost Nova within 8 yd every 15-25 s, Summon Berserkers 83701 after 18-23 s and then every 50-65 s,
+// Araj's Phylactery on death. 83701 is a bare dummy, so here it fires Summon Stickbone Berserker: Missile 82875 (the zone's only
+// spell that summons a berserker). "When you fight Araj he/she will summon skeletons periodically", "when his first batch of
+// Berserkers were summoned, I tossed a grenade, killing them all" (Wowhead 27164). The berserkers join his fight and outlive him
+// ("it's looting before he respawns, with all those skeletons beating on you", 26925); they go with him only when he evades.
+// Only his own summons reach this JustSummoned (82861's summoner is whoever cast 82875), so the bone piles' berserkers are never
+// counted or despawned here. The phylactery appears only when he dies ("After you kill him, wait for 5-10 seconds for the
+// phylactery to spawn"; Spell::CheckCast lets a triggered cast from a dead caster through).
+struct npc_wpl_araj_the_summoner : public ScriptedAI
+{
+    explicit npc_wpl_araj_the_summoner(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _missiles.clear();
+        _frostNovaTimer = 0;
+        _combatMove = true;
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_ARAJ_FROSTBOLT, 0);
+        _events.ScheduleEvent(EVENT_ARAJ_SUMMON_BERSERKERS, urand(18000, 23000));
+    }
+
+    // A new target while he stands keeps him standing until the next Frostbolt checks the range again, as in SmartAI
+    void AttackStart(Unit* who) override
+    {
+        if (_combatMove)
+            ScriptedAI::AttackStart(who);
+        else
+            AttackStartNoMove(who);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (caster != me || spell->Id != SPELL_ARAJ_SUMMON_BERSERKERS)
+            return;
+
+        PruneBerserkers(me, _berserkers, _missiles, false);
+        size_t const standing = _berserkers.size() + _missiles.size();
+        if (standing >= ArajMaxBerserkers)
+            return;
+
+        uint32 const count = std::min<uint32>(ArajBerserkersPerCast, uint32(ArajMaxBerserkers - standing));
+        for (uint32 i = 0; i < count; ++i)
+        {
+            DoCast(me, SPELL_SUMMON_STICKBONE_BERSERKER_MISSILE, true);
+            _missiles.push_back(getMSTime());
+        }
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->GetEntry() != NPC_STICKBONE_BERSERKER)
+            return;
+
+        if (!_missiles.empty())
+            _missiles.erase(_missiles.begin());
+
+        // A missile still flying when he evaded or died lands after it: that berserker joins nothing
+        if (me->IsInEvadeMode() || !me->isInCombat())
+        {
+            if (me->IsInEvadeMode())
+                summon->DespawnOrUnsummon();
+            return;
+        }
+
+        _berserkers.insert(summon->GetGUID());
+
+        if (Unit* victim = me->getVictim())
+            if (summon->IsAIEnabled)
+                summon->AI()->AttackStart(victim);
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+    {
+        _berserkers.erase(summon->GetGUID());
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        _berserkers.erase(summon->GetGUID());
+    }
+
+    void EnterEvadeMode() override
+    {
+        // Swapped out first: each unsummon calls SummonedCreatureDespawn, which edits the set
+        GuidSet berserkers;
+        berserkers.swap(_berserkers);
+        for (ObjectGuid const& guid : berserkers)
+            if (Creature* berserker = ObjectAccessor::GetCreature(*me, guid))
+                if (berserker->IsAlive())
+                    berserker->DespawnOrUnsummon();
+        _missiles.clear();
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+        me->InterruptNonMeleeSpells(false);
+        DoCast(me, SPELL_ARAJ_PHYLACTERY, true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+
+        if (_frostNovaTimer > diff)
+            _frostNovaTimer -= diff;
+        else
+            _frostNovaTimer = 0;
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (!_frostNovaTimer && me->IsWithinDistInMap(me->getVictim(), ArajFrostNovaRange))
+        {
+            DoCast(me, SPELL_ARAJ_FROST_NOVA);
+            _frostNovaTimer = urand(15000, 25000);
+            return;
+        }
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_ARAJ_FROSTBOLT:
+                    UpdateCombatMove(me->getVictim());
+                    DoCastVictim(SPELL_ARAJ_FROSTBOLT);
+                    _events.ScheduleEvent(EVENT_ARAJ_FROSTBOLT, urand(3400, 4700));
+                    break;
+                case EVENT_ARAJ_SUMMON_BERSERKERS:
+                    DoCast(me, SPELL_ARAJ_SUMMON_BERSERKERS);
+                    _events.ScheduleEvent(EVENT_ARAJ_SUMMON_BERSERKERS, urand(50000, 65000));
+                    break;
+                default:
+                    break;
+            }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    // SMARTCAST_COMBAT_MOVE as SmartAI does it: stand while the target is in Frostbolt range and sight, otherwise chase it
+    void UpdateCombatMove(Unit* victim)
+    {
+        SpellInfo const* frostbolt = sSpellMgr->GetSpellInfo(SPELL_ARAJ_FROSTBOLT);
+        if (!victim || !frostbolt)
+            return;
+
+        bool const move = me->GetDistance(victim) > frostbolt->GetMaxRange(false) || !me->IsWithinLOSInMap(victim);
+        if (move == _combatMove)
+            return;
+
+        _combatMove = move;
+        if (move)
+            me->GetMotionMaster()->MoveChase(victim);
+        else
+        {
+            me->StopMoving();
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveIdle();
+        }
+    }
+
+    EventMap _events;
+    GuidSet _berserkers;
+    std::vector<uint32> _missiles;
+    uint32 _frostNovaTimer = 0;
+    bool _combatMove = true;
+};
+
 void AddSC_wpl_andorhal_first()
 {
     RegisterCreatureAI(npc_wpl_andorhal_sparring);
     RegisterCreatureAI(npc_wpl_opengut_behemoth);
     RegisterSpellScript(spell_wpl_opengut_cleave);
     RegisterCreatureAI(npc_wpl_scourge_bone_animus);
+    RegisterCreatureAI(npc_wpl_araj_the_summoner);
 }
