@@ -799,6 +799,118 @@ private:
     uint32 _timer = 0;
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The caravan's buffs
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum CaravanBuffs
+{
+    SPELL_FIONAS_LUCKY_CHARM        = 85612,   // 85612-85619: the eight buffs, quests 27555-27562 in the same order
+    CARAVAN_BUFF_COUNT              = 8,
+    QUEST_FIONAS_LUCKY_CHARM        = 27555,
+    QUEST_ZONE_BUFF_FLAG_1          = 27552,   // [FLAG] EPL Zone Buff - Flag 1/2/3, 27552-27554 (tracking, Flags 0x400)
+    ZONE_EASTERN_PLAGUELANDS        = 139,
+};
+
+// The chosen buff as the three flag quests' bits (0-7 = 85612-85619). A tracking quest is set the way the core's own
+// QUEST_COMPLETE effect sets one (Player::SetRewardedQuest, saved with the character) and cleared with RemoveRewardedQuest.
+// RemoveRewardedQuest deletes the row at once but leaves a pending save entry from an earlier SetRewardedQuest: a bit set and
+// cleared again before the next save would come back at that save. It cannot happen here: every buff is a quest's RewardSpell,
+// and Player::RewardQuest saves the quest statuses (_SaveQuestStatus) before it casts it, so each change is flushed first.
+static void StoreCaravanBuff(Player* player, uint32 index)
+{
+    for (uint32 bit = 0; bit < 3; ++bit)
+    {
+        uint32 questId = QUEST_ZONE_BUFF_FLAG_1 + bit;
+        bool want = (index & (1 << bit)) != 0;
+        bool has = player->IsQuestRewarded(questId);
+        if (want && !has)
+            player->SetRewardedQuest(questId);
+        else if (!want && has)
+            player->RemoveRewardedQuest(questId);
+    }
+}
+
+// 85612-85619 - Fiona's Lucky Charm, Gidwin's Weapon Oil, Tarenar's Talisman, Pamela's Doll, Vex'tul's Armbands, Argus'
+// Journal, Rimblat's Stone, Beezil's Cog
+// "The last buff you chose will be there when you enter the zone again" (Wowhead, newhon63 [+3]): each buff is limited to the
+// zone (AreaGroup 25 in 7.3.5) and goes when the player leaves it (Player::UpdateAreaDependentAuras). The DBC's own means of
+// remembering it are the hidden quests "[FLAG] EPL Zone Buff - Flag 1/2/3" (27552-27554): whichever buff the player gets, its
+// number is kept in their three bits (ours, retail's use of them is not recorded), a moment later so that it never runs
+// inside the buff quest's own reward. player_epl_caravan_buff puts it back on entering the zone.
+class spell_epl_caravan_buff : public AuraScript
+{
+    PrepareAuraScript(spell_epl_caravan_buff);
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        uint32 spellId = GetId();
+        if (!player || spellId < SPELL_FIONAS_LUCKY_CHARM || spellId >= SPELL_FIONAS_LUCKY_CHARM + CARAVAN_BUFF_COUNT)
+            return;
+
+        uint32 index = spellId - SPELL_FIONAS_LUCKY_CHARM;
+        player->AddDelayedEvent(1, [player, index]() -> void
+        {
+            if (player->IsInWorld())
+                StoreCaravanBuff(player, index);
+        });
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_epl_caravan_buff::AfterApply, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Entering Eastern Plaguelands (also at login and after resurrection there: Player::UpdateZone runs the hook each time): the
+// buff the player chose last comes back, unless one is already on. "Chose one" is a rewarded buff quest (they are repeatable
+// and stay in the rewarded set); bits 000 count only if it was the charm. Cast a moment later, once the player is in the zone
+// on the map (the hook runs inside UpdateZone, before the area's auras).
+class player_epl_caravan_buff : public PlayerScript
+{
+public:
+    player_epl_caravan_buff() : PlayerScript("player_epl_caravan_buff") { }
+
+    static void Restore(Player* player)
+    {
+        if (!player->IsInWorld() || !player->IsAlive() || player->GetCurrentZoneID() != ZONE_EASTERN_PLAGUELANDS)
+            return;
+
+        bool chosen = false;
+        for (uint32 i = 0; i < CARAVAN_BUFF_COUNT; ++i)
+        {
+            if (player->HasAura(SPELL_FIONAS_LUCKY_CHARM + i))
+                return;
+            if (player->IsQuestRewarded(QUEST_FIONAS_LUCKY_CHARM + i))
+                chosen = true;
+        }
+        if (!chosen)
+            return;
+
+        uint32 index = 0;
+        for (uint32 bit = 0; bit < 3; ++bit)
+            if (player->IsQuestRewarded(QUEST_ZONE_BUFF_FLAG_1 + bit))
+                index |= 1 << bit;
+
+        if (!index && !player->IsQuestRewarded(QUEST_FIONAS_LUCKY_CHARM))
+            return;
+
+        player->CastSpell(player, SPELL_FIONAS_LUCKY_CHARM + index, true);
+    }
+
+    void OnUpdateZone(Player* player, uint32 newZone, uint32 /*newArea*/) override
+    {
+        if (newZone != ZONE_EASTERN_PLAGUELANDS)
+            return;
+
+        player->AddDelayedEvent(500, [player]() -> void
+        {
+            Restore(player);
+        });
+    }
+};
+
 void AddSC_eastern_plaguelands_caravan()
 {
     RegisterCreatureAI(npc_epl_caravan_wagon);
@@ -806,4 +918,6 @@ void AddSC_eastern_plaguelands_caravan()
     RegisterCreatureAI(npc_epl_caravan_ride_wagon);
     RegisterCreatureAI(npc_epl_fiona);
     RegisterCreatureAI(npc_epl_gidwin_idle);
+    RegisterAuraScript(spell_epl_caravan_buff);
+    new player_epl_caravan_buff();
 }
