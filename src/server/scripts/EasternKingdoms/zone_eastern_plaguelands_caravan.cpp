@@ -911,6 +911,44 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// Beezil
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum CaravanBeezil
+{
+    QUEST_BEEZILS_FLAG              = 27563,   // [FLAG] Beezil's Flag (tracking, Flags 0x400)
+    MENU_BEEZIL                     = 12081,
+    GOSSIP_OPTION_BEEZIL_JOIN       = 0,       // "...you're free to join us in our caravan." -> menu 12082 "Sure, I'll join you"
+    SPELL_FULL_CARAVAN_BEEZIL       = 85811,   // criteria 17428 (type 28): a serverside spell absent from 7.3.5
+};
+
+// 46022 - Beezil Linkspanner (Light's Hope)
+// Asked to join (menu 12081 option 0, both TDBs) he answers "Sure, I'll join you" (menu 12082, npc_text 16957: the core shows
+// it as the option's ActionMenuID after this hook) and is with the caravan from then on: his tracking quest 27563 is set
+// (as the core's QUEST_COMPLETE effect sets a tracking quest), which switches his greeting to "Hey boss", hides the option and
+// offers Beezil's Cog 27562 at the wagon (2026_11_21_01 / _02), and his Full Caravan criterion is credited. Sourced: the
+// option, the reply, the flag quest, the criterion; ours: that choosing the option is what sets the flag.
+struct npc_epl_beezil : public ScriptedAI
+{
+    npc_epl_beezil(Creature* creature) : ScriptedAI(creature) { }
+
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        if (menuId != MENU_BEEZIL || gossipListId != GOSSIP_OPTION_BEEZIL_JOIN)
+            return;
+
+        if (!player->IsQuestRewarded(QUEST_BEEZILS_FLAG))
+            player->SetRewardedQuest(QUEST_BEEZILS_FLAG);
+
+        player->UpdateAchievementCriteria(CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_FULL_CARAVAN_BEEZIL);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
 void AddSC_eastern_plaguelands_caravan()
 {
     RegisterCreatureAI(npc_epl_caravan_wagon);
@@ -920,4 +958,5 @@ void AddSC_eastern_plaguelands_caravan()
     RegisterCreatureAI(npc_epl_gidwin_idle);
     RegisterAuraScript(spell_epl_caravan_buff);
     new player_epl_caravan_buff();
+    RegisterCreatureAI(npc_epl_beezil);
 }
