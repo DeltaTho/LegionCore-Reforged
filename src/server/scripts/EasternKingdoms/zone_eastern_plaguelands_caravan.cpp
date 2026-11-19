@@ -699,9 +699,111 @@ struct npc_epl_caravan_ride_wagon : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override { }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The party between the rides
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum CaravanParty
+{
+    SAY_FIONA_BORROW_SUPPLIES       = 0,       // 46090, on accepting Onward
+
+    // Achievement 5442 Full Caravan: Fiona's criterion is "be the target of" a serverside spell absent from the 7.3.5 data
+    // (criteria 15624, type 28, asset 94998), so it is credited directly
+    SPELL_FULL_CARAVAN_FIONA        = 94998,
+
+    // The standing Gidwins who talk (sql 2026_11_21_00 guids)
+    GUID_GIDWIN_CROWN_GUARD         = 146964031,   // 45431, pacing in front of Crown Guard Tower
+    GUID_GIDWIN_STATUE              = 146964032,   // 45431, by the statue of Light's Hope
+    GUID_GIDWIN_EASTWALL_TOWER      = 146964033,   // 45730, circling inside the Eastwall tower
+};
+
+// 45417 - Fiona (every stop of the caravan)
+// On accepting Onward 27373 she says "By the way, you're welcome to borrow any supplies you find inside the caravan... as long
+// as you bring them back when you're done!" (wiki 27373, broadcast 46090), to the player who took it (Legion's SmartAI said it
+// to everyone in range, in English only: its row had no broadcast id). A member who gets the quest shared hears nothing (no
+// creature hook runs for a shared accept).
+struct npc_epl_fiona : public ScriptedAI
+{
+    npc_epl_fiona(Creature* creature) : ScriptedAI(creature) { }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_ONWARD)
+            TalkToPlayer(me, SAY_FIONA_BORROW_SUPPLIES, player);
+    }
+
+    // Fiona's own Full Caravan criterion: when the first ride is handed in to her, the moment she has taken the player along
+    // (ours: no source says when retail cast the serverside spell)
+    void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() == QUEST_ONWARD)
+            player->UpdateAchievementCriteria(CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_FULL_CARAVAN_FIONA);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// 45431 / 45730 - Gidwin Goldbraids, three of his standing copies
+// Pacing in front of Crown Guard Tower after the first ride (wiki 27373: "Alright, Gidwin... deep breaths..." and three more,
+// 46100-46104), by the statue of Light's Hope nagging Tarenar (wiki 27455, 45814-45816), circling inside the Eastwall tower
+// (wiki 27466, 46108-46111). Each copy is quest-invisible to all but the players at that stage of the story, and creature
+// text reaches every player in range whether he can see the speaker or not, so each line is said privately (TalkToPlayer) to
+// each player within 25 yd who can see him; with nobody to hear he is silent. Every other copy of the two entries says
+// nothing. Ours: one line every 40-60 s (the first 15-30 s after he is seen).
+struct npc_epl_gidwin_idle : public ScriptedAI
+{
+    npc_epl_gidwin_idle(Creature* creature) : ScriptedAI(creature) { }
+
+    int8 GetTextGroup() const
+    {
+        switch (me->GetDBTableGUIDLow())
+        {
+            case GUID_GIDWIN_CROWN_GUARD:    return 0;   // 45431 group 0
+            case GUID_GIDWIN_STATUE:         return 1;   // 45431 group 1
+            case GUID_GIDWIN_EASTWALL_TOWER: return 0;   // 45730 group 0
+            default:                         return -1;
+        }
+    }
+
+    void Reset() override
+    {
+        _timer = urand(15, 30) * IN_MILLISECONDS;
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        int8 group = GetTextGroup();
+        if (group < 0)
+            return;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = urand(40, 60) * IN_MILLISECONDS;
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 25.0f);
+        for (Player* player : players)
+            if (player->IsInWorld() && player->canSeeOrDetect(me))
+                TalkToPlayer(me, uint8(group), player);
+    }
+
+private:
+    uint32 _timer = 0;
+};
+
 void AddSC_eastern_plaguelands_caravan()
 {
     RegisterCreatureAI(npc_epl_caravan_wagon);
     RegisterCreatureAI(npc_epl_caravan_harness);
     RegisterCreatureAI(npc_epl_caravan_ride_wagon);
+    RegisterCreatureAI(npc_epl_fiona);
+    RegisterCreatureAI(npc_epl_gidwin_idle);
 }
