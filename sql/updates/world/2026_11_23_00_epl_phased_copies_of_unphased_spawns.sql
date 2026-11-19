@@ -1,0 +1,11 @@
+-- Eastern Plaguelands: three phased copies stand on the exact spot of an unphased spawn of the same entry.
+-- In this core an unphased creature is seen by every player (WorldObject::InSamePhaseId), so a player holding the copy's
+-- phase sees two NPCs on one spot; nobody sees the copy alone. TDB 12.1 has one 49856 and one 45681 at these positions
+-- (unphased, the orientations of 339535 and 5242); 90259 is in no TDB, its copy stands on the same x/y/z as 11317977.
+-- Removing a copy changes nothing for a player without its phase.
+-- Removes Legion's creature guids 11546487 (Lord Raymond George 49856, phase 7968, copy of 339535),
+-- 11546477 (90259, phase 7968, copy of 11317977, other orientation) and 339551 (Garginox 45681, twelve class-hall phase
+-- ids, copy of 5242 at the same x/y/z; it also differs in orientation, respawn time 180 against 120 and curhealth 0
+-- against 1). No creature_addon, smart_scripts, formation, pool, event, linked_respawn, condition or script references
+-- any of them (checked 2026-11-19).
+DELETE FROM `creature` WHERE `guid` IN (11546487, 11546477, 339551) AND `id` IN (49856, 90259, 45681);
