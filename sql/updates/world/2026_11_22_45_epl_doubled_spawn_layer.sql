@@ -1,0 +1,22 @@
+-- Eastern Plaguelands: one of each pair of spawns that stand inside each other goes: eleven Argent Sentries of the tower
+-- camps, an Argent Hippogryph, two Death's Step Putrifiers, a Blighthound and a Plague Disseminator. (Duggan Wildhammer's copy 344380 is scope C's
+-- 2026_11_21_48.)
+-- Legion: UWOW's second spawn layer of the zone (guids 344304-344519, respawn 180 s, 205 spawns) repeats spawns of the first
+-- layer (120 s) on the same spot for these entries (self-join on entry and position, map 0, both phaseMask 1 and no PhaseId:
+-- every player sees both). The rest of that layer stands 5 yd or more from any spawn of its entry (wildlife, other sampling
+-- points) and stays.
+-- Sourced: TDB 12.1.0 / 4.4.2 (tdb-box-1210) hold one spawn per spot for these entries: Argent Sentry 47060 71 (Legion 83),
+-- Argent Hippogryph 44240 6 (Legion 8), Death's Step Putrifier 45443 26 (Legion 28).
+-- Blighthound 344332 stands 1.5 yd from 126022 (the TDB spot; scope D handed the hounds' second layer to H);
+-- Plague Disseminator 344382 stands 0.9 yd from 126118 (scope B handed it to H). Same pattern as Hillsbrad's and WPL's doubled layers
+-- (2026_11_20_82). Ours: which of each pair goes (the 180 s copy; the 120 s first-layer spawn on the TDB spot stays).
+-- Dependents checked: no creature_addon, pool, formation, linked respawn, game event or per-guid SmartAI on any of them.
+-- Legion rows removed: creature 344441, 344442, 344443, 344446, 344447, 344449, 344450, 344452, 344454, 344456, 344457
+-- (47060, 0.0 yd from 127075, 127074, 127120, 127119, 127117, 127115, 127245, 127199, 127200, 127197, 127246), 344448 (44240,
+-- 0.0 yd from 127118), 344319 / 344323 (45443, 0.0 yd from 125921 / 125920), 344332 (45453, 1.5 yd from 126022), 344382 (45475,
+-- 0.9 yd from 126118).
+DELETE FROM `creature` WHERE (`guid`,`id`) IN ((344441,47060),(344442,47060),(344443,47060),(344446,47060),(344447,47060),(344449,47060),(344450,47060),(344452,47060),(344454,47060),(344456,47060),(344457,47060),(344448,44240),(344319,45443),(344323,45443),(344332,45453),(344382,45475));
+-- The kept partners of the Putrifier and the Disseminator pairs wandered 7 yd while the deleted copies stood still; TDB
+-- 12.1.0 has both spots idle (wander 0). Legion rows overwritten: creature 125921 (45443) and 126118 (45475) MovementType 1 ->
+-- 0, spawndist 7 -> 0.
+UPDATE `creature` SET `MovementType`=0, `spawndist`=0 WHERE (`guid`,`id`) IN ((125921,45443),(126118,45475));
