@@ -949,6 +949,561 @@ struct npc_epl_beezil : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override { }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The followers: every companion of the zone's quests on one script
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum CaravanFollowers
+{
+    NPC_TARENAR_DEATHS_STEP         = 45445,   // What I Do Best 27371 (84902)
+    NPC_GIDWIN_UNTABARDED           = 45677,   // A Boyhood Dream 27463, The Trial of the Crypt 27464 (85218)
+    NPC_TARENAR_UNTABARDED          = 45678,   // 27463, 27464 (85217)
+    NPC_TARENAR_TABARD              = 45792,   // The Noxious Glade 27465 (85402)
+    NPC_GIDWIN_TABARD               = 45793,   // 27465 (85404)
+    NPC_TARENAR_IXLAR               = 45794,   // Ix'lar the Underlord 27487 (85405)
+
+    SPELL_SUMMON_TARENAR_DEATHS_STEP = 84902,
+    SPELL_SUMMON_GIDWIN_UNTABARDED  = 85218,
+    SPELL_SUMMON_TARENAR_UNTABARDED = 85217,
+    SPELL_SUMMON_TARENAR_TABARD     = 85402,
+    SPELL_SUMMON_GIDWIN_TABARD      = 85404,
+    SPELL_SUMMON_TARENAR_IXLAR      = 85405,
+
+    QUEST_WHAT_I_DO_BEST            = 27371,
+    QUEST_A_BOYHOOD_DREAM           = 27463,
+    QUEST_TRIAL_OF_THE_CRYPT        = 27464,
+    QUEST_THE_NOXIOUS_GLADE         = 27465,
+    QUEST_IXLAR_THE_UNDERLORD       = 27487,
+
+    AREA_DEATHS_STEP                = 5446,
+    AREA_LIGHTS_HOPE_CHAPEL         = 2268,
+    AREA_BROWMAN_MILL               = 2269,
+    AREA_THE_NOXIOUS_GLADE          = 2270,
+    AREA_PESTILENT_SCAR             = 2622,    // both border Light's Hope on the way to the glade
+    AREA_DEATHS_BREACH              = 4544,
+    AREA_EASTWALL_TOWER             = 2271,
+    AREA_IXLARS_DOMAIN              = 5463,
+
+    // The paladins' buffs (all in 7.3.5; the summoned Gidwin 45677 / Tarenar 45678 already wear Devotion / Retribution Aura
+    // from their template addons)
+    SPELL_BLESSING_OF_MIGHT         = 79977,
+    SPELL_BLESSING_OF_KINGS         = 79968,
+    SPELL_RETRIBUTION_AURA          = 79976,
+    SPELL_DEVOTION_AURA             = 8258,
+    SPELL_SEAL_OF_TRUTH             = 79972,
+    SPELL_DIVINE_STORM              = 79970,
+
+    SAY_FOLLOWER_COMBAT             = 0,
+    SAY_FOLLOWER_KILL               = 1,       // Tarenar 45445 only
+
+    EVENT_FOLLOWER_SETUP            = 1,
+    EVENT_FOLLOWER_ASSIST,
+    EVENT_FOLLOWER_CHECK,
+    EVENT_FOLLOWER_BUFF,
+    EVENT_FOLLOWER_DIVINE_STORM,
+};
+
+enum class FollowerKind : uint8
+{
+    Tarenar,
+    Gidwin,
+    Vextul,
+};
+
+struct CaravanFollowerInfo
+{
+    uint32 Entry;
+    uint32 Spell;                   // its summon; effect 1 is the dummy aura on the player that stands for "he is out"
+    std::vector<uint32> Quests;     // he stays while one of them is in the log (incomplete or complete)
+    std::vector<uint32> Areas;      // and the player is in one of these
+    FollowerKind Kind;
+};
+
+// The areas are each spell's AreaGroup in 7.3.5 (2736 [5446], 2750 [2268, 2270], 2756 [2271, 5463]), plus Browman Mill 2269,
+// Pestilent Scar 2622 and Death's Breach 4544 for the chapel pairs: they lie between the chapel and the Noxious Glade, and
+// "they never left" the player there (MoP chapel-argent 27464 claim 13).
+std::vector<CaravanFollowerInfo> const CaravanFollowerInfos =
+{
+    { NPC_TARENAR_DEATHS_STEP, SPELL_SUMMON_TARENAR_DEATHS_STEP, { QUEST_WHAT_I_DO_BEST },
+        { AREA_DEATHS_STEP }, FollowerKind::Tarenar },
+    { NPC_GIDWIN_UNTABARDED, SPELL_SUMMON_GIDWIN_UNTABARDED, { QUEST_A_BOYHOOD_DREAM, QUEST_TRIAL_OF_THE_CRYPT },
+        { AREA_LIGHTS_HOPE_CHAPEL, AREA_BROWMAN_MILL, AREA_THE_NOXIOUS_GLADE, AREA_PESTILENT_SCAR, AREA_DEATHS_BREACH }, FollowerKind::Gidwin },
+    { NPC_TARENAR_UNTABARDED, SPELL_SUMMON_TARENAR_UNTABARDED, { QUEST_A_BOYHOOD_DREAM, QUEST_TRIAL_OF_THE_CRYPT },
+        { AREA_LIGHTS_HOPE_CHAPEL, AREA_BROWMAN_MILL, AREA_THE_NOXIOUS_GLADE, AREA_PESTILENT_SCAR, AREA_DEATHS_BREACH }, FollowerKind::Tarenar },
+    { NPC_TARENAR_TABARD, SPELL_SUMMON_TARENAR_TABARD, { QUEST_THE_NOXIOUS_GLADE },
+        { AREA_LIGHTS_HOPE_CHAPEL, AREA_BROWMAN_MILL, AREA_THE_NOXIOUS_GLADE, AREA_PESTILENT_SCAR, AREA_DEATHS_BREACH }, FollowerKind::Tarenar },
+    { NPC_GIDWIN_TABARD, SPELL_SUMMON_GIDWIN_TABARD, { QUEST_THE_NOXIOUS_GLADE },
+        { AREA_LIGHTS_HOPE_CHAPEL, AREA_BROWMAN_MILL, AREA_THE_NOXIOUS_GLADE, AREA_PESTILENT_SCAR, AREA_DEATHS_BREACH }, FollowerKind::Gidwin },
+    { NPC_TARENAR_IXLAR, SPELL_SUMMON_TARENAR_IXLAR, { QUEST_IXLAR_THE_UNDERLORD },
+        { AREA_EASTWALL_TOWER, AREA_IXLARS_DOMAIN }, FollowerKind::Tarenar },
+};
+
+static CaravanFollowerInfo const* GetFollowerInfoByEntry(uint32 entry)
+{
+    for (CaravanFollowerInfo const& info : CaravanFollowerInfos)
+        if (info.Entry == entry)
+            return &info;
+    return nullptr;
+}
+
+static CaravanFollowerInfo const* GetFollowerInfoBySpell(uint32 spell)
+{
+    for (CaravanFollowerInfo const& info : CaravanFollowerInfos)
+        if (info.Spell == spell)
+            return &info;
+    return nullptr;
+}
+
+static bool IsCaravanQuestInLog(Player* player, uint32 questId)
+{
+    QuestStatus status = player->GetQuestStatus(questId);
+    return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+}
+
+// Is the follower's reason still there: his quest in the player's log and the player where he goes with him
+static bool KeepsCaravanFollower(Player* player, CaravanFollowerInfo const* info)
+{
+    if (!player || !info || !player->IsInWorld() || !player->IsAlive())
+        return false;
+
+    bool questOk = false;
+    for (uint32 questId : info->Quests)
+        if (IsCaravanQuestInLog(player, questId))
+            questOk = true;
+
+    // A Boyhood Dream is handed in to Tyrosus, who offers The Trial of the Crypt in the same window: the pair stays with the
+    // player across that hand-over while he is in the chapel's area, and goes if he leaves it without taking the Trial (ours)
+    if (!questOk && (info->Entry == NPC_GIDWIN_UNTABARDED || info->Entry == NPC_TARENAR_UNTABARDED)
+        && player->GetQuestStatus(QUEST_A_BOYHOOD_DREAM) == QUEST_STATUS_REWARDED
+        && player->GetQuestStatus(QUEST_TRIAL_OF_THE_CRYPT) == QUEST_STATUS_NONE)
+        return player->GetCurrentAreaID() == AREA_LIGHTS_HOPE_CHAPEL;
+
+    if (!questOk)
+        return false;
+
+    return std::find(info->Areas.begin(), info->Areas.end(), player->GetCurrentAreaID()) != info->Areas.end();
+}
+
+static Creature* FindLivingCaravanFollower(Unit* owner, uint32 entry)
+{
+    std::list<Creature*> minions;
+    owner->GetAllMinionsByEntry(minions, entry);
+    for (Creature* minion : minions)
+        if (minion->IsInWorld() && minion->IsAlive() && !minion->IsDespawn())
+            return minion;
+    return nullptr;
+}
+
+static void DismissCaravanFollowers(Unit* owner, uint32 entry, Creature* keep = nullptr)
+{
+    std::list<Creature*> minions;
+    owner->GetAllMinionsByEntry(minions, entry);
+    for (Creature* minion : minions)
+        if (minion != keep && !minion->IsDespawn())
+            minion->DespawnOrUnsummon();
+}
+
+// What a follower attacks for his master: his melee target, else his selected target if he is fighting it (a caster's spells set
+// no melee victim), else whatever attacks him (as the Western Plaguelands companions)
+static Unit* SelectFollowerTarget(Creature* me, Unit* owner)
+{
+    auto canFight = [me](Unit* target)
+    {
+        return target && target->IsAlive() && me->IsWithinDistInMap(target, 50.0f) && me->IsValidAttackTarget(target);
+    };
+
+    if (canFight(owner->getVictim()))
+        return owner->getVictim();
+
+    if (Player* player = owner->ToPlayer())
+    {
+        Unit* selected = player->GetSelectedUnit();
+        if (selected && selected->isInCombat() && canFight(selected))
+            return selected;
+    }
+
+    for (Unit* attacker : *owner->getAttackers())
+        if (canFight(attacker))
+            return attacker;
+
+    return nullptr;
+}
+
+// 84902, 85217, 85218, 85402, 85404, 85405 - Summon Tarenar Sunstrike / Summon Gidwin Goldbraids (effect 0, the summon)
+// Each is cast on the player by spell_area while its quest is in his log in the spell's areas (on accept, on entering the area,
+// at login and after resurrection there: Player::SetQuestUpdate and UpdateZone run the area auras). Effect 1 puts the dummy
+// aura on the player that the staging rows use to hide the standing copy while the follower is out (aura_spell -84902 at the
+// Marris Stead, -85405 at Eastwall).
+// - The follower is summoned here with Map::SummonCreature (the spell's own SummonProperties 3030 / 713: a guardian at the
+//   player's level with his faction), not by the spell's effect: a summon created by a spell takes the spell's AreaGroup
+//   (TempSummon::InitStats) and is unsummoned outside it (TempSummon::CheckLocation), which would take the chapel pairs away in
+//   Browman Mill on the way to the glade (as wpl_valkyr.h).
+// - Never two: a player who still has a living follower of that entry (the aura came back after Browman Mill, or after an
+//   area change) keeps him; Legion's summon slots never evict an older summon, so that is this script's job.
+// - None while his reason is not there (KeepsCaravanFollower): a ghost (the summon would do nothing for a dead caster, the aura
+//   would stay and keep the standing copy hidden), or a player whose quest is no longer in the log.
+class spell_epl_follower_summon : public SpellScript
+{
+    PrepareSpellScript(spell_epl_follower_summon);
+
+    SpellCastResult CheckCast()
+    {
+        if (!GetCaster()->IsAlive())
+            return SPELL_FAILED_CASTER_DEAD;
+        return SPELL_CAST_OK;
+    }
+
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        CaravanFollowerInfo const* info = GetFollowerInfoBySpell(GetSpellInfo()->Id);
+        if (!player || !info)
+            return;
+
+        Creature* living = FindLivingCaravanFollower(player, info->Entry);
+        DismissCaravanFollowers(player, info->Entry, living);
+        if (living)
+            return;
+
+        if (!KeepsCaravanFollower(player, info))
+            return;
+
+        SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(uint32(GetSpellInfo()->Effects[effIndex]->MiscValueB));
+        Position pos = player->GetNearPosition(player->GetObjectSize(), float(M_PI));
+        pos.SetOrientation(player->GetOrientation());
+        if (!player->GetMap()->SummonCreature(info->Entry, pos, properties, 0, player, ObjectGuid::Empty, 0))
+            TC_LOG_ERROR("scripts", "spell_epl_follower_summon: spell %u could not summon %u for player %u", GetSpellInfo()->Id, info->Entry, player->GetGUIDLow());
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_epl_follower_summon::CheckCast);
+        OnEffectHit += SpellEffectFn(spell_epl_follower_summon::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+// The same spells, effect 1 (the dummy aura on the player)
+// The summon is not tied to the aura in this core (it is not the spell's), so the follower goes with the aura here: on reward
+// (spell_area no longer fits; for 27487 also its RewardSpell 85807), on abandon, on leaving the spell's areas. Exception: the
+// chapel pairs stay through Browman Mill and its neighbours, where the aura cannot be (the spells' AreaGroup is the chapel and
+// the glade only); their own check takes them away anywhere else. At the player's death the follower's own check sends him.
+// Never saved: an aura of a spell with spell_area rows is not saved (Aura::CanBeSaved), so login always starts without it and
+// spell_area brings it (and him) back where his quest and area fit.
+class spell_epl_follower_aura : public AuraScript
+{
+    PrepareAuraScript(spell_epl_follower_aura);
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_DEATH)
+            return;
+
+        CaravanFollowerInfo const* info = GetFollowerInfoBySpell(GetId());
+        Player* player = GetTarget()->ToPlayer();
+        if (!info || !player)
+            return;
+
+        // Still on his way with the player (Browman Mill), or just died (his corpse goes by itself)
+        if (KeepsCaravanFollower(player, info))
+            return;
+
+        DismissCaravanFollowers(player, info->Entry);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_epl_follower_aura::AfterRemove, EFFECT_1, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 45445, 45677, 45678, 45792, 45793, 45794 - Tarenar Sunstrike / Gidwin Goldbraids, following the player
+// What the player sees (sourced, Wowhead comments of 27371, 27463-27465, 27487 and the wiki): the follower appears beside him,
+// follows him (mounted too), joins what he fights ("Tarenar should engage", "he will attack what you attack"), and buffs him,
+// his pet and his party: Tarenar Blessing of Might, Retribution Aura and Seal of Truth, Gidwin Blessing of Kings and Devotion
+// Aura ("2 auras and 2 blessings ... devotion, ret, might and kings"), again when a blessing has run out. Tarenar of 27371 opens
+// with Divine Storm and says "Take that! Taste the Light!" / "Ahhhhh ha ha haa!" and "Wow. Is it just me, or did that one die
+// really fast?"; the Gidwins shout "Ka-boom!" and the three other lines in fights. He can die.
+// How (ours, as MoP's and Western Plaguelands' companions):
+// - A Legion guardian starts aggressive (Guardian::InitStats) and pulls every pack he passes; he is defensive here, starts no
+//   fight of his own and follows a mounted master without stopping for what he passes.
+// - He is healable: the templates' IMMUNE flags are cleared (IMMUNE_TO_PC would refuse the player's heals, and in Legion also
+//   NPC attackers, Unit::_IsValidAttackTarget).
+// - Left more than 60 yd behind (the player rode on while he fought), he is brought to the player; kept active so that his grid
+//   keeps updating while out of the player's sight.
+// - He goes when his quest is no longer in the log or the player has left his areas (also covers 27487's reward, where the
+//   cancel spell 85807 removes the aura before the quest is marked rewarded).
+// - When he dies, the player's summon aura is removed: the standing copy hidden by it is visible again (sourced for 27371: "the
+//   questgiver is back"), and at the latest 30 s later the area auras are run again for the player, which brings a new follower
+//   if the quest and area still fit (sooner on any area change or quest change; ours: retail needed a relog, which players
+//   reported as a fault).
+// - His lines go to his master only (TalkToPlayer), so players questing together don't hear each other's companions.
+struct npc_epl_caravan_follower : public ScriptedAI
+{
+    npc_epl_caravan_follower(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _info = GetFollowerInfoByEntry(me->GetEntry());
+        if (!_info || !summoner || summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        _ownerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_DEFENSIVE);
+        me->setActive(true);
+
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_FOLLOWER_SETUP, 200);
+        _events.ScheduleEvent(EVENT_FOLLOWER_ASSIST, 1000);
+        _events.ScheduleEvent(EVENT_FOLLOWER_CHECK, 1000);
+        _events.ScheduleEvent(EVENT_FOLLOWER_BUFF, 1500);
+    }
+
+    Player* GetOwnerPlayer() const
+    {
+        return _ownerGUID ? ObjectAccessor::GetPlayer(*me, _ownerGUID) : nullptr;
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!who || IsBusy())
+            return;
+
+        // Riding past: only what has turned on him
+        if (Player* owner = GetOwnerPlayer())
+            if (owner->IsMounted() && who->getVictim() != me)
+                return;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        if (!_info)
+            return;
+
+        if (me->GetEntry() == NPC_TARENAR_DEATHS_STEP)
+        {
+            _events.ScheduleEvent(EVENT_FOLLOWER_DIVINE_STORM, 500);
+            if (roll_chance_i(30))
+                TalkToPlayer(me, SAY_FOLLOWER_COMBAT, GetOwnerPlayer());
+        }
+        else if (_info->Kind == FollowerKind::Gidwin && !_talkCooldown)
+        {
+            TalkToPlayer(me, SAY_FOLLOWER_COMBAT, GetOwnerPlayer());
+            _talkCooldown = urand(20, 40) * IN_MILLISECONDS;
+        }
+    }
+
+    void KilledUnit(Unit* /*victim*/) override
+    {
+        if (me->GetEntry() == NPC_TARENAR_DEATHS_STEP && roll_chance_i(30))
+            TalkToPlayer(me, SAY_FOLLOWER_KILL, GetOwnerPlayer());
+    }
+
+    void EnterEvadeMode() override
+    {
+        ScriptedAI::EnterEvadeMode();
+        if (!_info || IsBusy())
+            return;
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        Follow();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+        me->DespawnOrUnsummon(5000);
+
+        Player* owner = GetOwnerPlayer();
+        if (!owner || !_info)
+            return;
+
+        owner->RemoveAurasDueToSpell(_info->Spell);
+        owner->AddDelayedEvent(30 * IN_MILLISECONDS, [owner]() -> void
+        {
+            if (owner->IsInWorld() && owner->IsAlive())
+                RestoreCaravanSight(owner);
+        });
+    }
+
+    virtual bool IsBusy() const { return false; }
+
+    void Follow()
+    {
+        if (Player* owner = GetOwnerPlayer())
+            if (!me->isInCombat() && !me->getVictim())
+            {
+                me->GetMotionMaster()->Clear(false);
+                me->GetMotionMaster()->MoveFollow(owner, PET_FOLLOW_DIST, me->GetFollowAngle());
+            }
+    }
+
+    void Setup()
+    {
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        Follow();
+    }
+
+    void BuffUnit(Unit* target, uint32 spell)
+    {
+        if (!target || !target->IsAlive() || !target->IsInMap(me) || !me->IsWithinDistInMap(target, 30.0f) || target->HasAura(spell))
+            return;
+        me->CastSpell(target, spell, true);
+    }
+
+    // His own aura (and seal), and his blessing on the player, his pet and his party members and their pets in reach
+    void Buff()
+    {
+        Player* owner = GetOwnerPlayer();
+        if (!owner || !_info || _info->Kind == FollowerKind::Vextul)
+            return;
+
+        uint32 blessing = _info->Kind == FollowerKind::Tarenar ? SPELL_BLESSING_OF_MIGHT : SPELL_BLESSING_OF_KINGS;
+        if (_info->Kind == FollowerKind::Tarenar)
+        {
+            BuffUnit(me, SPELL_RETRIBUTION_AURA);
+            BuffUnit(me, SPELL_SEAL_OF_TRUTH);
+        }
+        else
+            BuffUnit(me, SPELL_DEVOTION_AURA);
+
+        std::vector<Player*> players;
+        if (Group* group = owner->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref != nullptr; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    players.push_back(member);
+        }
+        else
+            players.push_back(owner);
+
+        for (Player* player : players)
+        {
+            BuffUnit(player, blessing);
+            if (Pet* pet = player->GetPet())
+                BuffUnit(pet, blessing);
+        }
+    }
+
+    // His master is gone, or his quest, or the player has left his areas: he goes. Left far behind: brought along.
+    bool Check()
+    {
+        Player* owner = GetOwnerPlayer();
+        bool keeps = owner && owner->IsInWorld() && owner->GetMapId() == me->GetMapId();
+        if (keeps && !KeepsCaravanFollower(owner, _info))
+        {
+            // The summon aura decides while the player lives: it goes with the quest and the areas (spell_area) and takes him
+            // along (spell_epl_follower_aura). His own look at the player's area can fall between two area updates.
+            keeps = _info->Kind != FollowerKind::Vextul && owner->IsAlive() && owner->HasAura(_info->Spell);
+            // Going with the aura still on (the player died): the aura goes too, so that the area auras can bring him back
+            if (!keeps && owner->HasAura(_info->Spell))
+                owner->RemoveAurasDueToSpell(_info->Spell);
+        }
+        if (!keeps)
+        {
+            me->DespawnOrUnsummon();
+            return false;
+        }
+
+        if (!IsBusy() && !me->IsWithinDistInMap(owner, 60.0f) && !owner->isInFlight() && !owner->GetVehicle())
+        {
+            if (me->isInCombat() || me->getVictim())
+                EnterEvadeMode();
+
+            Position pos = owner->GetNearPosition(owner->GetObjectSize(), float(M_PI));
+            me->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), owner->GetOrientation());
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveFollow(owner, PET_FOLLOW_DIST, me->GetFollowAngle());
+        }
+        else if (!IsBusy() && !me->isInCombat() && !me->getVictim()
+            && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            Follow();
+
+        // The leash is measured from home (Creature::canCreatureAttack): keep it at the master
+        me->SetHomePosition(owner->GetPosition());
+        return true;
+    }
+
+    void Assist()
+    {
+        Player* owner = GetOwnerPlayer();
+        if (!owner || IsBusy())
+            return;
+
+        if (owner->IsMounted())
+        {
+            // A mounted player fights nothing; a follower in a fight he was only flagged into follows instead
+            if (me->isInCombat() && me->getAttackers()->empty())
+                EnterEvadeMode();
+            return;
+        }
+
+        if (!me->getVictim() && owner->isInCombat())
+            if (Unit* victim = SelectFollowerTarget(me, owner))
+                AttackStart(victim);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_info)
+            return;
+
+        if (_talkCooldown)
+            _talkCooldown = _talkCooldown > diff ? _talkCooldown - diff : 0;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_FOLLOWER_SETUP:
+                    Setup();
+                    break;
+                case EVENT_FOLLOWER_ASSIST:
+                    Assist();
+                    _events.ScheduleEvent(EVENT_FOLLOWER_ASSIST, 1000);
+                    break;
+                case EVENT_FOLLOWER_CHECK:
+                    if (!Check())
+                        return;
+                    _events.ScheduleEvent(EVENT_FOLLOWER_CHECK, 1000);
+                    break;
+                case EVENT_FOLLOWER_BUFF:
+                    if (!me->isInCombat() && !IsBusy())
+                        Buff();
+                    _events.ScheduleEvent(EVENT_FOLLOWER_BUFF, 10000);
+                    break;
+                case EVENT_FOLLOWER_DIVINE_STORM:
+                    if (me->isInCombat())
+                    {
+                        if (Unit* victim = me->getVictim())
+                            if (me->IsWithinMeleeRange(victim))
+                                me->CastSpell(me, SPELL_DIVINE_STORM, true);
+                        _events.ScheduleEvent(EVENT_FOLLOWER_DIVINE_STORM, urand(8000, 10000));
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (IsBusy() || !UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+protected:
+    CaravanFollowerInfo const* _info = nullptr;
+    ObjectGuid _ownerGUID;
+    EventMap _events;
+    uint32 _talkCooldown = 0;
+};
+
 void AddSC_eastern_plaguelands_caravan()
 {
     RegisterCreatureAI(npc_epl_caravan_wagon);
@@ -959,4 +1514,7 @@ void AddSC_eastern_plaguelands_caravan()
     RegisterAuraScript(spell_epl_caravan_buff);
     new player_epl_caravan_buff();
     RegisterCreatureAI(npc_epl_beezil);
+    RegisterSpellScript(spell_epl_follower_summon);
+    RegisterAuraScript(spell_epl_follower_aura);
+    RegisterCreatureAI(npc_epl_caravan_follower);
 }
