@@ -22,10 +22,10 @@
 //
 // Interface (namespace WplValkyr):
 //   IsQuestInLog(player, questId)          incomplete or complete
-//   GetWantedValkyrEntry(player)           NPC_ENTHRALLED_VALKYR_PET during 26938, NPC_ENTHRALLED_VALKYR_GUARDIAN during 26937, else 0
-//                                          [B: the pet during 27089 too]
-//   IsInValkyrArea(player, entry)          where she is called: area group 2726 of 84016/84149 (Felstone 199, Charred Outpost 5392)
-//                                          [B: the 27089 pet in Andorhal]
+//   GetWantedValkyrEntry(player)           NPC_ENTHRALLED_VALKYR_PET during 26938 and Ace in the Hole 27089, NPC_ENTHRALLED_VALKYR_GUARDIAN
+//                                          during 26937, else 0
+//   IsInValkyrArea(player, entry)          where she is called: area group 2726 of 84016/84149 (Felstone 199, Charred Outpost 5392); for
+//                                          27089 area group 2705 of 84198 (Andorhal 193)
 //   FindValkyrOf(player, entry)            the player's living val'kyr of that entry (his minions), any distance on the map
 //   DismissSurplusValkyrs(player, keep)    unsummons every val'kyr (both entries) of the player except `keep` (may be nullptr)
 //   SummonValkyr(player, entry)            Map::SummonCreature with SummonProperties 3030 (guardian) / 3032 (pet, so the pet bar shows
@@ -40,13 +40,15 @@
 //   spell_wpl_bond_of_the_valkyr           84204 aura (spell_area, zone 28): every 5 s calls her inside IsInValkyrArea, swaps her,
 //                                          brings back one left behind, and dismisses her outside IsInValkyrArea (the aura stays)
 //   npc_wpl_enthralled_valkyr              44491, 45080: passive, follows her master, never fights
-//   spell_wpl_notify_valkyr                84145 [B: 84195]: a dying body's cast on its killer; his val'kyr raises it (84143 -> 84187
-//                                          kill credit 45089 to her master) and a risen trooper stands up where it fell
-//   IsCallableTrooper(creature)            the entries Call to Arms may call: 45085 [B: add the Andorhal risen troopers 45058-45061]
+//   spell_wpl_notify_valkyr                84145, 84195 (Andorhal): a dying body's cast on its killer; his val'kyr raises it (84143 ->
+//                                          84187 kill credit 45089 / 84197 -> 84196 kill credit 45102 to her master) and a risen trooper
+//                                          stands up where it fell
+//   IsCallableTrooper(creature)            the entries Call to Arms may call: 45085 and the Andorhal risen troopers 45058-45061
 //   spell_wpl_call_to_arms                 84155 (the pet's bar): a callable trooper hit joins the caster's master (SetGUID
 //                                          DATA_TROOPER_MOBILIZE); any other creature is left alone
 //   npc_wpl_forsaken_trooper               45085 (Felstone, Generic Quest Invisibility 4 82343 from its addon), 45048-45050 (risen on
-//                                          Felstone: salute and walk off) [B: 45058-45061 risen in Andorhal]. Mobilized: its master
+//                                          Felstone: salute and walk off), 45058-45061 (risen in Andorhal: wait for the raiser's Call
+//                                          to Arms, Ace in the Hole credit 45103, take the master's phases). Mobilized: its master
 //                                          becomes its owner as the core reads it (SetCreatorGUID = UNIT_FIELD_CREATED_BY, which
 //                                          GetOwnerGUID returns; SetOwnerGUID only writes the client field SUMMONED_BY), so its kills
 //                                          and damage count for him and attackers see his PvP state; PvP-attackable, follows, fights
@@ -88,9 +90,20 @@ enum Data
     NPC_FT_FELSTONE_03                          = 45050,
     NPC_FELSTONE_CHARM_CREDIT                   = 45090,
 
+    // Ace in the Hole (scope B: the second battle of Andorhal)
+    QUEST_ACE_IN_THE_HOLE                       = 27089,
+    NPC_FT_ANDORHAL_01                          = 45058,
+    NPC_FT_ANDORHAL_02                          = 45059,
+    NPC_FT_ANDORHAL_03                          = 45060,
+    NPC_FT_ANDORHAL_04                          = 45061,
+    NPC_ANDORHAL_CHARM_CREDIT                   = 45103,
+
     SPELL_SUMMON_ENTHRALLED_VALKYR_GUARDIAN     = 84016,    // area group 2726: only its area is read here, never cast
     SPELL_SUMMON_ENTHRALLED_VALKYR_PET          = 84149,    // area group 2726: only its area is read here, never cast
+    SPELL_SUMMON_ENTHRALLED_VALKYR_ANDORHAL     = 84198,    // area group 2705 (Andorhal 193): only its area is read here, never cast
     SPELL_RAISE_FORSAKEN_FELSTONE               = 84143,    // triggers 84187 Kill Credit 45089 on the caster's master
+    SPELL_RAISE_FORSAKEN_ANDORHAL               = 84197,    // triggers 84196 Kill Credit 45102 on the caster's master
+    SPELL_NOTIFY_VALKYR_ANDORHAL                = 84195,
     SPELL_GENERIC_QUEST_INVISIBILITY_4          = 82343,
 
     SUMMON_PROPERTIES_VALKYR_GUARDIAN           = 3030,     // 84016's: ally, guardian (flag 0x200), slot 6
@@ -105,6 +118,7 @@ enum Data
     EVENT_TROOPER_LEAVE                         = 3,
     EVENT_TROOPER_CHECK_OWNER                   = 4,
     EVENT_TROOPER_DISMISS                       = 5,
+    EVENT_TROOPER_EXPIRE                        = 6,
 
     EVENT_VALKYR_FOLLOW                         = 1
 };
@@ -117,7 +131,8 @@ inline bool IsQuestInLog(Player* player, uint32 questId)
 
 inline uint32 GetWantedValkyrEntry(Player* player)
 {
-    if (IsQuestInLog(player, QUEST_COMBAT_TRAINING_HORDE))
+    // Ace in the Hole: the same pet, with Call to Arms on its bar ("use your Call to Arms ability", quest text)
+    if (IsQuestInLog(player, QUEST_COMBAT_TRAINING_HORDE) || IsQuestInLog(player, QUEST_ACE_IN_THE_HOLE))
         return NPC_ENTHRALLED_VALKYR_PET;
     if (IsQuestInLog(player, QUEST_WHEN_DEATH_IS_NOT_ENOUGH))
         return NPC_ENTHRALLED_VALKYR_GUARDIAN;
@@ -144,7 +159,9 @@ inline bool IsInValkyrArea(Player* player, uint32 entry)
     if (entry == NPC_ENTHRALLED_VALKYR_GUARDIAN)
         return IsInSpellArea(player, SPELL_SUMMON_ENTHRALLED_VALKYR_GUARDIAN);
 
-    return IsQuestInLog(player, QUEST_COMBAT_TRAINING_HORDE) && IsInSpellArea(player, SPELL_SUMMON_ENTHRALLED_VALKYR_PET);
+    // Ace in the Hole calls the pet in Andorhal: the area group of 84198, the 7.3.5 summon for this quest (2705 = Andorhal 193)
+    return (IsQuestInLog(player, QUEST_COMBAT_TRAINING_HORDE) && IsInSpellArea(player, SPELL_SUMMON_ENTHRALLED_VALKYR_PET))
+        || (IsQuestInLog(player, QUEST_ACE_IN_THE_HOLE) && IsInSpellArea(player, SPELL_SUMMON_ENTHRALLED_VALKYR_ANDORHAL));
 }
 
 inline bool IsLiveValkyr(Creature* valkyr)
@@ -347,18 +364,20 @@ private:
     EventMap _events;
 };
 
-// 84145 - Notify Val'kyr [B: 84195]
+// 84145 - Notify Val'kyr, 84195 - Notify Val'kyr (Andorhal)
 // Cast by a plagued Alliance Laborer 45047 on its killer as it dies (SmartAI, triggered). If the killer (or the player whose pet or
 // trooper it is, else the body's loot recipient) has When Death is Not Enough in progress and his val'kyr is within 60 yd, she
 // raises the body (Raise Forsaken 84143, whose triggered Kill Credit 84187 goes to her master) and a Forsaken Trooper rises where
 // it fell, in the trooper model that matches the body's (45048-45050 in the order of the laborer's three models).
+// 84195 is the same for a Frightened Provincial Minuteman 45101 in Andorhal (scope B): Ace in the Hole in progress, his val'kyr pet,
+// Raise Forsaken 84197 (Kill Credit 84196 -> 45102) and a risen trooper 45058-45061 that waits for its raiser's Call to Arms.
 class spell_wpl_notify_valkyr : public SpellScript
 {
     PrepareSpellScript(spell_wpl_notify_valkyr);
 
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return ValidateSpellInfo({ SPELL_RAISE_FORSAKEN_FELSTONE });
+        return ValidateSpellInfo({ SPELL_RAISE_FORSAKEN_FELSTONE, SPELL_RAISE_FORSAKEN_ANDORHAL });
     }
 
     void HandleScript(SpellEffIndex /*effIndex*/)
@@ -373,23 +392,31 @@ class spell_wpl_notify_valkyr : public SpellScript
             player = ObjectAccessor::GetPlayer(*body, killer->GetAI()->GetGUID(DATA_TROOPER_OWNER));
         if (!player)
             player = body->GetLootRecipient();
-        if (!player || player->GetQuestStatus(QUEST_WHEN_DEATH_IS_NOT_ENOUGH) != QUEST_STATUS_INCOMPLETE)
+
+        bool const andorhal = GetSpellInfo()->Id == SPELL_NOTIFY_VALKYR_ANDORHAL;
+        uint32 const questId = andorhal ? QUEST_ACE_IN_THE_HOLE : QUEST_WHEN_DEATH_IS_NOT_ENOUGH;
+        if (!player || player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
             return;
 
-        Creature* valkyr = FindValkyrOf(player, NPC_ENTHRALLED_VALKYR_GUARDIAN);
+        Creature* valkyr = FindValkyrOf(player, andorhal ? NPC_ENTHRALLED_VALKYR_PET : NPC_ENTHRALLED_VALKYR_GUARDIAN);
         if (!valkyr || !valkyr->IsWithinDistInMap(body, 60.0f))
             return;
 
-        valkyr->CastSpell(body, SPELL_RAISE_FORSAKEN_FELSTONE, true);
+        valkyr->CastSpell(body, andorhal ? SPELL_RAISE_FORSAKEN_ANDORHAL : SPELL_RAISE_FORSAKEN_FELSTONE, true);
 
         static uint32 const FelstoneTroopers[3] = { NPC_FT_FELSTONE_01, NPC_FT_FELSTONE_02, NPC_FT_FELSTONE_03 };
-        uint32 trooperEntry = FelstoneTroopers[urand(0, 2)];
+        static uint32 const AndorhalTroopers[4] = { NPC_FT_ANDORHAL_01, NPC_FT_ANDORHAL_02, NPC_FT_ANDORHAL_03, NPC_FT_ANDORHAL_04 };
+        uint8 const models = andorhal ? 4 : 3;
+        uint32 const* troopers = andorhal ? AndorhalTroopers : FelstoneTroopers;
+        uint32 trooperEntry = troopers[urand(0, models - 1)];
         if (CreatureTemplate const* bodyTemplate = body->GetCreatureTemplate())
-            for (uint8 i = 0; i < 3; ++i)
+            for (uint8 i = 0; i < models; ++i)
                 if (bodyTemplate->Modelid[i] > 0 && uint32(bodyTemplate->Modelid[i]) == body->GetNativeDisplayId())
-                    trooperEntry = FelstoneTroopers[i];
+                    trooperEntry = troopers[i];
 
-        if (TempSummon* trooper = body->SummonCreature(trooperEntry, body->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 2 * MINUTE * IN_MILLISECONDS))
+        // An Andorhal trooper waits up to 2 min for its raiser's Call to Arms and then serves up to 10 (npc_wpl_forsaken_trooper)
+        uint32 const lifetime = andorhal ? 12 * MINUTE * IN_MILLISECONDS : 2 * MINUTE * IN_MILLISECONDS;
+        if (TempSummon* trooper = body->SummonCreature(trooperEntry, body->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, lifetime))
             if (trooper->IsAIEnabled)
                 trooper->AI()->SetGUID(player->GetGUID(), DATA_TROOPER_RAISER);
 
@@ -403,12 +430,16 @@ class spell_wpl_notify_valkyr : public SpellScript
     }
 };
 
-// The troopers Call to Arms may call. [B: add NPC_FT_ANDORHAL_01..04 (45058-45061) here]
+// The troopers Call to Arms may call: Felstone's 45085 and Andorhal's risen 45058-45061 (each trooper decides whether it answers)
 inline bool IsCallableTrooper(Creature const* creature)
 {
     switch (creature->GetEntry())
     {
         case NPC_FORSAKEN_TROOPER_FELSTONE:
+        case NPC_FT_ANDORHAL_01:
+        case NPC_FT_ANDORHAL_02:
+        case NPC_FT_ANDORHAL_03:
+        case NPC_FT_ANDORHAL_04:
             return true;
         default:
             return false;
@@ -438,10 +469,14 @@ class spell_wpl_call_to_arms : public SpellScript
 
 // 45085 - Forsaken Trooper (Felstone Field, phase 263, Generic Quest Invisibility 4 82343 from its creature_template_addon: seen and
 // called only by a player with See Quest Invis 4 84190, from When Death is Not Enough rewarded until Combat Training is)
-// 45048-45050 - Forsaken Trooper (risen on Felstone Field by the val'kyr) [B: 45058-45061, risen in Andorhal]
+// 45048-45050 - Forsaken Trooper (risen on Felstone Field by the val'kyr)
+// 45058-45061 - Forsaken Trooper (risen in Andorhal by the val'kyr pet, Ace in the Hole: scope B)
 // A risen trooper gets up, salutes the player whose val'kyr raised it and walks off. A Felstone trooper mobilized by Call to Arms gives
 // the Combat Training credit, follows its master and fights what he fights until the quest leaves his log, he dies, goes 80 yd away
 // or ten minutes pass; then it goes and comes back unclaimed at its spawn after its respawn time.
+// An Andorhal trooper stays after its salute and waits for its raiser's Call to Arms (2 min, then it goes): mobilized, it gives the Ace
+// in the Hole credit (45103) and serves like a Felstone one, in its master's phases (it rose with the body's: the val'kyr layer 268
+// only, and would never see the battle's Defenders in 261).
 struct npc_wpl_forsaken_trooper : public ScriptedAI
 {
     npc_wpl_forsaken_trooper(Creature* creature) : ScriptedAI(creature) { }
@@ -454,13 +489,15 @@ struct npc_wpl_forsaken_trooper : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        if (!IsFelstoneRisen())
+        if (!IsFelstoneRisen() && !IsAndorhalRisen())
             return;
 
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->SetReactState(REACT_PASSIVE);
         me->SetStandState(UNIT_STAND_STATE_DEAD);
         _events.ScheduleEvent(EVENT_TROOPER_STAND, 2000);
+        if (IsAndorhalRisen())
+            _events.ScheduleEvent(EVENT_TROOPER_EXPIRE, 2 * MINUTE * IN_MILLISECONDS);
     }
 
     void SetGUID(ObjectGuid const& guid, int32 id) override
@@ -515,7 +552,13 @@ struct npc_wpl_forsaken_trooper : public ScriptedAI
                     break;
                 case EVENT_TROOPER_SALUTE:
                     me->HandleEmoteCommand(EMOTE_ONESHOT_SALUTE);
-                    _events.ScheduleEvent(EVENT_TROOPER_LEAVE, 3000);
+                    // An Andorhal trooper waits for Call to Arms
+                    if (IsFelstoneRisen())
+                        _events.ScheduleEvent(EVENT_TROOPER_LEAVE, 3000);
+                    break;
+                case EVENT_TROOPER_EXPIRE:
+                    if (!_ownerGUID)
+                        me->DespawnOrUnsummon();
                     break;
                 case EVENT_TROOPER_LEAVE:
                 {
@@ -531,7 +574,7 @@ struct npc_wpl_forsaken_trooper : public ScriptedAI
                 case EVENT_TROOPER_CHECK_OWNER:
                 {
                     Player* owner = GetOwner();
-                    if (!owner || !owner->IsAlive() || !owner->IsWithinDistInMap(me, 80.0f) || !IsQuestInLog(owner, QUEST_COMBAT_TRAINING_HORDE))
+                    if (!owner || !owner->IsAlive() || !owner->IsWithinDistInMap(me, 80.0f) || !IsQuestInLog(owner, GetQuestId()))
                     {
                         Release();
                         return;
@@ -541,6 +584,7 @@ struct npc_wpl_forsaken_trooper : public ScriptedAI
                     me->SetHomePosition(owner->GetPosition());
                     KeepVisible();
                     CopyOwnerPvPFlags(owner);
+                    CopyOwnerPhases(owner);
 
                     if (!me->getVictim() && owner->isInCombat())
                         if (Unit* victim = SelectOwnerTarget(me, owner))
@@ -568,6 +612,23 @@ private:
 
     bool IsFelstone() const { return me->GetEntry() == NPC_FORSAKEN_TROOPER_FELSTONE; }
 
+    bool IsAndorhalRisen() const
+    {
+        return me->GetEntry() == NPC_FT_ANDORHAL_01 || me->GetEntry() == NPC_FT_ANDORHAL_02 || me->GetEntry() == NPC_FT_ANDORHAL_03
+            || me->GetEntry() == NPC_FT_ANDORHAL_04;
+    }
+
+    uint32 GetQuestId() const { return IsAndorhalRisen() ? uint32(QUEST_ACE_IN_THE_HOLE) : uint32(QUEST_COMBAT_TRAINING_HORDE); }
+
+    // A risen Andorhal trooper has the body's phases only (WorldObject::SummonCreature copies the summoner's): the val'kyr layer 268,
+    // where its raiser sees it but no Defender of the battle (261) stands. Mobilized, it takes its master's, so it sees and fights
+    // what he sees, and everyone who sees what it fights sees it. A Felstone trooper keeps its spawn's.
+    void CopyOwnerPhases(Player* owner)
+    {
+        if (IsAndorhalRisen())
+            me->SetPhaseId(owner->GetPhases(), true);
+    }
+
     Player* GetOwner() const { return _ownerGUID ? ObjectAccessor::GetPlayer(*me, _ownerGUID) : nullptr; }
 
     void FollowOwner(Player* owner)
@@ -587,11 +648,14 @@ private:
 
     void Mobilize(Player* player)
     {
-        // [B: a risen Andorhal trooper answers only its raiser, once on its feet]
-        if (_ownerGUID || !IsFelstone() || me->isInCombat())
+        if (_ownerGUID || me->isInCombat() || (!IsFelstone() && !IsAndorhalRisen()))
             return;
 
-        if (player->GetQuestStatus(QUEST_COMBAT_TRAINING_HORDE) != QUEST_STATUS_INCOMPLETE)
+        // A risen Andorhal trooper answers only the player whose val'kyr raised it, once it is on its feet
+        if (IsAndorhalRisen() && (player->GetGUID() != _raiserGUID || me->getStandState() != UNIT_STAND_STATE_STAND))
+            return;
+
+        if (player->GetQuestStatus(GetQuestId()) != QUEST_STATUS_INCOMPLETE)
             return;
 
         _ownerGUID = player->GetGUID();
@@ -605,7 +669,8 @@ private:
         me->m_ControlledByPlayer = true;
         _unownedPvPFlags = me->GetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG);
         CopyOwnerPvPFlags(player);
-        player->KilledMonsterCredit(NPC_FELSTONE_CHARM_CREDIT);
+        CopyOwnerPhases(player);
+        player->KilledMonsterCredit(IsAndorhalRisen() ? NPC_ANDORHAL_CHARM_CREDIT : NPC_FELSTONE_CHARM_CREDIT);
 
         KeepVisible();
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
@@ -622,7 +687,8 @@ private:
         _events.ScheduleEvent(EVENT_TROOPER_DISMISS, 10 * MINUTE * IN_MILLISECONDS);
     }
 
-    // A static Felstone trooper goes and comes back at its spawn after its respawn time, as one that was never called
+    // A static Felstone trooper goes and comes back at its spawn after its respawn time, as one that was never called (a risen
+    // Andorhal trooper is a summon: it just goes)
     void Release()
     {
         DropOwner();
