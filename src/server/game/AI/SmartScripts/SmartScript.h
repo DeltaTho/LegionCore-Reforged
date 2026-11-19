@@ -18,6 +18,7 @@
 #ifndef TRINITY_SMARTSCRIPT_H
 #define TRINITY_SMARTSCRIPT_H
 
+#include <set>
 #include "Common.h"
 #include "Creature.h"
 #include "Unit.h"
@@ -116,6 +117,7 @@ class SmartScript
         ObjectGuid mTextGUID;
         uint32 mTalkerEntry;
         bool mUseTextTimer;
+        std::set<uint32> mSpellHitInProgress;    // ids of SMART_EVENT_SPELLHIT(_TARGET) events whose action is running
 
         SMARTAI_TEMPLATE mTemplate;
         void InstallEvents();
