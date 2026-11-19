@@ -30,6 +30,8 @@
 #include "SpellAuraEffects.h"
 #include "TemporarySummon.h"
 #include "ObjectAccessor.h"
+#include "Timer.h"
+#include <map>
 
 namespace WplMenders
 {
@@ -37,15 +39,18 @@ namespace WplMenders
     {
         NPC_ZENKIKI_DRUID                   = 44269,    // 26953, 26954 (Escorting Zen'Kiki 83456)
         NPC_ZENKIKI_CULTISTS                = 44904,    // 26955 (Escorting Zen'Kiki 83819)
+        NPC_CAPTIVE_PLAGUEBEAR              = 44902,
         NPC_DISEASED_HAWK                   = 44481,
 
         SPELL_ESCORTING_ZENKIKI_DRUID       = 83456,
         SPELL_ESCORTING_ZENKIKI_CULTISTS    = 83819,
+        SPELL_REJUVENATION                  = 12160,
         SPELL_DISEASED_SPIT                 = 81236,
 
         SAY_ZENKIKI_POKED                   = 13,       // creature_text 44269 group 13 (2026_11_20_67)
 
-        AREA_MENDERS_STEAD                  = 5367
+        AREA_MENDERS_STEAD                  = 5367,
+        DATA_BEAR_HEALED                    = 1         // 44902's SmartAI: Zen'Kiki's heal landed (2026_11_20_68)
     };
 
     float const ZenKikiCatchUpDistance  = 60.0f;
@@ -265,6 +270,49 @@ struct npc_wpl_zenkiki_escort : public SmartAI
         SmartAI::OnSpellClick(clicker);
     }
 
+    // 44904 - Zen'Kiki and the Cultists 26955. A Cultist Cage opened sets data 0 = 1 on every 44904 within 10 yd (the cages'
+    // SmartAI); his rows 1-2 (Legion's) then cast Rejuvenation 12160 on the Captive Plaguebear and credit his owner. Two faults
+    // there: a door's state change reaches its SmartAI twice (GameObject::UseDoorOrButton), and a closed empty cage can be opened
+    // again, so two openings of one cage finished the quest; and the heal never landed (a player's minion is PvP-attackable,
+    // Unit::SetMinion, and may assist a creature only with the CAN_ASSIST type flags, Unit::_IsValidAssistTarget: 44902 has none),
+    // so the bear never turned brown (2026_11_20_68). Now each living bear counts once per Zen'Kiki (no bear near: no credit),
+    // Legion's rows still run for it, and the heal is applied by the bear on itself in Zen'Kiki's name (a self-cast passes the
+    // assist check), which tells the bear's SmartAI to change its coat.
+    void SetData(uint32 id, uint32 value) override
+    {
+        if (me->GetEntry() != NPC_ZENKIKI_CULTISTS || id != 0 || value != 1)
+        {
+            SmartAI::SetData(id, value);
+            return;
+        }
+
+        Creature* bear = nullptr;
+        std::list<Creature*> bears;
+        me->GetCreatureListWithEntryInGrid(bears, NPC_CAPTIVE_PLAGUEBEAR, 10.0f);
+        for (Creature* candidate : bears)
+        {
+            if (!candidate->IsAlive() || candidate->IsDespawn())
+                continue;
+
+            auto itr = _healedBears.find(candidate->GetGUID());
+            if (itr != _healedBears.end() && GetMSTimeDiffToNow(itr->second) < BearCreditCooldown)
+                continue;
+
+            if (!bear || me->GetDistance(candidate) < me->GetDistance(bear))
+                bear = candidate;
+        }
+
+        if (!bear)
+            return;
+
+        _healedBears[bear->GetGUID()] = getMSTime();
+        SmartAI::SetData(id, value);
+
+        bear->CastSpell(bear, SPELL_REJUVENATION, true, nullptr, nullptr, me->GetGUID());
+        if (bear->IsAIEnabled)
+            bear->AI()->SetData(DATA_BEAR_HEALED, 1);
+    }
+
     void UpdateAI(uint32 diff) override
     {
         if (_assistTimer <= diff)
@@ -299,6 +347,8 @@ private:
     }
 
     uint32 _assistTimer = 1 * IN_MILLISECONDS;
+    std::map<ObjectGuid, uint32> _healedBears;              // 44904: bears already counted (a bear despawns 7 s after its cage opens)
+    static uint32 const BearCreditCooldown = 60 * IN_MILLISECONDS;  // the bear respawns after 120 s and counts again
 };
 
 // 44481 - Diseased Hawk (A Different Approach 26954)
