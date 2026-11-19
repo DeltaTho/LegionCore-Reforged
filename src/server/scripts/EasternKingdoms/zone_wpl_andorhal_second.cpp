@@ -26,6 +26,13 @@
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include "MoveSpline.h"
+#include "QuestDef.h"
+#include "PhaseMgr.h"
+#include "ConditionMgr.h"
+#include "ScriptedGossip.h"
+#include "SpellMgr.h"
+#include "SpellInfo.h"
+#include "zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
 
 /*######
 ## Ace in the Hole (27089)
@@ -448,10 +455,613 @@ class spell_wpl_ride_gargoyle_seat : public AuraScript
     }
 };
 
+/*######
+## Scene helpers (The Reckoning, The Depravity of the Forsaken)
+######*/
+
+// The player's own living summon of an entry nearby. The scenes' actors are personal summons; a grid search finds other players'
+// actors too (grid searchers ignore phases), so only those whose summoner is this player count.
+static Creature* FindOwnActor(Player* player, uint32 entry, float range = 100.0f)
+{
+    std::list<Creature*> creatures;
+    player->GetCreatureListWithEntryInGrid(creatures, entry, range);
+    for (Creature* creature : creatures)
+        if (creature->IsAlive() && creature->isSummon() && creature->ToTempSummon()->GetSummonerGUID() == player->GetGUID())
+            return creature;
+    return nullptr;
+}
+
+// A phase definition with an aura condition is evaluated again only when told (PhaseMgr::NotifyConditionChanged): the scenes'
+// phase auras hide or show the camp Sylvanas / Koltira (definitions 23 and 26 test 84252)
+static void RefreshAuraPhases(Player* player)
+{
+    if (!player->IsInWorld() || !player->GetSession() || player->GetSession()->PlayerLogout())
+        return;
+
+    PhaseUpdateData updateData;
+    updateData.AddConditionType(CONDITION_AURA);
+    player->GetPhaseMgr().NotifyConditionChanged(updateData);
+}
+
+/*######
+## The Reckoning (27144, Horde)
+######*/
+
+enum TheReckoning
+{
+    QUEST_THE_RECKONING                         = 27144,
+
+    NPC_RECKONING_SYLVANAS                      = 45111,
+    NPC_RECKONING_KOLTIRA                       = 45112,
+    NPC_RECKONING_CAMERA                        = 45113,
+    NPC_RECKONING_PORTAL                        = 45114,
+    NPC_RECKONING_DOPPELGANGER                  = 45127,
+
+    SPELL_RECKONING_SUMMON_SYLVANAS             = 84208,
+    SPELL_RECKONING_SUMMON_KOLTIRA              = 84209,
+    SPELL_RECKONING_SUMMON_CAMERA               = 84211,    // SummonProperties 161 (vehicle): the caster rides it (46598, first free seat)
+    SPELL_RECKONING_CHANNEL_SYLVANAS            = 84214,
+    SPELL_RECKONING_SUMMON_PORTAL               = 84218,
+    SPELL_RECKONING_CHANNEL_KOLTIRA             = 84219,
+    SPELL_RECKONING_CHANNEL_PORTAL              = 84221,
+    SPELL_RECKONING_CHAIN                       = 84239,
+    SPELL_RECKONING_FORCE_PHASE                 = 84252,    // phase 269 "Andorhal 05 - Andorhal Event"
+    SPELL_RECKONING_CANCEL_PHASE_AND_TELEPORT   = 84257,    // removes 84252, teleports (effect 252, spell_target_position)
+    SPELL_RECKONING_SUMMON_DOPPELGANGER         = 84258,
+    SPELL_RECKONING_MIRROR_IMAGE                = 84259,
+
+    // Reckoning Event Camera 45113, Vehicle 1079: seat 0 (VehicleSeat 8465, CameraMode 42, attachment + (8.5, 1, 1.2)), seats 1 and
+    // 2 (8466 / 8467, CameraMode 43, + (-1, 2, 3) / (0, 4, 4)); all three CAN_ENTER_OR_EXIT, no CAN_CONTROL. On MoP (5.4.8 client) the
+    // view of these modes was aimed by the passenger's channel object; for 7.3.5 that is not known (CameraMode DB2 not cached): the
+    // player channels on the actor of each shot all the same (test sheet).
+    RECKONING_SEAT_WIDE                         = 0,
+    RECKONING_SEAT_CLOSE                        = 1,
+    RECKONING_SEAT_HIGH                         = 2,
+
+    // Lady Sylvanas Windrunner 45111 (creature_text, BroadcastText 45245 ...)
+    TALK_RECKONING_SUMMONS                      = 0,
+    TALK_RECKONING_INSOLENCE                    = 1,
+    TALK_RECKONING_NO_THANKS                    = 2,
+    TALK_RECKONING_SECRET                       = 3,
+    TALK_RECKONING_WEAK                         = 4,
+    TALK_RECKONING_BENEATH                      = 5,
+    TALK_RECKONING_QUIET                        = 6,
+    TALK_RECKONING_THANK_ME                     = 7,
+
+    // Koltira Deathweaver 45112
+    TALK_RECKONING_DELIVER                      = 0,
+    TALK_RECKONING_VICTORIOUS                   = 1,
+    TALK_RECKONING_STAMMER                      = 2,
+    TALK_RECKONING_NO                           = 3,
+
+    EVENT_RECKONING_START                       = 1,    // 1-14: the scene, in order
+    EVENT_RECKONING_CHECK_PLAYER                = 20,
+
+    POINT_RECKONING_BEFORE_QUEEN                = 1,
+    POINT_RECKONING_INTO_PORTAL                 = 2
+};
+
+// Where Koltira kneels before his queen (ours, as MoP: 1.6 yd north-west of the doppelganger's spot, 5 yd from Sylvanas)
+Position const ReckoningKoltiraStop = { 1541.50f, -1687.30f, 57.42f, 0.0f };
+
+static uint32 ReckoningChannelSpellFor(uint32 targetEntry)
+{
+    switch (targetEntry)
+    {
+        case NPC_RECKONING_KOLTIRA:
+            return SPELL_RECKONING_CHANNEL_KOLTIRA;
+        case NPC_RECKONING_PORTAL:
+            return SPELL_RECKONING_CHANNEL_PORTAL;
+        default:
+            return SPELL_RECKONING_CHANNEL_SYLVANAS;
+    }
+}
+
+static bool IsReckoningChannel(uint32 spellId)
+{
+    return spellId == SPELL_RECKONING_CHANNEL_SYLVANAS || spellId == SPELL_RECKONING_CHANNEL_KOLTIRA || spellId == SPELL_RECKONING_CHANNEL_PORTAL;
+}
+
+// Aims the seated player's view at one of the player's actors: the player channels on it (the conditions and
+// spell_wpl_reckoning_channel_target pick the player's own actor). Only when seated: boarding and seat changes interrupt it.
+static void AimReckoningCamera(Player* player, uint32 targetEntry)
+{
+    if (!player->GetVehicle() || !FindOwnActor(player, targetEntry))
+        return;
+
+    uint32 const spellId = ReckoningChannelSpellFor(targetEntry);
+    if (Spell const* channel = player->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+    {
+        if (channel->GetSpellInfo()->Id == spellId)
+            return;
+        player->InterruptSpell(CURRENT_CHANNELED_SPELL);
+    }
+    player->CastSpell(player, spellId, true);
+}
+
+static void StopReckoningAim(Player* player)
+{
+    if (Spell const* channel = player->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        if (IsReckoningChannel(channel->GetSpellInfo()->Id))
+            player->InterruptSpell(CURRENT_CHANNELED_SPELL);
+}
+
+// 44451 - Lady Sylvanas Windrunner (the Forsaken camp in Andorhal, phase 181)
+// Starts The Reckoning for the player who accepts it, and again from her menu while the quest is open and the scene was cut short
+// (logout, death, walking away, Leave Vehicle): the scene is the quest's only credit. Legion's own version (her SmartAI and timed
+// list 4445100) played it in public with half-garbled lines and credited everyone within 20 yd.
+struct npc_wpl_sylvanas_andorhal : public ScriptedAI
+{
+    explicit npc_wpl_sylvanas_andorhal(Creature* creature) : ScriptedAI(creature) { }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_THE_RECKONING)
+            StartReckoning(player);
+    }
+
+    // After the menu went out (NPCHandler): close it when the scene starts
+    void sGossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_THE_RECKONING) == QUEST_STATUS_INCOMPLETE && StartReckoning(player))
+            player->PlayerTalkClass->SendCloseGossip();
+    }
+
+    // Force Phase (phase 269; the camp Sylvanas and Koltira drop out: definitions 23 / 26), the scene's personal Sylvanas and Koltira
+    // at their sniffed spots, the player's doppelganger in the player's place before her (Mirror Image Aura: looks and weapons), and
+    // the camera, which seats the player. A player already on a vehicle or a taxi watches in person.
+    static bool StartReckoning(Player* player)
+    {
+        if (!player->IsAlive() || player->HasAura(SPELL_RECKONING_FORCE_PHASE) || FindOwnActor(player, NPC_RECKONING_SYLVANAS)
+            || FindOwnActor(player, NPC_RECKONING_CAMERA))
+            return false;
+
+        player->CastSpell(player, SPELL_RECKONING_FORCE_PHASE, true);
+        player->CastSpell(player, SPELL_RECKONING_SUMMON_SYLVANAS, true);
+        player->CastSpell(player, SPELL_RECKONING_SUMMON_KOLTIRA, true);
+        player->CastSpell(player, SPELL_RECKONING_SUMMON_DOPPELGANGER, true);
+        player->CastSpell(player, SPELL_RECKONING_MIRROR_IMAGE, true);
+        if (!player->GetVehicle() && !player->isInFlight())
+            player->CastSpell(player, SPELL_RECKONING_SUMMON_CAMERA, true);
+        return true;
+    }
+};
+
+// 45111 - Lady Sylvanas Windrunner (The Reckoning, the player's personal summon)
+// Runs the scene: calls Koltira down, condemns him, opens the portal, the chain drags him in, credits the player and ends the phase.
+// Every way out (logout, death, walking 60 yd away, Leave Vehicle, the quest abandoned, the phase aura gone) ends the scene once;
+// only the full scene credits. She also moves the player between the camera's seats (ours: which seat shows what, as MoP).
+struct npc_wpl_reckoning_sylvanas : public ScriptedAI
+{
+    explicit npc_wpl_reckoning_sylvanas(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _playerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        _events.ScheduleEvent(EVENT_RECKONING_START, 2000);
+        _events.ScheduleEvent(EVENT_RECKONING_CHECK_PLAYER, 1000);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_finished)
+            return;
+
+        if (_seatChangeTimer)
+            _seatChangeTimer = _seatChangeTimer > diff ? _seatChangeTimer - diff : 0;
+
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+            if (eventId == EVENT_RECKONING_CHECK_PLAYER)
+            {
+                if (!player || !player->IsInWorld() || !player->IsAlive() || !player->IsWithinDistInMap(me, 60.0f)
+                    || !player->HasAura(SPELL_RECKONING_FORCE_PHASE) || player->GetQuestStatus(QUEST_THE_RECKONING) != QUEST_STATUS_INCOMPLETE)
+                {
+                    End(player, false);
+                    return;
+                }
+
+                // Getting out of the camera ends the scene like walking away. Legion's seat change is asynchronous (the rider has no
+                // vehicle until his next update): that gap is no exit. Not seated after 3 s: seat 0 is named once; without a camera
+                // the player watches in person. A camera seen once and gone (Leave Vehicle before the first check: the camera, the
+                // player's minion, goes with the exit, Unit::_ExitVehicle) is an exit too.
+                Creature* camera = FindOwnActor(player, NPC_RECKONING_CAMERA);
+                if (camera)
+                    _cameraSeen = true;
+                if (_cameraSeen && !camera && !_seatChangeTimer)
+                {
+                    End(player, false);
+                    return;
+                }
+
+                if (camera && player->GetVehicleBase() == camera)
+                {
+                    _seated = true;
+                    _seatChangeTimer = 0;
+                    if (player->GetTransSeat() != _shotSeat)
+                        SetCameraSeat(player, _shotSeat);
+                    else
+                        AimReckoningCamera(player, _shotEntry);
+                }
+                else if (_seated && !_seatChangeTimer)
+                {
+                    End(player, false);
+                    return;
+                }
+                else if (!_seated && camera && !player->GetVehicle() && ++_boardTries == 3)
+                    player->EnterVehicle(camera, RECKONING_SEAT_WIDE);
+
+                _events.ScheduleEvent(EVENT_RECKONING_CHECK_PLAYER, 1000);
+                continue;
+            }
+
+            if (!player)
+                continue;
+
+            Creature* koltira = FindOwnActor(player, NPC_RECKONING_KOLTIRA);
+            switch (eventId)
+            {
+                case EVENT_RECKONING_START:
+                    TalkToPlayer(me, TALK_RECKONING_SUMMONS, player);
+                    if (koltira)
+                    {
+                        koltira->SetWalk(true);
+                        koltira->GetMotionMaster()->MovePoint(POINT_RECKONING_BEFORE_QUEEN, ReckoningKoltiraStop);
+                    }
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 1, 9000);
+                    break;
+                case EVENT_RECKONING_START + 1:
+                    SetShot(player, RECKONING_SEAT_WIDE, NPC_RECKONING_KOLTIRA);
+                    if (koltira)
+                    {
+                        koltira->SetFacingToObject(me);
+                        koltira->HandleEmoteCommand(EMOTE_ONESHOT_KNEEL);
+                        TalkToPlayer(koltira, TALK_RECKONING_DELIVER, player);
+                    }
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 2, 5000);
+                    break;
+                case EVENT_RECKONING_START + 2:
+                    TalkToPlayer(me, TALK_RECKONING_INSOLENCE, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 3, 7000);
+                    break;
+                case EVENT_RECKONING_START + 3:
+                    TalkToPlayer(koltira, TALK_RECKONING_VICTORIOUS, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 4, 5000);
+                    break;
+                case EVENT_RECKONING_START + 4:
+                    TalkToPlayer(me, TALK_RECKONING_NO_THANKS, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 5, 7000);
+                    break;
+                case EVENT_RECKONING_START + 5:
+                    SetShot(player, RECKONING_SEAT_HIGH, NPC_RECKONING_SYLVANAS);
+                    TalkToPlayer(me, TALK_RECKONING_SECRET, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 6, 7000);
+                    break;
+                case EVENT_RECKONING_START + 6:
+                    TalkToPlayer(koltira, TALK_RECKONING_STAMMER, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 7, 4000);
+                    break;
+                case EVENT_RECKONING_START + 7:
+                    TalkToPlayer(me, TALK_RECKONING_WEAK, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 8, 6000);
+                    break;
+                case EVENT_RECKONING_START + 8:
+                    TalkToPlayer(me, TALK_RECKONING_BENEATH, player);
+                    player->CastSpell(player, SPELL_RECKONING_SUMMON_PORTAL, true);
+                    SetShot(player, RECKONING_SEAT_CLOSE, NPC_RECKONING_PORTAL);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 9, 6000);
+                    break;
+                case EVENT_RECKONING_START + 9:
+                    TalkToPlayer(koltira, TALK_RECKONING_NO, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 10, 3000);
+                    break;
+                case EVENT_RECKONING_START + 10:
+                    TalkToPlayer(me, TALK_RECKONING_QUIET, player);
+                    if (koltira)
+                        if (Creature* portal = FindOwnActor(player, NPC_RECKONING_PORTAL))
+                        {
+                            // The Reckoning: Chain 01 (channelled; Koltira by condition, the player's own by spell_wpl_reckoning_chain)
+                            portal->CastSpell(koltira, SPELL_RECKONING_CHAIN, true);
+                            koltira->SetWalk(true);
+                            koltira->GetMotionMaster()->MovePoint(POINT_RECKONING_INTO_PORTAL, portal->GetPosition());
+                        }
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 11, 5000);
+                    break;
+                case EVENT_RECKONING_START + 11:
+                    // Back behind Sylvanas before Koltira and the portal go, so the aim never loses its target
+                    SetShot(player, RECKONING_SEAT_WIDE, NPC_RECKONING_SYLVANAS);
+                    if (koltira)
+                        koltira->DespawnOrUnsummon();
+                    if (Creature* portal = FindOwnActor(player, NPC_RECKONING_PORTAL))
+                        portal->DespawnOrUnsummon(2 * IN_MILLISECONDS);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 12, 2000);
+                    break;
+                case EVENT_RECKONING_START + 12:
+                    me->SetFacingToObject(player);
+                    TalkToPlayer(me, TALK_RECKONING_THANK_ME, player);
+                    _events.ScheduleEvent(EVENT_RECKONING_START + 13, 4000);
+                    break;
+                case EVENT_RECKONING_START + 13:
+                    End(player, true);
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    // One shot of the scene: the seat (its CameraMode) and the actor the player channels on
+    void SetShot(Player* player, int8 seatId, uint32 targetEntry)
+    {
+        _shotSeat = seatId;
+        _shotEntry = targetEntry;
+        if (!SetCameraSeat(player, seatId))
+            AimReckoningCamera(player, targetEntry);
+    }
+
+    // Moves the seated player to another seat of the camera; the check above aims again once seated. Returns whether a change began.
+    bool SetCameraSeat(Player* player, int8 seatId)
+    {
+        Creature* camera = FindOwnActor(player, NPC_RECKONING_CAMERA);
+        if (!camera || player->GetVehicleBase() != camera || player->GetTransSeat() == seatId)
+            return false;
+
+        _seatChangeTimer = 3 * IN_MILLISECONDS;
+        player->ChangeSeat(seatId);
+        // Vehicle::RemovePassenger's Parachute for a rider with MOVEMENTFLAG_FLYING: nobody got out
+        player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+        return true;
+    }
+
+    void End(Player* player, bool credit)
+    {
+        if (_finished)
+            return;
+        _finished = true;
+        _events.Reset();
+
+        if (player)
+        {
+            StopReckoningAim(player);
+            if (credit && player->GetQuestStatus(QUEST_THE_RECKONING) == QUEST_STATUS_INCOMPLETE)
+                player->KilledMonsterCredit(NPC_RECKONING_SYLVANAS);
+
+            for (uint32 entry : { uint32(NPC_RECKONING_KOLTIRA), uint32(NPC_RECKONING_PORTAL), uint32(NPC_RECKONING_DOPPELGANGER) })
+                if (Creature* actor = FindOwnActor(player, entry))
+                    actor->DespawnOrUnsummon();
+
+            // Out of the camera (set down on the ground under it: npc_wpl_reckoning_actor::CalcExitVehiclePos). Between the two halves
+            // of a seat change the rider has no vehicle but a join pending on the camera: taking the ride aura off the camera
+            // cancels it (HandleAuraControlVehicle -> RemovePendingEventsForPassenger).
+            if (Creature* camera = FindOwnActor(player, NPC_RECKONING_CAMERA))
+            {
+                if (player->GetVehicleBase() == camera)
+                    player->ExitVehicle();
+                else
+                    camera->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE, player->GetGUID());
+                camera->DespawnOrUnsummon(500);
+            }
+
+            // Cancel Phase and Teleport once getting off is over: a teleport sent in the exit's tick leaves the client's view in the
+            // camera (MoP, Hillsbrad). A dead player only loses the phase.
+            player->AddDelayedEvent(300, [player]()
+            {
+                if (!player->IsInWorld())
+                    return;
+
+                if (player->IsAlive() && !player->GetVehicle())
+                {
+                    player->SetFallInformation(0, player->GetPositionZ());
+                    player->CastSpell(player, SPELL_RECKONING_CANCEL_PHASE_AND_TELEPORT, true);
+                }
+                player->RemoveAurasDueToSpell(SPELL_RECKONING_FORCE_PHASE);
+            });
+        }
+
+        me->DespawnOrUnsummon(credit ? 1 * IN_MILLISECONDS : 0);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    uint32 _seatChangeTimer = 0;
+    uint32 _shotEntry = NPC_RECKONING_SYLVANAS;
+    uint8 _boardTries = 0;
+    int8 _shotSeat = RECKONING_SEAT_WIDE;
+    bool _finished = false;
+    bool _seated = false;
+    bool _cameraSeen = false;
+};
+
+// 45112 - Koltira Deathweaver, 45113 - Reckoning Event Camera, 45114 - Portal to Undercity, 45127 - Your Doppelganger (The Reckoning)
+// Actors only: passive, immune, never in combat; Sylvanas moves and voices them. Each goes once its player is gone or out of the scene.
+struct npc_wpl_reckoning_actor : public ScriptedAI
+{
+    explicit npc_wpl_reckoning_actor(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _playerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        if (me->GetEntry() == NPC_RECKONING_CAMERA)
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    // The camera's seats are up to 4 yd above the floor (attachment offsets): the rider gets out on the ground beneath it
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        float x = me->GetPositionX(), y = me->GetPositionY(), z = me->GetPositionZ();
+        me->UpdateGroundPositionZ(x, y, z);
+        pos.Relocate(x, y, z, me->GetOrientation());
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = 2 * IN_MILLISECONDS;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->HasAura(SPELL_RECKONING_FORCE_PHASE) || !FindOwnActor(player, NPC_RECKONING_SYLVANAS))
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    ObjectGuid _playerGUID;
+    uint32 _checkTimer = 2 * IN_MILLISECONDS;
+};
+
+// 84259 - Mirror Image Aura (The Reckoning)
+// The player's doppelganger takes the player's looks (effect 0, CLONE_CASTER) and weapons: effects 1 and 2 are script effects whose
+// values are Copy Weapon 41055 and Copy Off-hand Weapon 45206, cast by the player on the double (spell_generic_clone_weapon). The
+// condition only names the entry; another player's double can stand on the same spot, so the target is the caster's own.
+class spell_wpl_reckoning_mirror_image : public SpellScript
+{
+    PrepareSpellScript(spell_wpl_reckoning_mirror_image);
+
+    void SelectOwnDouble(WorldObject*& target)
+    {
+        if (Player* player = GetCaster()->ToPlayer())
+            if (Creature* own = FindOwnActor(player, NPC_RECKONING_DOPPELGANGER, 40.0f))
+                target = own;
+    }
+
+    void HandleCopyWeapon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+        if (Unit* target = GetHitUnit())
+            GetCaster()->CastSpell(target, uint32(GetEffectValue()), true);
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_reckoning_mirror_image::SelectOwnDouble, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_reckoning_mirror_image::SelectOwnDouble, EFFECT_1, TARGET_UNIT_NEARBY_ENTRY);
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_reckoning_mirror_image::SelectOwnDouble, EFFECT_2, TARGET_UNIT_NEARBY_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_wpl_reckoning_mirror_image::HandleCopyWeapon, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+        OnEffectHitTarget += SpellEffectFn(spell_wpl_reckoning_mirror_image::HandleCopyWeapon, EFFECT_2, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 84239 - The Reckoning: Chain 01, cast by the scene's portal: the Koltira of the same player's scene
+class spell_wpl_reckoning_chain : public SpellScript
+{
+    PrepareSpellScript(spell_wpl_reckoning_chain);
+
+    void SelectOwnKoltira(WorldObject*& target)
+    {
+        TempSummon* portal = GetCaster()->ToTempSummon();
+        Player* player = portal ? ObjectAccessor::GetPlayer(*portal, portal->GetSummonerGUID()) : nullptr;
+        if (Creature* own = player ? FindOwnActor(player, NPC_RECKONING_KOLTIRA) : nullptr)
+            target = own;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_reckoning_chain::SelectOwnKoltira, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
+// 84214 - Channel Target Sylvanas, 84219 - Channel Target Koltira, 84221 - Channel Target Portal (The Reckoning)
+// The seated player's aiming channel: the caster's own actor of the entry the condition names
+class spell_wpl_reckoning_channel_target : public SpellScript
+{
+    PrepareSpellScript(spell_wpl_reckoning_channel_target);
+
+    void SelectOwnActor(WorldObject*& target)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player)
+            return;
+
+        uint32 entry = NPC_RECKONING_SYLVANAS;
+        if (GetSpellInfo()->Id == SPELL_RECKONING_CHANNEL_KOLTIRA)
+            entry = NPC_RECKONING_KOLTIRA;
+        else if (GetSpellInfo()->Id == SPELL_RECKONING_CHANNEL_PORTAL)
+            entry = NPC_RECKONING_PORTAL;
+
+        if (Creature* own = FindOwnActor(player, entry))
+            target = own;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_wpl_reckoning_channel_target::SelectOwnActor, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
+// 84252 - The Reckoning: Force Phase
+// Kept only while the player's scene Sylvanas is there: the aura is saved at logout, and without this a player who logged out
+// mid-scene would come back alone in phase 269, without the camp Sylvanas (the quest's ender) and Koltira. Its coming and going
+// re-evaluates the definitions that test it (23 Koltira, 26 Sylvanas).
+class spell_wpl_reckoning_force_phase : public AuraScript
+{
+    PrepareAuraScript(spell_wpl_reckoning_force_phase);
+
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = 3 * IN_MILLISECONDS;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+        Player* player = GetTarget()->ToPlayer();
+        if (player && player->IsInWorld() && !FindOwnActor(player, NPC_RECKONING_SYLVANAS))
+            Remove();
+    }
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            RefreshAuraPhases(player);
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            RefreshAuraPhases(player);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_wpl_reckoning_force_phase::CalcPeriodic, EFFECT_0, SPELL_AURA_PHASE);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_wpl_reckoning_force_phase::OnPeriodic, EFFECT_0, SPELL_AURA_PHASE);
+        AfterEffectApply += AuraEffectApplyFn(spell_wpl_reckoning_force_phase::AfterApply, EFFECT_0, SPELL_AURA_PHASE, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_wpl_reckoning_force_phase::AfterRemove, EFFECT_0, SPELL_AURA_PHASE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 void AddSC_wpl_andorhal_second()
 {
     new at_wpl_lurids_body();
     RegisterCreatureAI(npc_wpl_ebon_gargoyle);
     RegisterSpellScript(spell_wpl_ride_gargoyle);
     RegisterAuraScript(spell_wpl_ride_gargoyle_seat);
+    RegisterCreatureAI(npc_wpl_sylvanas_andorhal);
+    RegisterCreatureAI(npc_wpl_reckoning_sylvanas);
+    RegisterCreatureAI(npc_wpl_reckoning_actor);
+    RegisterSpellScript(spell_wpl_reckoning_mirror_image);
+    RegisterSpellScript(spell_wpl_reckoning_chain);
+    RegisterSpellScript(spell_wpl_reckoning_channel_target);
+    RegisterAuraScript(spell_wpl_reckoning_force_phase);
 }
