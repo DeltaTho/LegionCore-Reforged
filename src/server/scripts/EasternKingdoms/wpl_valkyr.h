@@ -37,7 +37,8 @@
 //                                          NearTeleportTo, as the bond aura does).
 //   SelectOwnerTarget(me, owner, range)    what a helper of `owner` should fight: his melee target, else one of his attackers, else
 //                                          his selected unit while it is in combat; nullptr if none (also used by the minutemen)
-//   spell_wpl_bond_of_the_valkyr           84204 aura (spell_area, zone 28): calls, swaps, brings back and dismisses her every 5 s
+//   spell_wpl_bond_of_the_valkyr           84204 aura (spell_area, zone 28): every 5 s calls her inside IsInValkyrArea, swaps her,
+//                                          brings back one left behind, and dismisses her outside IsInValkyrArea (the aura stays)
 //   npc_wpl_enthralled_valkyr              44491, 45080: passive, follows her master, never fights
 //   spell_wpl_notify_valkyr                84145 [B: 84195]: a dying body's cast on its killer; his val'kyr raises it (84143 -> 84187
 //                                          kill credit 45089 to her master) and a risen trooper stands up where it fell
@@ -136,7 +137,8 @@ inline bool IsInSpellArea(Player* player, uint32 spellId)
 }
 
 // Where the quest calls her: the area group of her 7.3.5 summon spells (84016 and 84149: 2726 = Felstone Field 199 and the Charred
-// Outpost 5392). Bond of the Val'kyr covers the whole zone (spell_area 28): once called she follows her master anywhere in it.
+// Outpost 5392). Bond of the Val'kyr covers the whole zone (spell_area 28), but she is with her master only inside this area: "when
+// you go out of the designated questing area, the Val'kyr disappears" (Wowhead 26937, 2011); the bond calls her back on return.
 inline bool IsInValkyrArea(Player* player, uint32 entry)
 {
     if (entry == NPC_ENTHRALLED_VALKYR_GUARDIAN)
@@ -210,8 +212,8 @@ inline Unit* SelectOwnerTarget(Creature* me, Unit* owner, float range = 50.0f)
 
 // 84204 - Bond of the Val'kyr
 // Given by spell_area in Western Plaguelands while 26937 or 26938 is in the log. Every 5 s (ours, as on MoP): one val'kyr of the
-// entry the quest wants; she is called where the quest calls her (IsInValkyrArea) and then follows her master; the other entry and
-// any second copy go; one left far behind is brought back while he is in her area and dismissed while he is not. After a login, a
+// entry the quest wants, only while he is where the quest calls her (IsInValkyrArea); outside it she is dismissed and the aura
+// stays; the other entry and any second copy go; one left far behind is brought back. After a login, a
 // death or a teleport the next check calls her again.
 class spell_wpl_bond_of_the_valkyr : public AuraScript
 {
@@ -259,15 +261,15 @@ public:
         if (!wanted)
             return;
 
-        if (valkyr && valkyr->IsWithinDistInMap(player, 60.0f))
-            return;
-
         if (!IsInValkyrArea(player, wanted))
         {
             if (valkyr)
                 valkyr->DespawnOrUnsummon();
             return;
         }
+
+        if (valkyr && valkyr->IsWithinDistInMap(player, 60.0f))
+            return;
 
         // One left far behind is brought to him rather than replaced: a second pet of the same entry would not become his pet
         if (valkyr)
