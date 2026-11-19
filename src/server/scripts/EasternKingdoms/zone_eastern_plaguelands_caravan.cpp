@@ -983,6 +983,12 @@ enum CaravanFollowers
     AREA_DEATHS_BREACH              = 4544,
     AREA_EASTWALL_TOWER             = 2271,
     AREA_IXLARS_DOMAIN              = 5463,
+    AREA_ZULMASHAR                  = 2273,
+
+    NPC_VEXTUL_FOLLOWER             = 45741,   // Out of the Ziggurat 27481 / Into the Flames 27482 (85334, scope C's spell_area row)
+    SPELL_SUMMON_VEXTUL             = 85334,
+    QUEST_OUT_OF_THE_ZIGGURAT       = 27481,
+    QUEST_INTO_THE_FLAMES           = 27482,
 
     // The paladins' buffs (all in 7.3.5; the summoned Gidwin 45677 / Tarenar 45678 already wear Devotion / Retribution Aura
     // from their template addons)
@@ -1036,6 +1042,9 @@ std::vector<CaravanFollowerInfo> const CaravanFollowerInfos =
         { AREA_LIGHTS_HOPE_CHAPEL, AREA_BROWMAN_MILL, AREA_THE_NOXIOUS_GLADE, AREA_PESTILENT_SCAR, AREA_DEATHS_BREACH }, FollowerKind::Gidwin },
     { NPC_TARENAR_IXLAR, SPELL_SUMMON_TARENAR_IXLAR, { QUEST_IXLAR_THE_UNDERLORD },
         { AREA_EASTWALL_TOWER, AREA_IXLARS_DOMAIN }, FollowerKind::Tarenar },
+    // Its quests are a pair: from Out of the Ziggurat taken until Into the Flames is credited (KeepsCaravanFollower)
+    { NPC_VEXTUL_FOLLOWER, SPELL_SUMMON_VEXTUL, { QUEST_OUT_OF_THE_ZIGGURAT, QUEST_INTO_THE_FLAMES },
+        { AREA_ZULMASHAR }, FollowerKind::Vextul },
 };
 
 static CaravanFollowerInfo const* GetFollowerInfoByEntry(uint32 entry)
@@ -1067,7 +1076,17 @@ static bool KeepsCaravanFollower(Player* player, CaravanFollowerInfo const* info
         return false;
 
     bool questOk = false;
-    for (uint32 questId : info->Quests)
+    if (info->Kind == FollowerKind::Vextul)
+    {
+        // Out of the Ziggurat is handed in from the log and Into the Flames offered at once: Vex'tul stays from the first taken
+        // until the second is credited (his body burned) or dropped. Legion's spell_area row of 85334 (scope C's) keeps the aura
+        // up to the reward; once 27482 is complete he is no longer summoned.
+        QuestStatus first = player->GetQuestStatus(QUEST_OUT_OF_THE_ZIGGURAT);
+        QuestStatus second = player->GetQuestStatus(QUEST_INTO_THE_FLAMES);
+        questOk = first != QUEST_STATUS_NONE && first != QUEST_STATUS_FAILED
+            && (second == QUEST_STATUS_NONE || second == QUEST_STATUS_INCOMPLETE);
+    }
+    else for (uint32 questId : info->Quests)
         if (IsCaravanQuestInLog(player, questId))
             questOk = true;
 
@@ -1504,6 +1523,162 @@ protected:
     uint32 _talkCooldown = 0;
 };
 
+enum VextulFarewell
+{
+    NPC_INTO_THE_FLAMES_CREDIT      = 45738,   // the bunny on the bonfire (its SmartAI credits the thrower: Legion's, kept)
+    SPELL_VEXTUL_DEATH              = 85337,
+
+    SAY_VEXTUL_GOING                = 0,       // 45810
+    SAY_VEXTUL_GREEN_FIELDS         = 1,       // 45811
+
+    DATA_VEXTUL_FAREWELL            = 1,       // SetGUID: the bonfire bunny his master burned the body on
+    DATA_FOLLOWER_BUSY              = 1,       // GetData
+
+    POINT_VEXTUL_FIRE_EDGE          = 1,
+    POINT_VEXTUL_FIRE               = 2,
+
+    EVENT_FAREWELL_GOING            = 1,
+    EVENT_FAREWELL_GREEN_FIELDS,
+    EVENT_FAREWELL_JUMP,
+    EVENT_FAREWELL_DIE,
+};
+
+// 45741 - Vex'tul (Out of the Ziggurat 27481 / Into the Flames 27482, summoned by 85334 in Zul'Mashar)
+// The follower above, without buffs or lines in fights ("he could actually fight worth a damn"; no ability is sourced), and his
+// end in the fire (wiki notes of 27482): when his master burns Thresh'jin's body at the bonfire he stops fighting, walks to the
+// fire, says "I will be goin' now. I have no reason to remain here. I may be undead, but my will is my own." and "I will see you
+// in green fields on the other side, <name>." (to his master), jumps into the fire and dies there (Vex'tul Death 85337).
+// The quest's credit is not his: Legion's bonfire bunny 45738 credits the thrower on the spell hit (its SmartAI, kept), so a
+// thrower whose Vex'tul died, lagged behind or is gone is credited all the same; the farewell is only played when his own
+// Vex'tul is near. Legion before: 45741 was a plain aggressive guardian whose SmartAI despawned him only on a 27482 reward given
+// by him (no longer possible: the quest is handed in from the log, scope C), so he followed the player out of Zul'Mashar until
+// logout. Ours: the 4 s / 4 s / 2 s steps (MoP's), the walk to 4 yd short of the bunny, the fall-back kill if the death spell
+// fails.
+struct npc_epl_vextul_follower : public npc_epl_caravan_follower
+{
+    npc_epl_vextul_follower(Creature* creature) : npc_epl_caravan_follower(creature) { }
+
+    bool IsBusy() const override { return _farewell; }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_FOLLOWER_BUSY && _farewell ? 1 : 0;
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 id) override
+    {
+        if (id != DATA_VEXTUL_FAREWELL || _farewell || !me->IsAlive())
+            return;
+
+        Creature* bunny = ObjectAccessor::GetCreature(*me, guid);
+        if (!bunny)
+            return;
+
+        _farewell = true;
+        _fire = bunny->GetPosition();
+        float groundZ = _fire.GetPositionZ();
+        me->UpdateGroundPositionZ(_fire.GetPositionX(), _fire.GetPositionY(), groundZ);
+        _fire.m_positionZ = groundZ;
+
+        Position edge = _fire;
+        bunny->MovePosition(edge, 4.0f, bunny->GetAngle(me) - bunny->GetOrientation());
+
+        me->CombatStop(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetWalk(false);
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MovePoint(POINT_VEXTUL_FIRE_EDGE, edge, true);
+        // Whether or not he gets there (the ziggurat's top is small), he speaks after a few seconds
+        _farewellEvents.ScheduleEvent(EVENT_FAREWELL_GOING, 4000);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (_farewell && type == EFFECT_MOTION_TYPE && id == POINT_VEXTUL_FIRE)
+            _farewellEvents.ScheduleEvent(EVENT_FAREWELL_DIE, 100);
+    }
+
+    void EnterEvadeMode() override
+    {
+        if (_farewell)
+            return;
+        npc_epl_caravan_follower::EnterEvadeMode();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_farewell)
+        {
+            npc_epl_caravan_follower::UpdateAI(diff);
+            return;
+        }
+
+        _farewellEvents.Update(diff);
+        while (uint32 eventId = _farewellEvents.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_FAREWELL_GOING:
+                    me->SetFacingTo(me->GetAngle(&_fire));
+                    TalkToPlayer(me, SAY_VEXTUL_GOING, GetOwnerPlayer());
+                    _farewellEvents.ScheduleEvent(EVENT_FAREWELL_GREEN_FIELDS, 4000);
+                    break;
+                case EVENT_FAREWELL_GREEN_FIELDS:
+                    TalkToPlayer(me, SAY_VEXTUL_GREEN_FIELDS, GetOwnerPlayer());
+                    _farewellEvents.ScheduleEvent(EVENT_FAREWELL_JUMP, 2000);
+                    break;
+                case EVENT_FAREWELL_JUMP:
+                    me->GetMotionMaster()->Clear(false);
+                    me->GetMotionMaster()->MoveJump(_fire, 10.0f, 8.0f, POINT_VEXTUL_FIRE);
+                    // In case the jump never reports its end
+                    _farewellEvents.ScheduleEvent(EVENT_FAREWELL_DIE, 4000);
+                    break;
+                case EVENT_FAREWELL_DIE:
+                    if (me->IsAlive())
+                    {
+                        me->CastSpell(me, SPELL_VEXTUL_DEATH, true);
+                        if (me->IsAlive())
+                            me->Kill(me, false);
+                    }
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    bool _farewell = false;
+    Position _fire;
+    EventMap _farewellEvents;
+};
+
+// 85327 - Destroy Thresh'jin's Body (item 61316, Into the Flames 27482), effect 0 on the bunny 45738 on the bonfire
+// The thrower's own Vex'tul (living, within 40 yd, not already saying goodbye) takes his leave (npc_epl_vextul_follower).
+// Another player's Vex'tul is never touched, and the credit is the bunny's SmartAI (Legion's, kept).
+class spell_epl_destroy_threshjin_body : public SpellScript
+{
+    PrepareSpellScript(spell_epl_destroy_threshjin_body);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        Creature* bunny = GetHitCreature();
+        if (!player || !bunny || bunny->GetEntry() != NPC_INTO_THE_FLAMES_CREDIT || player->IsQuestRewarded(QUEST_INTO_THE_FLAMES))
+            return;
+
+        if (Creature* vextul = FindLivingCaravanFollower(player, NPC_VEXTUL_FOLLOWER))
+            if (vextul->IsAIEnabled && vextul->IsWithinDistInMap(player, 40.0f) && !vextul->AI()->GetData(DATA_FOLLOWER_BUSY))
+                vextul->AI()->SetGUID(bunny->GetGUID(), DATA_VEXTUL_FAREWELL);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_epl_destroy_threshjin_body::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_eastern_plaguelands_caravan()
 {
     RegisterCreatureAI(npc_epl_caravan_wagon);
@@ -1517,4 +1692,6 @@ void AddSC_eastern_plaguelands_caravan()
     RegisterSpellScript(spell_epl_follower_summon);
     RegisterAuraScript(spell_epl_follower_aura);
     RegisterCreatureAI(npc_epl_caravan_follower);
+    RegisterCreatureAI(npc_epl_vextul_follower);
+    RegisterSpellScript(spell_epl_destroy_threshjin_body);
 }
