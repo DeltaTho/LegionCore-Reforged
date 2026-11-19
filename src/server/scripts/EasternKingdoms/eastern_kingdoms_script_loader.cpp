@@ -269,6 +269,10 @@ void AddSC_swamp_of_sorrows();
 void AddSC_tirisfal_glades();
 void AddSC_undercity();
 void AddSC_western_plaguelands();
+void AddSC_wpl_andorhal_first();
+void AddSC_wpl_andorhal_second();
+void AddSC_wpl_felstone_hearthglen();
+void AddSC_wpl_menders();
 void AddSC_westfall();
 void AddSC_wetlands();
 
@@ -529,6 +533,10 @@ void AddEasternKingdomsScripts()
     AddSC_tirisfal_glades();
     AddSC_undercity();
     AddSC_western_plaguelands();
+    AddSC_wpl_andorhal_first();
+    AddSC_wpl_andorhal_second();
+    AddSC_wpl_felstone_hearthglen();
+    AddSC_wpl_menders();
     AddSC_westfall();
     AddSC_wetlands();
 }
