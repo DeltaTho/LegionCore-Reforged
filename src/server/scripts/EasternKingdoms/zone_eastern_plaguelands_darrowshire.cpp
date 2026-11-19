@@ -13,7 +13,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-// Eastern Plaguelands: Darrowshire (Pamela's Doll, the Battle of Darrowshire, Omasum's Death Grip).
+// Eastern Plaguelands: Darrowshire (Pamela's Doll, the Battle of Darrowshire) and Omasum Blighthoof's Death Grip (Guardians of
+// Stratholme, ported with the Darrowshire rows of the MoP pass).
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -88,7 +89,55 @@ class spell_darrowshire_pamelas_doll_trap : public SpellScript
     }
 };
 
+/*######
+## Guardians of Stratholme (27525): Omasum Blighthoof's Death Grip
+######*/
+
+namespace EplLieutenants
+{
+    enum
+    {
+        NPC_OMASUM_BLIGHTHOOF   = 45867,
+        SPELL_DEATH_GRIP_JUMP   = 168563,   // JUMP_DEST to TARGET_DEST_DEST, speed 150 (Legion's Ashran death knights pull with it)
+    };
+
+    // A target this close is already at the caster's feet
+    float const DeathGripMinDistance = 5.0f;
+}
+
+// 79894 - Death Grip (Omasum Blighthoof 45867, from his creature_template_spell list through the generic AI)
+// Its only effect is a dummy on the target. As a player death knight's grip, the target is pulled to the caster: here it jumps to
+// a spot 2 yd in front of Omasum. Only for Omasum: Legion's Ashran captains also cast 79894 and pull in their own AI
+// (SpellHitTarget -> 168563), so their targets must not be pulled twice; any other caster keeps the plain dummy. Not for a target
+// already in melee range, on a vehicle or a taxi, or deflecting all spells. As MoP fb7d32e6, with 7.3.5's 168563 (49575 targets
+// a unit in 7.3.5: TARGET_DEST_TARGET_FRONT).
+class spell_epl_lieutenant_death_grip : public SpellScript
+{
+    PrepareSpellScript(spell_epl_lieutenant_death_grip);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        using namespace EplLieutenants;
+
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || caster->GetEntry() != NPC_OMASUM_BLIGHTHOOF || target == caster || target->GetVehicle()
+            || target->isInFlight() || caster->IsWithinMeleeRange(target) || caster->GetExactDist2d(target) < DeathGripMinDistance
+            || target->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) >= 100)
+            return;
+
+        Position const dest = caster->GetNearPosition(2.0f, 0.0f);
+        target->CastSpell(dest, SPELL_DEATH_GRIP_JUMP, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_epl_lieutenant_death_grip::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_eastern_plaguelands_darrowshire()
 {
     RegisterSpellScript(spell_darrowshire_pamelas_doll_trap);
+    RegisterSpellScript(spell_epl_lieutenant_death_grip);
 }
