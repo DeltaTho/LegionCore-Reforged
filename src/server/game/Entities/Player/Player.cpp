@@ -18926,6 +18926,17 @@ bool Player::HasQuestObjectiveComplete(Quest const* qInfo, QuestObjective const&
     }
 }
 
+// The quest's event objective (QUEST_OBJECTIVE_AREATRIGGER: an areatrigger id, or -1 for "the event happened"), Legion's
+// counterpart of TrinityCore's QuestStatusData::Explored
+static bool HasQuestEventObjective(Quest const* quest)
+{
+    for (QuestObjective const& obj : quest->GetObjectives())
+        if (obj.Type == QUEST_OBJECTIVE_AREATRIGGER)
+            return true;
+
+    return false;
+}
+
 bool Player::CanCompleteQuest(uint32 quest_id)
 {
     if (quest_id)
@@ -18951,7 +18962,10 @@ bool Player::CanCompleteQuest(uint32 quest_id)
         if (!q_status)
             return false;
 
-        if (qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && q_status->Status != QUEST_STATUS_COMPLETE)
+        // TrinityCore refuses here until its Explored flag is set. Legion's counterpart is the event objective, checked with the
+        // other objectives below; a quest without one is completed only by its event (AreaExploredOrEventHappens)
+        if (qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && q_status->Status != QUEST_STATUS_COMPLETE
+            && !HasQuestEventObjective(qInfo))
             return false;
 
         if (q_status->Status == QUEST_STATUS_INCOMPLETE)
@@ -20793,38 +20807,71 @@ void Player::AreaExploredOrEventHappens(uint32 questId)
             if (q_status->Status == QUEST_STATUS_FAILED)
                 return;
 
-            bool const complete = q_status->Status == QUEST_STATUS_INCOMPLETE;
-            // a simple credit on a counted objective makes the client print garbage counters (32758/-168305937):
-            // counted objectives are filled to their amount, flag objectives get their own bit, once
-            for (QuestObjective const& obj : qInfo->GetObjectives())
+            if (HasQuestEventObjective(qInfo))
             {
-                if (obj.IsStoringFlag())
-                    SetQuestObjectiveData(qInfo, &obj, 1);
-                else
+                // TrinityCore and TCPP: the event sets the quest's Explored flag and the quest completes only when CanCompleteQuest
+                // agrees, i.e. once its other objectives are done too. Legion's Explored is the event objective (AREATRIGGER, an
+                // areatrigger id or -1 "the event happened"): only that one is set. Filling every objective here, as below, completed
+                // Unusual Behavior... Even For Gnolls (27152) on entering the camp with Moldfang alive, and I Shoot Magic Into the
+                // Darkness (9700) without its 5 Void Anomalies.
+                if (q_status->Status == QUEST_STATUS_INCOMPLETE)
                 {
-                    switch (obj.Type)
+                    bool changed = false;
+                    for (QuestObjective const& obj : qInfo->GetObjectives())
                     {
-                        case QUEST_OBJECTIVE_MONSTER:
-                        case QUEST_OBJECTIVE_GAMEOBJECT:
-                        case QUEST_OBJECTIVE_TALKTO:
-                        case QUEST_OBJECTIVE_PLAYERKILLS:
-                            SetQuestObjectiveData(qInfo, &obj, obj.Amount);
-                            break;
-                        default:
-                            break;
+                        if (obj.Type != QUEST_OBJECTIVE_AREATRIGGER || GetQuestObjectiveData(qInfo, obj.StorageIndex))
+                            continue;
+
+                        SetQuestObjectiveData(qInfo, &obj, 1);
+                        changed = true;
                     }
+
+                    if (CanCompleteQuest(questId))
+                    {
+                        SendQuestComplete(qInfo);
+                        CompleteQuest(questId);
+                    }
+                    // as a kill credit that leaves the quest open: spell_area auras and phases keyed on the quest are refreshed
+                    else if (changed)
+                        SetQuestStatus(questId, QUEST_STATUS_INCOMPLETE);
                 }
             }
-
-            // The event completes the quest, through CompleteQuest so that SetQuestStatus runs (spell_area auras, phases) and
-            // OnQuestComplete with it. Writing the status here, as before, left the CanCompleteQuest check after it false for a quest
-            // already COMPLETE, so none of that ran until the next area change. TrinityCore sets an explored flag that
-            // CanCompleteQuest checks instead; Legion's status has none, and its CanCompleteQuest refuses an
-            // EXPLORATION_OR_EVENT quest that is not yet COMPLETE.
-            if (complete)
+            // A quest without an event objective has nothing to hold "explored" (Legion's QuestStatusData has no Explored flag),
+            // so the event is the quest's completion, as before: UWOW scripts credit escorts and scripted events this way on
+            // quests whose sniffed objective stands for the event.
+            else
             {
-                SendQuestComplete(qInfo);
-                CompleteQuest(questId);
+                bool const complete = q_status->Status == QUEST_STATUS_INCOMPLETE;
+                // a simple credit on a counted objective makes the client print garbage counters (32758/-168305937):
+                // counted objectives are filled to their amount, flag objectives get their own bit, once
+                for (QuestObjective const& obj : qInfo->GetObjectives())
+                {
+                    if (obj.IsStoringFlag())
+                        SetQuestObjectiveData(qInfo, &obj, 1);
+                    else
+                    {
+                        switch (obj.Type)
+                        {
+                            case QUEST_OBJECTIVE_MONSTER:
+                            case QUEST_OBJECTIVE_GAMEOBJECT:
+                            case QUEST_OBJECTIVE_TALKTO:
+                            case QUEST_OBJECTIVE_PLAYERKILLS:
+                                SetQuestObjectiveData(qInfo, &obj, obj.Amount);
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                }
+
+                // The event completes the quest, through CompleteQuest so that SetQuestStatus runs (spell_area auras, phases) and
+                // OnQuestComplete with it; CanCompleteQuest refuses an EXPLORATION_OR_EVENT quest without an event objective that
+                // is not yet COMPLETE.
+                if (complete)
+                {
+                    SendQuestComplete(qInfo);
+                    CompleteQuest(questId);
+                }
             }
         }
         // an auto-complete quest not in the log

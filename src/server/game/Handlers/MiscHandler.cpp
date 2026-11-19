@@ -239,19 +239,10 @@ void WorldSession::HandleAreaTrigger(WorldPackets::Misc::AreaTrigger& packet)
             for (uint32 questId : *quests)
             {
                 Quest const* qInfo = sQuestDataStore->GetQuestTemplate(questId);
+                // AreaExploredOrEventHappens sets the quest's areatrigger objective, and completes the quest only once its other
+                // objectives are done too
                 if (qInfo && player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE)
-                {
-                    for (QuestObjective const& obj : qInfo->GetObjectives())
-                    {
-                        if (obj.Type != QUEST_OBJECTIVE_AREATRIGGER)
-                            continue;
-
-                        player->SetQuestObjectiveData(qInfo, &obj, int32(true));
-                        break;
-                    }
-
                     player->AreaExploredOrEventHappens(questId);
-                }
             }
         }
     }  
