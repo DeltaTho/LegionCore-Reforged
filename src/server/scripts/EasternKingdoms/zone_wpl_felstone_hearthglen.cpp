@@ -207,8 +207,10 @@ private:
 // A friendly abomination who wants to be a farmer ("Gory always wanted to be a farmer."). A player with Combat Training in progress
 // challenges him from his menu; he fights that player and the settlers, and near the end gives up instead of dying ("When defeated,
 // he gives up and tells the farmers they fight well", warcraft.wiki.gg; Wowhead: "I got him on 1 health and he gave up"), which
-// credits every player fighting him with the quest in progress. He is friendly again after every fight and respawn (Respawn keeps a
-// faction set by a script, so Reset restores it).
+// credits every player fighting him with the quest in progress. Then he "will turn friendly, say 'Gory give up! You farmers fight
+// more good!', then run ... and then despawn" (Wowhead npc 45212, 2011): he runs off 15 yd and is gone after 5 s, back after his
+// respawn time (the distance and the time are ours). A fight that ends otherwise leaves him friendly at once (Respawn keeps a faction
+// set by a script, so Reset restores it).
 struct npc_wpl_gory : public ScriptedAI
 {
     npc_wpl_gory(Creature* creature) : ScriptedAI(creature) { }
@@ -219,6 +221,7 @@ struct npc_wpl_gory : public ScriptedAI
         _fighting = false;
         _givingUp = false;
         me->RestoreFaction();
+        me->SetReactState(REACT_AGGRESSIVE);
         me->SetFlag64(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
     }
 
@@ -330,7 +333,16 @@ private:
 
         me->RestoreFaction();
         me->CombatStop(true);
-        EnterEvadeMode();
+        me->DeleteThreatList();
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag64(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+
+        Position pos = me->GetPosition();
+        me->MovePosition(pos, 15.0f, frand(0.0f, 2.0f * float(M_PI)));
+        me->SetWalk(false);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MovePoint(0, pos);
+        me->DespawnOrUnsummon(5 * IN_MILLISECONDS);
     }
 
     EventMap _events;
