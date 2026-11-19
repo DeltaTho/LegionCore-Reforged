@@ -16,7 +16,10 @@
 // Western Plaguelands: the Bulwark, Felstone Field, Northridge, Hearthglen and Chillwind quests.
 
 #include "ScriptMgr.h"
+#include "wpl_valkyr.h"
 
 void AddSC_wpl_felstone_hearthglen()
 {
+    // Felstone Field: the val'kyr, her troopers and Call to Arms (shared with the second battle of Andorhal, see wpl_valkyr.h)
+    WplValkyr::RegisterWplValkyrScripts();
 }
