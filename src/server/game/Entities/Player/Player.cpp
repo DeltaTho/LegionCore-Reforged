@@ -19794,9 +19794,9 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     if (quest->RewardSpell > 0)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(quest->RewardSpell);
-        if (spellInfo && questGiver)
+        if (spellInfo)
         {
-            if (questGiver->IsUnit() && !playerCastsReward &&
+            if (questGiver && questGiver->IsUnit() && !playerCastsReward &&
                 !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) &&
                 !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM) &&
                 !spellInfo->HasEffect(SPELL_EFFECT_APPLY_AURA) &&
@@ -19817,9 +19817,9 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
             if (quest->RewardDisplaySpell[i] > 0)
             {
                 SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(quest->RewardDisplaySpell[i]);
-                if (spellInfo && questGiver)
+                if (spellInfo)
                 {
-                    if (questGiver->IsUnit() && !playerCastsReward && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) && !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM))
+                    if (questGiver && questGiver->IsUnit() && !playerCastsReward && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) && !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM))
                     {
                         if (Unit* unit = questGiver->ToUnit())
                             unit->CastSpell(this, quest->RewardDisplaySpell[i], true);
