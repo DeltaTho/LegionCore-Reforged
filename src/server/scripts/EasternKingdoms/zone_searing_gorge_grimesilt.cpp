@@ -50,6 +50,20 @@ static Player* GetRewardSummonViewer(Creature* me, Unit* summoner)
 
 enum SearingGorgeRewardScenes
 {
+    SPELL_CALCINDER_FIRE_VISUAL     = 88221,
+
+    // 47301 Image of Archduke Calcinder: BT 47690-47693 (yells)
+    SAY_IMAGE_WORTHLESS             = 10,
+    SAY_IMAGE_BACKS_AND_SHOVELS     = 11,
+    SAY_IMAGE_DIG_WIDE              = 12,
+    SAY_IMAGE_SUCCEED               = 13,
+
+    EVENT_IMAGE_LINE_1              = 1,
+    EVENT_IMAGE_LINE_2,
+    EVENT_IMAGE_LINE_3,
+    EVENT_IMAGE_LINE_4,
+    EVENT_IMAGE_FADE,
+
     // 47299 Lunk, running off: BT 47424, 47425 (yells)
     SAY_RUNAWAY_QUITS               = 10,
     SAY_RUNAWAY_ADVENTURES          = 11,
@@ -72,6 +86,77 @@ Position const RunawayWestSide      = { -6904.0f, -1840.0f, 246.1f, 0.0f };
 Position const RunawayRoad          = { -6900.0f, -1828.0f, 242.7f, 0.0f };
 Position const RunawayGone          = { -6945.0f, -1783.0f, 241.8f, 0.0f };
 float const RunawayFacingCamp       = 4.967f;
+
+// 47301 - Image of Archduke Calcinder (88220, the reward spell of Dig-Boss Dinwhisker 27964)
+// What the player sees (sourced: wiki 27964 "On complete", BT 47690-47693; the line offsets are Legion's own sniffed text rows,
+// creature_text 47301 group 3: 2.0, 7.8, 13.0 and 19.1 s after the image appears): when he hands in the ember, Jack Rockleg
+// says "Let's see what this ember does... whaaaa?" (Jack's SmartAI), the image of Archduke Calcinder appears over the campfire
+// (spell_target_position 88220), burns (88221) and yells its four lines at him, then fades. Ours (MoP 56e7c0c0): the fire
+// visual on appearing, the fade 5 s after the last line; the lines to this player only (bystanders cannot see the image).
+struct npc_sg_calcinder_image : public ScriptedAI
+{
+    npc_sg_calcinder_image(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = GetRewardSummonViewer(me, summoner);
+        if (!player)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _playerGUID = player->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        DoCast(me, SPELL_CALCINDER_FIRE_VISUAL, true);
+
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_IMAGE_LINE_1, 2000);
+        _events.ScheduleEvent(EVENT_IMAGE_LINE_2, 7781);
+        _events.ScheduleEvent(EVENT_IMAGE_LINE_3, 13000);
+        _events.ScheduleEvent(EVENT_IMAGE_LINE_4, 19125);
+        _events.ScheduleEvent(EVENT_IMAGE_FADE, 24125);
+    }
+
+    void Reset() override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+            switch (eventId)
+            {
+                case EVENT_IMAGE_LINE_1:
+                    TalkToPlayer(me, SAY_IMAGE_WORTHLESS, player);
+                    break;
+                case EVENT_IMAGE_LINE_2:
+                    TalkToPlayer(me, SAY_IMAGE_BACKS_AND_SHOVELS, player);
+                    break;
+                case EVENT_IMAGE_LINE_3:
+                    TalkToPlayer(me, SAY_IMAGE_DIG_WIDE, player);
+                    break;
+                case EVENT_IMAGE_LINE_4:
+                    TalkToPlayer(me, SAY_IMAGE_SUCCEED, player);
+                    break;
+                case EVENT_IMAGE_FADE:
+                    me->DespawnOrUnsummon();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _playerGUID;
+};
 
 // 47299 - Lunk, running off (88212, the reward spell of Lunk No Kill 27957)
 // What the player sees (sourced: BT 47424 / 47425; the wiki's 27957 notes and Wowhead 47429 2011-11-27 [+25]: Lunk quits and
@@ -172,4 +257,5 @@ private:
 void AddSC_searing_gorge_grimesilt()
 {
     RegisterCreatureAI(npc_sg_runaway_lunk);
+    RegisterCreatureAI(npc_sg_calcinder_image);
 }
