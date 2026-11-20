@@ -22,12 +22,16 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "CombatAI.h"
+#include "CreatureTextMgr.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
@@ -633,8 +637,302 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The pillow event: Kill 'em With Sleep Deprivation 28057, Look at the Size of It! 28058
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum PillowEvent
+{
+    QUEST_LOOK_AT_THE_SIZE_OF_IT        = 28058,
+    ITEM_PILLACLENCHERS_PILLOW          = 62933,   // starts 28058 (ItemSparse StartQuestID)
+
+    GO_PILLOW_EVENT_GENERATOR           = 179829,  // "Dark Iron Pillow Event Generator", one spawn in the bunk hall (25945012)
+
+    NPC_SLEEPY_DARK_IRON_WORKER         = 14635,
+    NPC_CHAMBERMAID_PILLACLENCHER       = 14636,
+
+    TALK_WORKER_NOT_UNPUNISHED          = 0,       // Legion's row: BroadcastText 9800 "We'll not let this act of madness go unpunished!"
+    TALK_WORKER_OUR_PILLAS              = 1,       // BroadcastText 9799 "Our pillas! Someone has stolen our pillas!" (2026_11_24_45)
+    TALK_CHAMBERMAID_THIEVES            = 0,       // Legion's row: BroadcastText 9810 "Thieves! Scallywags! Rapscallions! ..."
+
+    ACTION_PILLOW_TAKEN                 = 1,
+
+    EVENT_PILLOW_GANG_1                 = 1,
+    EVENT_PILLOW_GANG_2                 = 2,
+    EVENT_PILLOW_CHAMBERMAID            = 3,
+    EVENT_PILLOW_END                    = 4,
+
+    POINT_SLEEPY_PATROL                 = 1,
+};
+
+namespace
+{
+    // Sourced (Wowhead 28057 comments 2011-12-30 [+2] "every 5 minutes after you loot the first pillow" with the times 13:06 /
+    // 13:11 / 13:16, 2010-12-27 [+62], 2009-12-24 [+14] "About 12 of these spawn and run as a group", 2011-03-18 [+15] "pace
+    // back and forth through that hall" and never leave; 28058 2010-11-26 [+19] / 2013-09-21 [+1] the Chambermaid in the curved
+    // hall): 5 min after the first pillow a gang and its yell, 5 min later a second gang and its yell, 5 min later the
+    // Chambermaid and her yell. Ours: 10 workers per gang, the patrol line, the Chambermaid's 10 minutes out of combat, the end
+    // of the cycle 25 min after the first pillow (the next pillow then starts a new cycle), the cap of 20 living workers, no
+    // second Chambermaid while one lives.
+    uint32 const PillowGangDelay        = 5 * MINUTE * IN_MILLISECONDS;
+    uint32 const PillowChambermaidTime  = 10 * MINUTE * IN_MILLISECONDS;
+    uint8  const PillowWorkerCap        = 20;
+
+    // The gang appears where Legion's ten static Sleepy workers stood (178870-178879, removed by 2026_11_24_45)
+    Position const SleepyGangPoints[] =
+    {
+        { -6533.57f, -1344.48f, 208.798f }, { -6540.60f, -1346.88f, 208.874f }, { -6543.31f, -1346.92f, 208.906f },
+        { -6543.34f, -1345.34f, 208.890f }, { -6541.66f, -1344.94f, 208.878f }, { -6545.29f, -1346.00f, 208.906f },
+        { -6540.70f, -1345.85f, 208.866f }, { -6544.54f, -1343.22f, 208.874f }, { -6542.71f, -1347.73f, 208.912f },
+        { -6542.17f, -1343.94f, 208.870f },
+    };
+
+    // Legion's static Chambermaid's spot (179072, removed by 2026_11_24_45) = the Wowhead pin
+    Position const ChambermaidPoint = { -6540.42f, -1348.01f, 208.904f, 2.5f };
+
+    // The bunk hall's walkway, between the two curved rows of bunks (the pillow spots); floor z 208.8-209.0 (MoP's vmap check).
+    // Ours.
+    Position const SleepyPatrol[] =
+    {
+        { -6566.0f, -1318.0f, 208.8f }, { -6560.0f, -1332.0f, 208.8f }, { -6552.0f, -1341.0f, 209.0f },
+        { -6541.0f, -1348.0f, 208.9f }, { -6528.0f, -1352.0f, 208.9f }, { -6514.0f, -1354.0f, 209.0f },
+    };
+}
+
+/*######
+## 179829 Dark Iron Pillow Event Generator (one spawn, displayId 0): the event's timeline. One cycle at a time; pillows taken
+## while it runs change nothing. Everything it summons is public (the comments speak of other players' gangs and of a
+## Chambermaid already waiting). GameObject::Update runs the AI only in loaded grids: with nobody in the Slag Pit the grid
+## unloads, the summons with it, and the generator starts idle again.
+######*/
+
+struct go_searing_gorge_pillow_event_generator : public GameObjectAI
+{
+    go_searing_gorge_pillow_event_generator(GameObject* gameObject) : GameObjectAI(gameObject) { }
+
+    void DoAction(int32 const action) override
+    {
+        if (action != ACTION_PILLOW_TAKEN || _running)
+            return;
+
+        _running = true;
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_PILLOW_GANG_1, PillowGangDelay);
+        _events.ScheduleEvent(EVENT_PILLOW_GANG_2, 2 * PillowGangDelay);
+        _events.ScheduleEvent(EVENT_PILLOW_CHAMBERMAID, 3 * PillowGangDelay);
+        _events.ScheduleEvent(EVENT_PILLOW_END, 3 * PillowGangDelay + PillowChambermaidTime);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_running)
+            return;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_PILLOW_GANG_1:
+                    SummonGang(TALK_WORKER_OUR_PILLAS);
+                    break;
+                case EVENT_PILLOW_GANG_2:
+                    SummonGang(TALK_WORKER_NOT_UNPUNISHED);
+                    break;
+                case EVENT_PILLOW_CHAMBERMAID:
+                {
+                    // She stays 10 min out of combat, then goes; on her death her SmartAI puts the Ornate Pillow at her body
+                    // (2026_11_24_45)
+                    Creature* old = _maidGUID.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*go, _maidGUID);
+                    if (old && old->IsAlive())
+                        break;
+                    if (TempSummon* maid = go->SummonCreature(NPC_CHAMBERMAID_PILLACLENCHER, ChambermaidPoint,
+                        TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, PillowChambermaidTime))
+                    {
+                        _maidGUID = maid->GetGUID();
+                        sCreatureTextMgr->SendChat(maid, TALK_CHAMBERMAID_THIEVES);
+                    }
+                    break;
+                }
+                case EVENT_PILLOW_END:
+                    _running = false;
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    void SummonGang(uint8 talkGroup)
+    {
+        // Forget the dead and the gone; top the hall up to the cap
+        uint8 living = 0;
+        for (auto itr = _workers.begin(); itr != _workers.end();)
+        {
+            Creature* worker = ObjectAccessor::GetCreature(*go, *itr);
+            if (worker && worker->IsAlive())
+            {
+                ++living;
+                ++itr;
+            }
+            else
+                itr = _workers.erase(itr);
+        }
+
+        bool yelled = false;
+        for (Position const& point : SleepyGangPoints)
+        {
+            if (living >= PillowWorkerCap)
+                break;
+
+            TempSummon* worker = go->SummonCreature(NPC_SLEEPY_DARK_IRON_WORKER, point, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60000);
+            if (!worker)
+                continue;
+
+            _workers.push_back(worker->GetGUID());
+            ++living;
+            if (!yelled)
+            {
+                yelled = true;
+                sCreatureTextMgr->SendChat(worker, talkGroup);
+            }
+        }
+    }
+
+    EventMap _events;
+    std::vector<ObjectGuid> _workers;
+    ObjectGuid _maidGUID;
+    bool _running = false;
+};
+
+/*######
+## 179828 Dark Iron Pillow: opening one starts the generator's cycle. The pillow's lock (93) is opened by a spell, and
+## Spell::SendLoot asks the object's AI (GossipHello with isUse) before it sends the loot; returning false lets the loot go on
+## untouched. The chest's triggeredEvent 8540 has no event_scripts row in Legion or either TDB.
+######*/
+
+struct go_searing_gorge_dark_iron_pillow : public GameObjectAI
+{
+    go_searing_gorge_dark_iron_pillow(GameObject* gameObject) : GameObjectAI(gameObject) { }
+
+    bool GossipHello(Player* /*player*/, bool /*isUse*/) override
+    {
+        if (GameObject* generator = go->FindNearestGameObject(GO_PILLOW_EVENT_GENERATOR, 100.0f))
+            if (generator->AI())
+                generator->AI()->DoAction(ACTION_PILLOW_TAKEN);
+        return false;
+    }
+};
+
+/*######
+## 179832 Pillaclencher's Ornate Pillow: put at the Chambermaid's body for 5 minutes by her SmartAI (2026_11_24_45), clickable by
+## everyone. Each player who has not taken Look at the Size of It! 28058 (rewarded counts as taken) and holds no Chambermaid
+## Pillaclencher's Pillow 62933 (bank included) gets one; nobody gets a loot window, and the pillow stays for the next player.
+## Sourced: the multi-click pillow at her body (Wowhead 28058 2011-02-27 [+4]), 62933 starting 28058 (7.3.5 DB2). In Legion a
+## SmartGameObjectAI cannot stop the loot (its GossipHello always returns false), so this is a C++ AI returning true from
+## GossipHello, which Spell::SendLoot asks before it sends the loot (lock 43 is opened by a spell).
+######*/
+
+struct go_searing_gorge_ornate_pillow : public GameObjectAI
+{
+    go_searing_gorge_ornate_pillow(GameObject* gameObject) : GameObjectAI(gameObject) { }
+
+    bool GossipHello(Player* player, bool /*isUse*/) override
+    {
+        if (player->GetQuestStatus(QUEST_LOOK_AT_THE_SIZE_OF_IT) == QUEST_STATUS_NONE
+            && !player->HasItemCount(ITEM_PILLACLENCHERS_PILLOW, 1, true))
+            player->AddItem(ITEM_PILLACLENCHERS_PILLOW, 1);
+        return true;
+    }
+};
+
+/*######
+## 14635 Sleepy Dark Iron Worker: summoned by the generator only. Paces the walkway of the bunk hall back and forth at a walk
+## (ours) and fights whoever it meets (faction 54); after an evade it goes back to pacing from the nearest point.
+######*/
+
+struct npc_searing_gorge_sleepy_worker : public ScriptedAI
+{
+    npc_searing_gorge_sleepy_worker(Creature* creature) : ScriptedAI(creature)
+    {
+        // Each walks a little beside the line, so the gang does not move as one body
+        _offsetX = frand(-2.0f, 2.0f);
+        _offsetY = frand(-2.0f, 2.0f);
+        _direction = urand(0, 1) ? 1 : -1;
+    }
+
+    void Reset() override
+    {
+        me->SetWalk(true);
+        _index = NearestPatrolPoint();
+        _moveTimer = urand(1000, 3000);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_SLEEPY_PATROL)
+            return;
+
+        int32 const last = int32(std::extent<decltype(SleepyPatrol)>::value) - 1;
+        if (_index + _direction < 0 || _index + _direction > last)
+            _direction = -_direction;
+        _index += _direction;
+        _moveTimer = urand(500, 2500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+        {
+            if (me->IsInEvadeMode() || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+                return;
+
+            if (_moveTimer <= diff)
+            {
+                _moveTimer = 5000;   // a point that cannot be reached is tried again
+                Position const& point = SleepyPatrol[_index];
+                me->GetMotionMaster()->MovePoint(POINT_SLEEPY_PATROL, point.GetPositionX() + _offsetX, point.GetPositionY() + _offsetY,
+                    point.GetPositionZ());
+            }
+            else
+                _moveTimer -= diff;
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    int32 NearestPatrolPoint() const
+    {
+        int32 best = 0;
+        float bestDist = std::numeric_limits<float>::max();
+        for (int32 i = 0; i < int32(std::extent<decltype(SleepyPatrol)>::value); ++i)
+        {
+            float const dist = me->GetExactDist2d(&SleepyPatrol[i]);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    float _offsetX = 0.0f;
+    float _offsetY = 0.0f;
+    int32 _index = 0;
+    int32 _direction = 1;
+    uint32 _moveTimer = 0;
+};
+
 void AddSC_searing_gorge_cauldron()
 {
     RegisterCreatureAI(npc_searing_gorge_flying_machine);
     new player_searing_gorge_cauldron_flight();
+    RegisterGameObjectAI(go_searing_gorge_pillow_event_generator);
+    RegisterGameObjectAI(go_searing_gorge_dark_iron_pillow);
+    RegisterGameObjectAI(go_searing_gorge_ornate_pillow);
+    RegisterCreatureAI(npc_searing_gorge_sleepy_worker);
 }
