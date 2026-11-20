@@ -4023,9 +4023,17 @@ uint64 Creature::GetMaxHealthByLevel(uint8 level) const
     return stats->GenerateHealth(cInfo);
 }
 
+// A player's totem or guardian is set to its owner's level (Totem::InitStats, Guardian::InitStatsForLevel), not to a level
+// inside its creature_template_scaling range, so the per-target ratios would compare two unrelated levels (a level-110
+// shaman's Healing Stream Totem, row 70-80, would take 48x damage). Like a pet (HasScalableLevels), it takes none.
+static bool IsPlayerMinion(Creature const* creature)
+{
+    return creature->HasUnitTypeMask(UNIT_MASK_MINION) && creature->IsControlledByPlayer();
+}
+
 float Creature::GetHealthMultiplierForTarget(WorldObject const* target) const
 {
-    if (!HasScalableLevels())
+    if (!HasScalableLevels() || IsPlayerMinion(this))
         return 1.0f;
 
     uint8 levelForTarget = GetLevelForTarget(target);
@@ -4044,7 +4052,7 @@ float Creature::GetBaseDamageForLevel(uint8 level) const
 
 float Creature::GetDamageMultiplierForTarget(WorldObject const* target) const
 {
-    if (!HasScalableLevels())
+    if (!HasScalableLevels() || IsPlayerMinion(this))
         return 1.0f;
 
     uint8 levelForTarget = GetLevelForTarget(target);
@@ -4061,7 +4069,7 @@ float Creature::GetBaseArmorForLevel(uint8 level) const
 
 float Creature::GetArmorMultiplierForTarget(WorldObject const* target) const
 {
-    if (!HasScalableLevels())
+    if (!HasScalableLevels() || IsPlayerMinion(this))
         return 1.0f;
 
     uint8 levelForTarget = GetLevelForTarget(target);
