@@ -731,27 +731,13 @@ void ObjectMgr::CheckCreatureTemplateWDB(CreatureTemplate* cInfo)
         cInfo->Family = 0;
     }
 
-    if (cInfo->HealthScalingExpansion < EXPANSION_LEVEL_CURRENT || cInfo->HealthScalingExpansion > (MAX_EXPANSIONS - 1))
-    {
-        TC_LOG_ERROR("sql.sql", "Table `creature_template` lists creature (Entry: %u) with `HealthScalingExpansion` %i. Ignored and set to 0.", cInfo->Entry, cInfo->RequiredExpansion);
-        cInfo->HealthScalingExpansion = 0;
-    }
-
     if (cInfo->RequiredExpansion > (MAX_EXPANSIONS - 1))
     {
         TC_LOG_ERROR("sql.sql", "Table `creature_template` lists creature (Entry: %u) with `RequiredExpansion` %i. Ignored and set to 0.", cInfo->Entry, cInfo->RequiredExpansion);
         cInfo->RequiredExpansion = 0;
     }
 
-    // -1, as expansion, is used in CreatureDifficulty.db2 for
-    // auto-updating the levels of creatures having their expansion
-    // set to that value to the current expansion's max leveling level
-    if (cInfo->HealthScalingExpansion == EXPANSION_LEVEL_CURRENT)
-    {
-        cInfo->minlevel = (MAX_LEVEL + cInfo->minlevel);
-        cInfo->maxlevel = (MAX_LEVEL + cInfo->maxlevel);
-        cInfo->HealthScalingExpansion = CURRENT_EXPANSION;
-    }
+    // HealthScalingExpansion is read afterwards, by LoadCreatureTemplates: CheckCreatureTemplate checks it
 }
 
 void ObjectMgr::LoadCreatureTemplates()
@@ -1261,6 +1247,26 @@ void ObjectMgr::CheckCreatureTemplate(CreatureTemplate const* cInfo)
         if (MAX_LEVEL > cInfo->maxlevel)
             const_cast<CreatureTemplate*>(cInfo)->maxlevel = MAX_LEVEL;
         const_cast<CreatureTemplate*>(cInfo)->RequiredExpansion = CURRENT_EXPANSION;
+    }
+
+    // Up to the current expansion: ClientData/gt has NpcTotalHp and NpcDamageByClass tables for expansions 0-6 only.
+    if (cInfo->HealthScalingExpansion < EXPANSION_LEVEL_CURRENT || cInfo->HealthScalingExpansion > int32(CURRENT_EXPANSION))
+    {
+        TC_LOG_ERROR("sql.sql", "Table `creature_template` lists creature (Entry: %u) with `HealthScalingExpansion` %i. Ignored and set to 0.", cInfo->Entry, cInfo->HealthScalingExpansion);
+        const_cast<CreatureTemplate*>(cInfo)->HealthScalingExpansion = 0;
+    }
+
+    // -1 (CreatureDifficulty.db2, sniffed) follows the current expansion: the creature is at least at the level cap and
+    // takes its health and damage from the current expansion's tables (TrinityCore 7.3.5). Levels here are absolute, so
+    // they are lifted to the cap, not added to it. Set on every check: `.reload creature_template` reads the row anew.
+    const_cast<CreatureTemplate*>(cInfo)->ExpansionCurrent = cInfo->HealthScalingExpansion == EXPANSION_LEVEL_CURRENT;
+    if (cInfo->ExpansionCurrent)
+    {
+        if (MAX_LEVEL > cInfo->minlevel)
+            const_cast<CreatureTemplate*>(cInfo)->minlevel = MAX_LEVEL;
+        if (MAX_LEVEL > cInfo->maxlevel)
+            const_cast<CreatureTemplate*>(cInfo)->maxlevel = MAX_LEVEL;
+        const_cast<CreatureTemplate*>(cInfo)->HealthScalingExpansion = CURRENT_EXPANSION;
     }
     //
     FactionTemplateEntry const* entry = sFactionTemplateStore.LookupEntry(cInfo->faction);

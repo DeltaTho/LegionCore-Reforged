@@ -147,7 +147,8 @@ struct TC_GAME_API CreatureTemplate
     uint32 Classification;
     uint32 MovementInfoID;
     uint32 Family;                                         // enum CreatureFamily
-    int32 HealthScalingExpansion;
+    int32 HealthScalingExpansion;                          // -1 in the DB is normalised to CURRENT_EXPANSION at load
+    bool ExpansionCurrent = false;                         // HealthScalingExpansion was -1: follows the current expansion
     int8   RequiredExpansion;
     uint32 TypeFlags[2];                                   // enum CreatureTypeFlags[0] mask values [1] unk for now
     uint32 Type;                                           // enum CreatureType values
