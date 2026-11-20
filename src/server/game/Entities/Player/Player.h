@@ -3264,6 +3264,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         /***              SCENE SYSTEM                         ***/
         /*********************************************************/
         void SendSpellScene(uint32 miscValue, SpellInfo const* spellInfo, bool apply, Position* pos);
+        void SendScenePackage(uint32 sceneScriptPackageID, Position const* pos);
         void SceneCompleted(uint32 sceneID);
         bool HasSceneStatus(uint32 sceneID, SceneEventStatus const& status) const;
         void TrigerScene(uint32 instanceID, std::string const Event);

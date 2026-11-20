@@ -6376,11 +6376,20 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->Effects[EFFECT_0]->ApplyAuraPeriod = 2500;
     });
 
-    // Q, 34364
+    // Q, 34364: plays scene 604 (spell_scene: package 789, trigger event -> 82238 garrison phase). A scene id, so one of the
+    // scene effects that go through spell_scene (SPELL_EFFECT_ACTIVATE_SCENE 195 plays a SceneScriptPackage id directly)
     ApplySpellFix({169422}, [](SpellInfo* spellInfo)
     {
         spellInfo->Effects[EFFECT_0]->MiscValue = 604;
-        spellInfo->Effects[EFFECT_0]->Effect = SPELL_EFFECT_ACTIVATE_SCENE;
+        spellInfo->Effects[EFFECT_0]->Effect = SPELL_EFFECT_ACTIVATE_SCENE3;
+    });
+
+    // Begin Tanaan Invasion 2 (cast by 91242 when a Horde player accepts 37889): effect 0 is package 1415 "Garrison - Horde
+    // Boat Ride IGC - BV - DEPRICATED", which would play over the live boat scene 1032 (188862) cast at the same moment.
+    // Effect 1 (kill credit 90117) stays.
+    ApplySpellFix({187413}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0]->Effect = SPELL_EFFECT_NONE;
     });
 
     ApplySpellFix({163452}, [](SpellInfo* spellInfo)

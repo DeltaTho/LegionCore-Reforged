@@ -8682,6 +8682,18 @@ void Spell::SendScene(SpellEffIndex effIndex)
     else
         pos = m_caster->GetPosition();
 
+    SpellEffectInfo const* effect = m_spellInfo->GetEffect(effIndex, m_diffMode);
+
+    // SPELL_EFFECT_ACTIVATE_SCENE (195): MiscValue is a SceneScriptPackage id, not a scene id. Retail plays the package
+    // directly (TrinityCore EffectPlaySceneScriptPackage -> SceneMgr::PlaySceneByPackageId: SceneID 0, the package, flag
+    // PlayerNonInteractablePhased); it needs no spell_scene row, and a spell_scene row keyed by the same number belongs to a
+    // scene (effects 185/186/196-198) and would play the wrong package.
+    if (effect->Effect == SPELL_EFFECT_ACTIVATE_SCENE)
+    {
+        m_caster->ToPlayer()->SendScenePackage(effect->MiscValue, &pos);
+        return;
+    }
+
     m_caster->ToPlayer()->SendSpellScene(m_spellInfo->GetEffect(effIndex, m_diffMode)->MiscValue, m_spellInfo, true, &pos);
 }
 

@@ -37015,6 +37015,19 @@ void Player::SendSpellScene(uint32 miscValue, SpellInfo const* /*spellInfo*/, bo
     }
 }
 
+// A scene script package played without a scene (SPELL_EFFECT_ACTIVATE_SCENE): SceneID 0, as TrinityCore's
+// SceneMgr::PlaySceneByPackageId. No scene id, so no spell_scene row, scene status or trigger handler is involved.
+void Player::SendScenePackage(uint32 sceneScriptPackageID, Position const* pos)
+{
+    WorldPackets::Scene::PlayScene scene;
+    scene.SceneID = 0;
+    scene.PlaybackFlags = 1; // PlayerNonInteractablePhased
+    scene.SceneInstanceID = ++sceneInstanceID;
+    scene.SceneScriptPackageID = sceneScriptPackageID;
+    scene.Pos = pos ? pos->GetPosition() : GetPosition();
+    SendDirectMessage(scene.Write());
+}
+
 /*
 struct SceneEventStatus
 {
