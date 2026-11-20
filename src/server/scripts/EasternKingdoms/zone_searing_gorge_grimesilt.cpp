@@ -25,6 +25,10 @@
 #include "SmartAI.h"
 #include "GameObject.h"
 #include "Map.h"
+#include "SpellScript.h"
+#include "SpellAuras.h"
+#include "SpellAuraEffects.h"
+#include "SpellMgr.h"
 #include "zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
 
 /*######
@@ -502,10 +506,460 @@ struct npc_sg_dig_site_dwarf : public SmartAI
     }
 };
 
+/*######
+## Lunk's Adventure: Spider Rider 27959, Cranky Little Dwarfs 27983 and Rendan's Weakness 28034 (the following Lunks)
+######*/
+
+enum SearingGorgeLunk
+{
+    NPC_LUNK_SPIDER_RIDER           = 47281,
+    NPC_LUNK_CRANKY_DWARFS          = 47333,
+    NPC_LUNK_RENDANS_WEAKNESS       = 47430,
+
+    SPELL_SUMMON_LUNK_SPIDER_RIDER  = 88166,
+    SPELL_SUMMON_LUNK_CRANKY_DWARFS = 88292,
+    SPELL_SUMMON_LUNK_RENDAN        = 88450,
+    SPELL_LUNKS_INFECTIOUS_DANCE    = 88451,
+    SPELL_SUMMON_DANCER_1           = 88457,
+    SPELL_SUMMON_DANCER_2           = 88459,
+    SPELL_SUMMON_DANCER_3           = 88460,
+
+    QUEST_LUNK_SPIDER_RIDER         = 27959,
+    QUEST_LUNK_CRANKY_DWARFS        = 27983,
+    QUEST_LUNK_RENDANS_WEAKNESS     = 28034,
+
+    SAY_LUNK_NO_KILL                = 10,   // 47281 / 47333 / 47430: BT 47698-47703 (new group 10; Legion's mix the lines)
+
+    ACTION_LUNK_SCOLD               = 1,
+    ACTION_LUNK_DISMISS             = 2,
+
+    EVENT_LUNK_CHECK                = 1,
+
+    LUNK_SCOLD_COOLDOWN             = 20 * IN_MILLISECONDS,  // the summon auras' proc cooldown (SpellAuraOptions 20000)
+    LUNK_ENSURE_INTERVAL            = 5 * IN_MILLISECONDS,
+    LUNK_GIVER_DURATION             = 2 * MINUTE * IN_MILLISECONDS,  // 88152's duration (DB2)
+};
+
+struct LunkFollowerInfo
+{
+    uint32 Entry;
+    uint32 Spell;
+    uint32 Quest;
+};
+
+LunkFollowerInfo const LunkFollowers[] =
+{
+    { NPC_LUNK_SPIDER_RIDER,     SPELL_SUMMON_LUNK_SPIDER_RIDER,  QUEST_LUNK_SPIDER_RIDER     },
+    { NPC_LUNK_CRANKY_DWARFS,    SPELL_SUMMON_LUNK_CRANKY_DWARFS, QUEST_LUNK_CRANKY_DWARFS    },
+    { NPC_LUNK_RENDANS_WEAKNESS, SPELL_SUMMON_LUNK_RENDAN,        QUEST_LUNK_RENDANS_WEAKNESS },
+};
+
+static LunkFollowerInfo const* GetLunkInfoByEntry(uint32 entry)
+{
+    for (LunkFollowerInfo const& info : LunkFollowers)
+        if (info.Entry == entry)
+            return &info;
+    return nullptr;
+}
+
+static LunkFollowerInfo const* GetLunkInfoBySpell(uint32 spellId)
+{
+    for (LunkFollowerInfo const& info : LunkFollowers)
+        if (info.Spell == spellId)
+            return &info;
+    return nullptr;
+}
+
+// Whose Lunk this is: the player who summoned him (TempSummon's summoner). Other players' personal Lunks are found by a grid
+// search too (they are only hidden from the client), so every search filters on this.
+static bool IsLunkOf(Creature* lunk, Player* player)
+{
+    TempSummon* summon = lunk->ToTempSummon();
+    return summon && summon->GetSummonerGUID() == player->GetGUID();
+}
+
+// The player's own living Lunk of this entry
+static Creature* FindLunkFollower(Player* player, uint32 entry, float range = 150.0f)
+{
+    std::list<Creature*> lunks;
+    player->GetCreatureListWithEntryInGrid(lunks, entry, range);
+    for (Creature* lunk : lunks)
+        if (lunk->IsAlive() && lunk->IsInWorld() && IsLunkOf(lunk, player))
+            return lunk;
+    return nullptr;
+}
+
+static void DismissLunkFollowers(Player* player, uint32 entry)
+{
+    std::list<Creature*> lunks;
+    player->GetCreatureListWithEntryInGrid(lunks, entry, 250.0f);
+    for (Creature* lunk : lunks)
+        if (IsLunkOf(lunk, player) && lunk->IsAIEnabled)
+            lunk->AI()->DoAction(ACTION_LUNK_DISMISS);
+}
+
+// A kill while Lunk is out: one scold per kill however many Lunks follow (the first of the player's Lunks in table order speaks,
+// his 20 s cooldown applying; the summon auras' kill proc and the player's own kill hook both come here)
+static void ScoldForKill(Player* player)
+{
+    for (LunkFollowerInfo const& info : LunkFollowers)
+        if (player->HasAura(info.Spell))
+            if (Creature* lunk = FindLunkFollower(player, info.Entry))
+            {
+                if (lunk->IsAIEnabled)
+                    lunk->AI()->DoAction(ACTION_LUNK_SCOLD);
+                return;
+            }
+}
+
+// Summoned for the player, not by the spell's effect (spell_sg_lunk_summon prevents it): personal to him (viewer), his summon
+// (DEMON_CREATOR, TempSummon's summoner) and his faction, with a manual despawn: the follower goes with the aura. A summon made by
+// the spell would never leave (a -1 duration) and would take the spell's RequiredAreas (none here, but EPL's lesson stands).
+static ObjectGuid SummonLunkFollower(Player* player, LunkFollowerInfo const& info)
+{
+    if (Creature* lunk = FindLunkFollower(player, info.Entry))
+        return lunk->GetGUID();
+    if (!player->IsAlive())
+        return ObjectGuid::Empty;
+
+    Position pos = player->GetNearPosition(3.0f, float(M_PI) * 0.75f);
+    TempSummon* lunk = player->SummonCreature(info.Entry, pos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+    if (!lunk)
+        return ObjectGuid::Empty;
+
+    lunk->setFaction(player->getFaction());
+    return lunk->GetGUID();
+}
+
+// 47281, 47333, 47430 - Lunk, following the player on Spider Rider, Cranky Little Dwarfs and Rendan's Weakness
+// What the player sees (sourced: Wowhead 27959 / 27983 / 28034 / 47269 comments and the wiki): Lunk follows the player while the
+// quest is in his log; killing anything while he is out makes him scold ("You stop killing now! Lunk doesn't like!" and five more,
+// broadcast texts 47698-47703); he is gone when the quest is handed in from the log or abandoned; a relog brings him back
+// (2010-12-02 [+23]). On Rendan's Weakness he dances (screenshot 202159).
+// Ours (MoP 91dbc4d1): he keeps 4 yd behind (each quest's Lunk on his own side), cannot be attacked and fights nothing (retail let
+// him die, which stalled the quest), leaves when the player leaves Searing Gorge and comes back on return, is brought along when
+// left more than 50 yd behind, and comes back within 5 s after a death, a resurrection or anything else that lost him
+// (spell_sg_lunk_summon's aura). The kill scold is one line at most every 20 s, to the owner only (TalkToPlayer).
+struct npc_sg_lunk_follower : public ScriptedAI
+{
+    npc_sg_lunk_follower(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _info = GetLunkInfoByEntry(me->GetEntry());
+        if (!_info || !summoner || !summoner->IsPlayer())
+            return;
+
+        _ownerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        // Left behind out of sight his grid would stop and he would stand there while the aura blocks a new summon
+        me->setActive(true);
+
+        if (me->GetEntry() == NPC_LUNK_RENDANS_WEAKNESS)
+        {
+            me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_DANCE);
+            DoCast(me, SPELL_LUNKS_INFECTIOUS_DANCE, true);
+        }
+
+        FollowOwner(summoner);
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_LUNK_CHECK, 500);
+    }
+
+    void Reset() override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+        me->DespawnOrUnsummon(2000);
+    }
+
+    void DoAction(int32 action) override
+    {
+        switch (action)
+        {
+            case ACTION_LUNK_SCOLD:
+                Scold(false);
+                break;
+            case ACTION_LUNK_DISMISS:
+                Dismiss();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scoldCooldown = _scoldCooldown > diff ? _scoldCooldown - diff : 0;
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_LUNK_CHECK:
+                    _events.ScheduleEvent(EVENT_LUNK_CHECK, 500);
+                    Check();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+protected:
+    Player* GetOwner() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _ownerGUID);
+    }
+
+    // Each quest's Lunk has his own spot, so the Spider Rider and Cranky Little Dwarfs Lunks (several Lunks did follow at once,
+    // 2010-11-25 [+6]) and the dancing one do not stand in each other: behind-left, behind-right, straight behind (ours)
+    float GetFollowAngle() const
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_LUNK_CRANKY_DWARFS:    return 2.0f * float(M_PI) - 2.0f;
+            case NPC_LUNK_RENDANS_WEAKNESS: return float(M_PI);
+            default:                        return 2.0f;
+        }
+    }
+
+    void FollowOwner(Unit* owner)
+    {
+        me->SetWalk(false);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveFollow(owner, 4.0f, GetFollowAngle());
+    }
+
+    void Scold(bool always)
+    {
+        if (!always && _scoldCooldown)
+            return;
+        if (Player* owner = GetOwner())
+        {
+            TalkToPlayer(me, SAY_LUNK_NO_KILL, owner);
+            _scoldCooldown = LUNK_SCOLD_COOLDOWN;
+        }
+    }
+
+    virtual void Dismiss()
+    {
+        _events.Reset();
+        me->DespawnOrUnsummon();
+    }
+
+    // Every 0.5 s. The owner holds the summon aura and is on this map, or Lunk goes (twice in a row: a teleport inside the map
+    // passes). Then: catching up.
+    virtual void Check()
+    {
+        Player* owner = GetOwner();
+        if (!owner || !owner->IsInWorld() || !_info || !owner->HasAura(_info->Spell))
+        {
+            if (++_ownerMissing >= 2)
+                Dismiss();
+            return;
+        }
+        _ownerMissing = 0;
+
+        CatchUp(owner);
+    }
+
+    // Left behind (the player rode on): brought along
+    void CatchUp(Player* owner)
+    {
+        if (owner->isInFlight() || me->IsWithinDistInMap(owner, 50.0f))
+            return;
+
+        Position pos = owner->GetNearPosition(3.0f, float(M_PI) * 0.75f);
+        me->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), owner->GetOrientation());
+        FollowOwner(owner);
+    }
+
+    LunkFollowerInfo const* _info = nullptr;
+    ObjectGuid _ownerGUID;
+    EventMap _events;
+    uint32 _scoldCooldown = 0;
+    uint8 _ownerMissing = 0;
+};
+
+// 88166, 88292, 88450 - Summon Lunk, cast by spell_area while the quest is in the log in Searing Gorge
+// Effect 0 (SUMMON, SummonProperties 2924): prevented; the aura (effect 1) summons him for the player and keeps track of him.
+class spell_sg_lunk_summon : public SpellScript
+{
+    PrepareSpellScript(spell_sg_lunk_summon);
+
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_sg_lunk_summon::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+// The same spells, effect 1 (the aura on the player). An aura of a spell with spell_area rows is never saved in Legion
+// (Aura::CanBeSaved), so a relog starts without it and spell_area brings it, and him, back.
+// - Applied: Lunk is summoned (not for a ghost) and this aura remembers him, so there is never a second one: after a flight or a
+//   hearth inside the gorge the old Lunk is still this aura's, wherever he is on the map, and he catches up by himself.
+// - Every 5 s: a living player whose Lunk is gone (never summoned because he was a ghost when the aura came, or lost in some other
+//   way) gets a new one.
+// - Removed (log hand-in, abandon, leaving the zone, death, logout): Lunk goes; for Rendan's Weakness the dancers go with him.
+// - The kill proc (PROC_FLAG_KILL, 20 s cooldown) would trigger 88584, which 7.3.5 does not have: it is refused here, and a kill
+//   makes Lunk scold (this covers the kills of the player's pet; the player's own kills, critters and grey mobs too, come through
+//   player_sg_lunk_kill).
+class spell_sg_lunk_summon_aura : public AuraScript
+{
+    PrepareAuraScript(spell_sg_lunk_summon_aura);
+
+    void EnsureLunk()
+    {
+        Player* player = GetTarget()->ToPlayer();
+        LunkFollowerInfo const* info = GetLunkInfoBySpell(GetId());
+        if (!player || !info || !player->IsInWorld() || !player->IsAlive() || player->isInFlight())
+            return;
+
+        if (Creature* lunk = ObjectAccessor::GetCreature(*player, _lunkGUID))
+            if (lunk->IsAlive() && lunk->IsInWorld())
+                return;
+
+        _lunkGUID = SummonLunkFollower(player, *info);
+    }
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        EnsureLunk();
+    }
+
+    void OnUpdate(uint32 diff)
+    {
+        if (_ensureTimer > diff)
+        {
+            _ensureTimer -= diff;
+            return;
+        }
+        _ensureTimer = LUNK_ENSURE_INTERVAL;
+        EnsureLunk();
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        LunkFollowerInfo const* info = GetLunkInfoBySpell(GetId());
+        if (!player || !info)
+            return;
+
+        if (player->IsInWorld())
+        {
+            if (Creature* lunk = ObjectAccessor::GetCreature(*player, _lunkGUID))
+                if (lunk->IsAIEnabled)
+                    lunk->AI()->DoAction(ACTION_LUNK_DISMISS);
+            DismissLunkFollowers(player, info->Entry);
+        }
+        _lunkGUID.Clear();
+
+        if (info->Spell == SPELL_SUMMON_LUNK_RENDAN)
+            for (uint32 spellId : { SPELL_SUMMON_DANCER_1, SPELL_SUMMON_DANCER_2, SPELL_SUMMON_DANCER_3 })
+                player->RemoveAurasDueToSpell(spellId);
+    }
+
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        if (eventInfo.GetTypeMask() & PROC_FLAG_KILL)
+            if (Player* player = GetTarget()->ToPlayer())
+                ScoldForKill(player);
+        return false;
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_sg_lunk_summon_aura::AfterApply, EFFECT_1, SPELL_AURA_PROC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        OnAuraUpdate += AuraUpdateFn(spell_sg_lunk_summon_aura::OnUpdate);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_sg_lunk_summon_aura::AfterRemove, EFFECT_1, SPELL_AURA_PROC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        DoCheckProc += AuraCheckProcFn(spell_sg_lunk_summon_aura::CheckProc);
+    }
+
+    ObjectGuid _lunkGUID;
+    uint32 _ensureTimer = LUNK_ENSURE_INTERVAL;
+};
+
+// 88152, 88291 - Summon Lunk (effect 0): the Spider Rider giver 47280, cast by a Glassweb Spider's killer (5856 SmartAI id 0), and
+// the Cranky Little Dwarfs giver 47332, cast by a Dark Iron Steamsmith's killer (5840 SmartAI id 0)
+// 88152's SummonProperties 2983 (0x500) make him public and leave him standing where he appears: anyone could take the quest
+// from him (and his accept row despawned him for his killer), and spiders could kill him; 88291's (3319) make him personal but
+// standing, attackable among the hostile Dark Irons, and a new one for every steamsmith killed. Sourced: he runs up and "follows
+// you around for a minute or two" (2010-11-25 [+6], 2011-03-23 [+12]). Now each is the killer's own (personal), follows him for
+// the spells' 2 minutes, one at a time, and is passive and unattackable (ours, MoP's for 47280; the same for 47332 is ours).
+class spell_sg_summon_lunk_giver : public SpellScript
+{
+    PrepareSpellScript(spell_sg_summon_lunk_giver);
+
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        if (!player || !player->IsAlive())
+            return;
+
+        // One at a time: a second kill while he follows brings no second Lunk (ours)
+        uint32 entry = uint32(GetSpellInfo()->Effects[effIndex]->MiscValue);
+        std::list<Creature*> givers;
+        player->GetCreatureListWithEntryInGrid(givers, entry, 100.0f);
+        for (Creature* giver : givers)
+            if (giver->IsAlive() && IsLunkOf(giver, player))
+                return;
+
+        Position pos = player->GetNearPosition(4.0f, frand(0.0f, 2.0f * float(M_PI)));
+        TempSummon* lunk = player->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN,
+            LUNK_GIVER_DURATION, 0, player->GetGUID());
+        if (!lunk)
+            return;
+
+        lunk->SetReactState(REACT_PASSIVE);
+        lunk->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        lunk->SetWalk(false);
+        lunk->GetMotionMaster()->Clear();
+        lunk->GetMotionMaster()->MoveFollow(player, 4.0f, 2.0f);
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_sg_summon_lunk_giver::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+// A player with a Lunk out kills a creature: Lunk scolds (the kill proc misses critters and mobs that give no experience; the
+// comments have him scold for critters too, 2012-06-15 [+4])
+class player_sg_lunk_kill : public PlayerScript
+{
+public:
+    player_sg_lunk_kill() : PlayerScript("player_sg_lunk_kill") { }
+
+    void OnCreatureKill(Player* killer, Creature* killed) override
+    {
+        if (!killed || !killer->IsInWorld())
+            return;
+
+        ScoldForKill(killer);
+    }
+};
+
 void AddSC_searing_gorge_grimesilt()
 {
     RegisterCreatureAI(npc_sg_runaway_lunk);
     RegisterCreatureAI(npc_sg_calcinder_image);
     RegisterCreatureAI(npc_sg_dig_boss_dinwhisker);
     RegisterCreatureAI(npc_sg_dig_site_dwarf);
+    RegisterCreatureAI(npc_sg_lunk_follower);
+    RegisterSpellAndAuraScriptPair(spell_sg_lunk_summon, spell_sg_lunk_summon_aura);
+    RegisterSpellScript(spell_sg_summon_lunk_giver);
+    new player_sg_lunk_kill();
 }
