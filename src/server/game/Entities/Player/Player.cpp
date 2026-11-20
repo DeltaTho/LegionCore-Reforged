@@ -19788,12 +19788,15 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     CharacterDatabase.CommitTransaction(trans);
 
     // cast spells after mark quest complete (some spells have quest completed state requirements in spell_area data)
+    // QUEST_FLAGS_PLAYER_CAST_ON_COMPLETE: the player casts them, not the quest giver (as TrinityCore), so a personal
+    // summon or a conversation belongs to the player and effects on the caster reach the player
+    bool const playerCastsReward = quest->HasFlag(QUEST_FLAGS_PLAYER_CAST_ON_COMPLETE);
     if (quest->RewardSpell > 0)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(quest->RewardSpell);
         if (spellInfo && questGiver)
         {
-            if (questGiver->IsUnit() &&
+            if (questGiver->IsUnit() && !playerCastsReward &&
                 !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) &&
                 !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM) &&
                 !spellInfo->HasEffect(SPELL_EFFECT_APPLY_AURA) &&
@@ -19816,7 +19819,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                 SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(quest->RewardDisplaySpell[i]);
                 if (spellInfo && questGiver)
                 {
-                    if (questGiver->IsUnit() && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) && !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM))
+                    if (questGiver->IsUnit() && !playerCastsReward && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL) && !spellInfo->HasEffect(SPELL_EFFECT_CREATE_ITEM))
                     {
                         if (Unit* unit = questGiver->ToUnit())
                             unit->CastSpell(this, quest->RewardDisplaySpell[i], true);
