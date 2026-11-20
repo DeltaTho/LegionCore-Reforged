@@ -1422,6 +1422,240 @@ public:
     }
 };
 
+/*######
+## Rendan's Weakness (28034): the Iron Summit Guards' dancing line and the dancing player
+######*/
+
+enum SearingGorgeDancers
+{
+    NPC_IRON_SUMMIT_DANCER_1        = 47435,
+    NPC_IRON_SUMMIT_DANCER_2        = 47436,
+    NPC_IRON_SUMMIT_DANCER_3        = 47437,
+
+    EVENT_DANCER_CHECK              = 1,
+};
+
+// The line starts behind the dancing Lunk, who follows 4 yd straight behind the player: dancer 1 at 6 yd, then 2 yd apart (ours)
+float const DancerFirstDistance     = 6.0f;
+float const DancerSpacing           = 2.0f;
+
+static uint32 GetDancerSpell(uint32 entry)
+{
+    switch (entry)
+    {
+        case NPC_IRON_SUMMIT_DANCER_1: return SPELL_SUMMON_DANCER_1;
+        case NPC_IRON_SUMMIT_DANCER_2: return SPELL_SUMMON_DANCER_2;
+        case NPC_IRON_SUMMIT_DANCER_3: return SPELL_SUMMON_DANCER_3;
+        default:                       return 0;
+    }
+}
+
+static uint32 GetDancerEntry(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case SPELL_SUMMON_DANCER_1: return NPC_IRON_SUMMIT_DANCER_1;
+        case SPELL_SUMMON_DANCER_2: return NPC_IRON_SUMMIT_DANCER_2;
+        case SPELL_SUMMON_DANCER_3: return NPC_IRON_SUMMIT_DANCER_3;
+        default:                    return 0;
+    }
+}
+
+// 47435, 47436, 47437 - Iron Summit Guard, dancing behind the player on Rendan's Weakness (Summon Dancer 1-3, cast by the player
+// at a guard's "Care to join our dance?", Legion's own gossip menu 47434 and guard SmartAI, kept)
+// What the player sees (sourced: comments 2011-01-19 [+22], 2011-02-20 [+9] "every character you approach joins in", screenshot
+// 202161 of a guard dancing): each guard he talks to leaves his post (Legion: the guard despawns and respawns 300 s later) and
+// joins a dancing line behind him; the third completes the quest; they go at the turn-in at Rendan.
+// The summons are guardians (SummonProperties 830: Spell::SummonGuardian), which in Legion started aggressive (Guardian::
+// InitStats) and ran AnyPetAI without an AIName: they joined the player's fights and did not dance. Ours (MoP 5e927a28): the line
+// (dancer 1 follows the player 6 yd behind, behind the dancing Lunk; dancer 2 dancer 1, dancer 3 dancer 2, 2 yd apart), unattackable and passive, dancing by emote
+// state 10 (they run when they move, dance when they stand), brought along when left 50 yd behind, gone with their aura (handed
+// in, abandoned, leaving the zone, death: the dancing Lunk's aura takes the three with it; logout: player_sg_lunk_dancers_login).
+struct npc_sg_iron_summit_dancer : public ScriptedAI
+{
+    npc_sg_iron_summit_dancer(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner || !summoner->IsPlayer())
+            return;
+
+        _ownerGUID = summoner->GetGUID();
+        Setup();
+        _events.Reset();
+        // Spell::SummonGuardian sets level, faction and the guardian's react state around this hook: set up again then
+        _events.ScheduleEvent(EVENT_DANCER_CHECK, 500);
+    }
+
+    void Reset() override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId != EVENT_DANCER_CHECK)
+                continue;
+
+            _events.ScheduleEvent(EVENT_DANCER_CHECK, 1000);
+            Check();
+        }
+    }
+
+private:
+    void Setup()
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_DANCE);
+        me->setActive(true);
+    }
+
+    Creature* GetDancer(Player* owner, uint32 entry) const
+    {
+        std::list<Creature*> dancers;
+        owner->GetAllMinionsByEntry(dancers, entry);
+        for (Creature* dancer : dancers)
+            if (dancer->IsAlive() && dancer->IsInWorld())
+                return dancer;
+        return nullptr;
+    }
+
+    void Check()
+    {
+        Player* owner = ObjectAccessor::GetPlayer(*me, _ownerGUID);
+        if (!owner || !owner->IsInWorld() || !owner->HasAura(GetDancerSpell(me->GetEntry())))
+        {
+            _events.Reset();
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!_setupDone)
+        {
+            Setup();
+            _setupDone = true;
+        }
+
+        if (!owner->isInFlight() && !me->IsWithinDistInMap(owner, 50.0f))
+        {
+            Position pos = owner->GetNearPosition(3.0f, float(M_PI));
+            me->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), owner->GetOrientation());
+            _leaderGUID.Clear();
+        }
+
+        Unit* leader = owner;
+        if (me->GetEntry() == NPC_IRON_SUMMIT_DANCER_2)
+        {
+            if (Creature* first = GetDancer(owner, NPC_IRON_SUMMIT_DANCER_1))
+                leader = first;
+        }
+        else if (me->GetEntry() == NPC_IRON_SUMMIT_DANCER_3)
+        {
+            if (Creature* second = GetDancer(owner, NPC_IRON_SUMMIT_DANCER_2))
+                leader = second;
+            else if (Creature* first = GetDancer(owner, NPC_IRON_SUMMIT_DANCER_1))
+                leader = first;
+        }
+
+        if (leader->GetGUID() != _leaderGUID || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+        {
+            _leaderGUID = leader->GetGUID();
+            me->SetWalk(false);
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveFollow(leader, leader == owner ? DancerFirstDistance : DancerSpacing, float(M_PI));
+        }
+    }
+
+    ObjectGuid _ownerGUID;
+    ObjectGuid _leaderGUID;
+    EventMap _events;
+    bool _setupDone = false;
+};
+
+// 88457, 88459, 88460 - Summon Dancer 1-3 (effect 1, the dummy aura on the player). Removed, its dancer goes.
+class spell_sg_summon_dancer : public AuraScript
+{
+    PrepareAuraScript(spell_sg_summon_dancer);
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (uint32 entry = GetDancerEntry(GetId()))
+        {
+            std::list<Creature*> dancers;
+            GetTarget()->GetAllMinionsByEntry(dancers, entry);
+            for (Creature* dancer : dancers)
+                dancer->DespawnOrUnsummon();
+        }
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_sg_summon_dancer::AfterRemove, EFFECT_1, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// The dancer auras are cast by the player at the guard's gossip and, unlike the dancing Lunk's spell_area aura, are saved; the
+// guardians are not. After a relog the player would keep 88457 / 88459 with no dancer, and Legion's gossip conditions (aura
+// present / absent) would offer only the next guard. They go at login: the line starts again (MoP's spell_custom_attribute
+// DONT_SAVE has no Legion table). Only the player is touched here.
+class player_sg_lunk_dancers_login : public PlayerScript
+{
+public:
+    player_sg_lunk_dancers_login() : PlayerScript("player_sg_lunk_dancers_login") { }
+
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+    {
+        for (uint32 spellId : { SPELL_SUMMON_DANCER_1, SPELL_SUMMON_DANCER_2, SPELL_SUMMON_DANCER_3 })
+            player->RemoveAurasDueToSpell(spellId);
+    }
+};
+
+// 88451 - Lunk's Infectious Dance, cast by the dancing Lunk 47430 on himself (APPLY_AREA_AURA_FRIEND, dummy, 30 yd)
+// Sourced: the player danced too while Lunk was with him, walking, fighting, mounted and flying, and stopped once far from Lunk
+// (27959 / 28034 comments 2011-02-20 [+9], 2011-02-27 [+15], 2011-08-23 [+5], 2011-11-03 [+5], 2013-03-12, 2013-12-21 [+3]);
+// Wowhead: "Only Target If Same Creator". Here the aura reaches only Lunk himself, Lunk's player and that player's dancers (it
+// would otherwise land on every friendly unit within 30 yd, strangers who cannot see Lunk included). The dance itself is the
+// aura's own client visual (7.3.5: SpellXSpellVisual -> visual 18736 -> kit 17910 -> AnimKit 1048, anim 69 EmoteDance, from aura
+// start to aura end): whoever holds the aura dances, and stops when it ends (Lunk gone, or the player more than 30 yd from him).
+class spell_sg_lunks_infectious_dance : public AuraScript
+{
+    PrepareAuraScript(spell_sg_lunks_infectious_dance);
+
+    bool CheckAreaTarget(Unit* target)
+    {
+        Unit* caster = GetCaster();
+        if (!caster || target == caster)
+            return true;
+
+        TempSummon* lunk = caster->ToTempSummon();
+        ObjectGuid owner = lunk ? lunk->GetSummonerGUID() : ObjectGuid::Empty;
+        if (!owner)
+            return false;
+        if (target->GetGUID() == owner)
+            return true;
+
+        switch (target->GetEntry())
+        {
+            case NPC_IRON_SUMMIT_DANCER_1:
+            case NPC_IRON_SUMMIT_DANCER_2:
+            case NPC_IRON_SUMMIT_DANCER_3:
+                return target->GetOwnerGUID() == owner;
+            default:
+                return false;
+        }
+    }
+
+    void Register() override
+    {
+        DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_sg_lunks_infectious_dance::CheckAreaTarget);
+    }
+};
+
 void AddSC_searing_gorge_grimesilt()
 {
     RegisterCreatureAI(npc_sg_runaway_lunk);
@@ -1433,4 +1667,8 @@ void AddSC_searing_gorge_grimesilt()
     RegisterSpellAndAuraScriptPair(spell_sg_lunk_summon, spell_sg_lunk_summon_aura);
     RegisterSpellScript(spell_sg_summon_lunk_giver);
     new player_sg_lunk_kill();
+    RegisterCreatureAI(npc_sg_iron_summit_dancer);
+    RegisterAuraScript(spell_sg_summon_dancer);
+    new player_sg_lunk_dancers_login();
+    RegisterAuraScript(spell_sg_lunks_infectious_dance);
 }
