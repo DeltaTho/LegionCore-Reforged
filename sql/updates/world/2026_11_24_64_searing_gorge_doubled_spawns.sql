@@ -1,0 +1,30 @@
+-- Searing Gorge: 32 mobs no longer stand doubled on the same spot (two copies of one entry less than 2 yd apart), and the
+-- Cauldron graveyard has one Spirit Healer and Grimesilt Dig Site one Gravius Grimesilt, not two each.
+-- Legion: the zone's newer spawn band repeats spawns of the older one (or itself) at under 2 yd, so two of the same mob stand
+-- in one another at 32 spots (the same 32 doubles MoP's 00154916 removed from the same import). Spirit Healers 178078 and
+-- 179221 stand 4.5 yd apart at the Cauldron graveyard (TDB 359508: one). Gravius Grimesilt 47270 (the dig boss whose Dark Iron
+-- Memo starts 27963) stands twice, 178915 and 178966, 23 yd apart (TDB 359705: one, 15 yd from 178966; mop_world: one).
+-- Rule (ours, MoP's): per group of same-entry spawns under 2 yd, keep a path spawn first (Legion has none), then the one
+-- nearest a TDB 4.4.2/12.1.0 spawn of the entry, then the lowest guid; delete the others. Healer: keep 178078 (1.1 yd from the
+-- TDB spot), delete 179221. Gravius: keep 178966 (nearer the TDB spot), delete 178915. Checked for every deleted guid: no creature_addon, pool, game event, formation, linked respawn,
+-- guid SmartAI row or condition (legion_impact.py and the queries in the dossier).
+-- Entries of other scopes included as on MoP (5840, 5844, 5846, 5861, 8566, 9318, 47275, 47278: quest mobs; one fewer per
+-- doubled spot, kill counts unaffected). Not here: 8402 (file _63), 47533/47535 (file _66), and the C scope's 14635, 47463,
+-- 47470 (their stacks are larger than doubles: hand-off).
+-- Legion rows removed (spawn kept beside each in brackets):
+-- 5840 Dark Iron Steamsmith: 178231 (kept 178685), 178232 (kept 178747), 178962 (kept 178747), 178244 (kept 178964), 178682 (kept 178964), 178257 (kept 178680), 178574 (kept 178572), 178573 (kept 178572), 178615 (kept 178982), 178616 (kept 178986), 178672 (kept 179142), 178984 (kept 178694)
+-- (178962 and 178573 are chained: each stands within 2 yd of 178232 / 178574, which stand within 2 yd of the kept spawn: groups of three.)
+-- 5844 Dark Iron Slaver: 178725 (kept 179105), 179013 (kept 178816), 179087 (kept 178862)
+-- 5846 Dark Iron Taskmaster: 178818 (kept 179024), 179100 (kept 178954)
+-- 5850 Blazing Elemental: 178434 (kept 178212), 178793 (kept 178636)
+-- 5852 Inferno Elemental: 178761 (kept 178249)
+-- 5855 Magma Elemental: 178235 (kept 179076)
+-- 5861 Twilight Fire Guard: 179056 (kept 178596), 179058 (kept 178906), 178913 (kept 179065)
+-- 8566 Dark Iron Lookout: 178233 (kept 178642)
+-- 9318 Incendosaur: 178820 (kept 178273)
+-- 9700 Lava Crab: 178192 (kept 178180), 179095 (kept 178550)
+-- 47275 Dark Iron Footman: 179082 (kept 178949), 178967 (kept 179084)
+-- 47278 Ash Chicken: 178603 (kept 178148), 179035 (kept 178860)
+-- 6491 Spirit Healer: 179221 (kept 178078)
+-- 47270 Gravius Grimesilt: 178915 (kept 178966)
+DELETE FROM `creature` WHERE (`guid`,`id`) IN ((178231,5840),(178232,5840),(178244,5840),(178257,5840),(178573,5840),(178574,5840),(178615,5840),(178616,5840),(178672,5840),(178682,5840),(178962,5840),(178984,5840),(178725,5844),(179013,5844),(179087,5844),(178818,5846),(179100,5846),(178434,5850),(178793,5850),(178761,5852),(178235,5855),(178913,5861),(179056,5861),(179058,5861),(178233,8566),(178820,9318),(178192,9700),(179095,9700),(178967,47275),(179082,47275),(178603,47278),(179035,47278),(179221,6491),(178915,47270));
