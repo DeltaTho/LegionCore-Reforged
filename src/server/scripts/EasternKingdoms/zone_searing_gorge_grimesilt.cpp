@@ -22,6 +22,9 @@
 #include "Player.h"
 #include "TemporarySummon.h"
 #include "MotionMaster.h"
+#include "SmartAI.h"
+#include "GameObject.h"
+#include "Map.h"
 #include "zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
 
 /*######
@@ -254,8 +257,255 @@ private:
     ObjectGuid _playerGUID;
 };
 
+/*######
+## Dig-Boss Dinwhisker (27964): he rides in after a dozen dig-site kills; each player there gets his own Dark Ember
+######*/
+
+enum SearingGorgeDinwhisker
+{
+    NPC_DIG_BOSS_DINWHISKER         = 47271,
+    NPC_DARK_IRON_FOOTMAN           = 47275,
+    NPC_DARK_IRON_EXCAVATOR         = 47276,
+
+    GO_DARK_EMBER                   = 206573,
+    ITEM_DARK_EMBER                 = 62806,
+    QUEST_DIG_BOSS_DINWHISKER       = 27964,
+
+    SPELL_DINWHISKER_CHARGE         = 22120,
+    SPELL_DINWHISKER_BATTLE_SHOUT   = 32064,
+
+    SAY_DINWHISKER_ARRIVE           = 0,    // BT 47398 "What in hell's name is going on out here?" (new group 0)
+    SAY_DINWHISKER_AGGRO            = 1,    // BT 50365 "So you're the ones causing all that ruckus!" (Legion's group 1)
+
+    PATH_DINWHISKER                 = 4727100,
+    ACTION_DINWHISKER_ARRIVE        = 1,
+
+    DINWHISKER_KILLS_NEEDED         = 12,
+    DINWHISKER_LIFETIME_MS          = 5 * MINUTE * IN_MILLISECONDS,
+    EMBER_WINDOW_MS                 = 2 * MINUTE * IN_MILLISECONDS,
+
+    EVENT_DINWHISKER_BATTLE_SHOUT   = 1,
+
+    ZONE_SG_SEARING_GORGE              = 51,
+    MAP_SG_EASTERN_KINGDOMS            = 0,
+};
+
+// Where Dinwhisker rides in: the west end of the dig (Wowhead pin 52.4,45.2, the westmost of his pins; z from the terrain)
+Position const DinwhiskerArrivalPos = { -6772.4f, -1492.1f, 180.7f, 5.0f };
+
+// The dig site's count. Legion has no per-spawn ScriptName for MoP's controller bunny, so the count lives here. Legion splits the
+// continents into per-zone maps with their own threads; only deaths in zone 51 count, so the count is touched by the Searing Gorge
+// map's thread only (the dwarves' and the boss's JustDied run on their map). A restart loses it (ours, harmless).
+struct DinwhiskerDigSite
+{
+    uint32 Kills = 0;
+    ObjectGuid Boss;
+};
+static DinwhiskerDigSite DigSite;
+
+static bool IsDinwhiskerOut(Map* map)
+{
+    if (!DigSite.Boss)
+        return false;
+    if (Creature* boss = map->GetCreature(DigSite.Boss))
+        if (boss->IsAlive())
+            return true;
+    DigSite.Boss.Clear();
+    return false;
+}
+
+// 47271 - Dig-Boss Dinwhisker (summoned by the dig site's count, npc_sg_dig_site_dwarf)
+// What the player sees (sourced: Wowhead comments of 27964 / 47271, 2010-11-24 [+184] [+131], 2011-01-11 [+13], 2012-12-28, and
+// the wiki's quest notes; Legion's own sniffed text row 47271 group 3 has the arrival yell 141 ms after he appears): after about
+// a dozen Dark Iron Footmen and Excavators die he rides in on his black ram (mount 2784, both TDBs) from the west end yelling
+// "What in hell's name is going on out here?" and circles the dig counter-clockwise (waypoint_data 4727100, on his Wowhead pins;
+// Legion's waypoint movement keeps his home where he walks, so a pull anywhere on the loop does not leash him back to the west
+// end, and after an evade the loop resumes from the idle slot); when attacked he yells "So you're the ones causing all that
+// ruckus!" (once per arrival), charges and uses Battle Shout, his two spells (Legion's creature_template_spell, which the generic
+// AI cast before). Out of combat for 5 minutes he leaves (TEMPSUMMON_TIMED_OR_DEAD, ours); his corpse stays the usual time.
+struct npc_sg_dig_boss_dinwhisker : public ScriptedAI
+{
+    npc_sg_dig_boss_dinwhisker(Creature* creature) : ScriptedAI(creature) { }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_DINWHISKER_ARRIVE)
+            return;
+
+        // Active: the dwarves that bring him stand up to 200 yd from the west end, where nobody may be to keep his grid updating;
+        // his loop and his 5 minutes run regardless
+        me->setActive(true);
+        Talk(SAY_DINWHISKER_ARRIVE);
+        me->SetWalk(true);
+        me->GetMotionMaster()->MovePath(PATH_DINWHISKER, true);
+    }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void EnterCombat(Unit* who) override
+    {
+        if (!_aggroYelled)
+        {
+            Talk(SAY_DINWHISKER_AGGRO);
+            _aggroYelled = true;
+        }
+        if (who)
+            DoCast(who, SPELL_DINWHISKER_CHARGE);
+        _events.ScheduleEvent(EVENT_DINWHISKER_BATTLE_SHOUT, urand(5000, 7000));
+    }
+
+    void JustDied(Unit* /*killer*/) override;
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId == EVENT_DINWHISKER_BATTLE_SHOUT)
+            {
+                DoCast(me, SPELL_DINWHISKER_BATTLE_SHOUT);
+                _events.ScheduleEvent(EVENT_DINWHISKER_BATTLE_SHOUT, urand(120000, 125000));
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+    bool _aggroYelled = false;
+};
+
+// The Dark Ember (sourced: "you need to click the item that spawns on the ground after the mob is dead. You can do that even if
+// someone else kills him first", 2013-04-11 [+11]): an invisible World Trigger left at his body for 2 minutes. Every 2 s each
+// living player within 40 yd who has 27964 in progress and no ember gets one Dark Ember object near the body, seen by him alone
+// (personal visibility list) and his to loot; unlooted it goes after 2 minutes (not spawned by default, no owner: GameObject::
+// Update deletes it at its respawn time or after the loot). One shared object would go to the first looter only. The 40 yd, the
+// 2 minutes and the private copies are ours (MoP 00b7efde).
+struct npc_sg_dinwhisker_ember_trigger : public ScriptedAI
+{
+    npc_sg_dinwhisker_ember_trigger(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->setFaction(35);
+        me->setActive(true);
+    }
+
+    void Reset() override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _windowMs = _windowMs > diff ? _windowMs - diff : 0;
+        if (!_windowMs)
+            return;
+
+        if (_checkMs > diff)
+        {
+            _checkMs -= diff;
+            return;
+        }
+        _checkMs = 2 * IN_MILLISECONDS;
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 40.0f);
+        for (Player* player : players)
+        {
+            if (!player->IsInWorld() || !player->IsAlive() || !player->IsWithinDistInMap(me, 40.0f))
+                continue;
+            if (player->GetQuestStatus(QUEST_DIG_BOSS_DINWHISKER) != QUEST_STATUS_INCOMPLETE || player->HasItemCount(ITEM_DARK_EMBER, 1, true))
+                continue;
+            if (!_served.insert(player->GetGUID()).second)
+                continue;
+
+            float o = frand(0.0f, 2.0f * float(M_PI));
+            Position pos = me->GetNearPosition(frand(0.5f, 1.5f), o);
+            if (!me->SummonGameObject(GO_DARK_EMBER, pos, o, 0.0f, 0.0f, std::sin(o / 2.0f), std::cos(o / 2.0f),
+                EMBER_WINDOW_MS / IN_MILLISECONDS, player->GetGUID(), nullptr, false))
+                TC_LOG_ERROR("scripts", "Searing Gorge: no Dark Ember for player %u", player->GetGUIDLow());
+        }
+    }
+
+private:
+    uint32 _windowMs = EMBER_WINDOW_MS;
+    uint32 _checkMs = 0;
+    GuidSet _served;
+};
+
+static CreatureAI* GetDinwhiskerEmberAI(Creature* creature)
+{
+    return new npc_sg_dinwhisker_ember_trigger(creature);
+}
+
+void npc_sg_dig_boss_dinwhisker::JustDied(Unit* /*killer*/)
+{
+    _events.Reset();
+    DigSite.Boss.Clear();
+    me->setActive(false);
+    me->SummonTrigger(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), me->GetOrientation(), EMBER_WINDOW_MS + 5000,
+        GetDinwhiskerEmberAI);
+}
+
+// The dig site's foreman: each Dark Iron Footman 47275 or Excavator 47276 that dies in Searing Gorge counts, whoever or whatever
+// killed it (a player, his pet or guardian, as MoP's dwarves' "On Death" rows did); at 12 (comments: "about a dozen", 6-20
+// reported; the value is ours) Dinwhisker is summoned at the west end, one at a time. Deaths while he is out do not count. He is
+// the map's own summon (no summoner): he takes no phase of a killer and is seen by everyone.
+static void CountDigSiteDeath(Creature* dwarf)
+{
+    Map* map = dwarf->GetMap();
+    if (!map || map->GetId() != MAP_SG_EASTERN_KINGDOMS || dwarf->GetZoneId() != ZONE_SG_SEARING_GORGE)
+        return;
+
+    if (IsDinwhiskerOut(map))
+        return;
+
+    if (++DigSite.Kills < DINWHISKER_KILLS_NEEDED)
+        return;
+
+    DigSite.Kills = 0;
+    TempSummon* boss = map->SummonCreature(NPC_DIG_BOSS_DINWHISKER, DinwhiskerArrivalPos, nullptr, DINWHISKER_LIFETIME_MS);
+    if (!boss)
+    {
+        TC_LOG_ERROR("scripts", "Searing Gorge: Dig-Boss Dinwhisker could not be summoned");
+        return;
+    }
+
+    boss->SetTempSummonType(TEMPSUMMON_TIMED_OR_DEAD_DESPAWN);
+    DigSite.Boss = boss->GetGUID();
+    if (boss->IsAIEnabled)
+        boss->AI()->DoAction(ACTION_DINWHISKER_ARRIVE);
+}
+
+// 47275 Dark Iron Footman, 47276 Dark Iron Excavator: their own SmartAI rows (the zone's abilities, section D) keep running (this
+// AI is SmartAI, ScriptName chosen first); their death counts for Dinwhisker. Legion's PlayerScript::OnCreatureKill sees only a
+// player's own killing blow (Unit::Kill), so a hunter's or warlock's pet kills would not have counted there.
+struct npc_sg_dig_site_dwarf : public SmartAI
+{
+    explicit npc_sg_dig_site_dwarf(Creature* creature) : SmartAI(creature) { }
+
+    void JustDied(Unit* killer) override
+    {
+        SmartAI::JustDied(killer);
+        CountDigSiteDeath(me);
+    }
+};
+
 void AddSC_searing_gorge_grimesilt()
 {
     RegisterCreatureAI(npc_sg_runaway_lunk);
     RegisterCreatureAI(npc_sg_calcinder_image);
+    RegisterCreatureAI(npc_sg_dig_boss_dinwhisker);
+    RegisterCreatureAI(npc_sg_dig_site_dwarf);
 }
