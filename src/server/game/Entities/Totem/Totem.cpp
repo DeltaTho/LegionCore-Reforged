@@ -12,6 +12,7 @@
 
 #include "Totem.h"
 #include "Group.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "SpellMgr.h"
 #include "SpellInfo.h"
@@ -110,7 +111,20 @@ void Totem::InitStats(uint32 duration)
     SetLevel(m_owner->getLevel());
     SetEffectiveLevel(m_owner->GetEffectiveLevel());
 
-    InitBaseStat(GetEntry(), damageSet);
+    if (!InitBaseStat(GetEntry(), damageSet))
+    {
+        // No pet_stats row: a totem of the current expansion (HealthScalingExpansion -1) was given the level cap's
+        // health by its template. It belongs to its owner's level, as the totem itself now is.
+        CreatureTemplate const* cinfo = GetCreatureTemplate();
+        if (cinfo->ExpansionCurrent)
+        {
+            uint64 health = sObjectMgr->GetCreatureBaseStats(getLevel(), cinfo->unit_class)->GenerateHealth(cinfo);
+            SetCreateHealth(uint32(health));
+            SetModifierValue(UNIT_MOD_HEALTH, BASE_VALUE, static_cast<float>(health));
+            SetMaxHealth(health);
+            SetHealth(health);
+        }
+    }
 }
 
 void Totem::InitSummon()
