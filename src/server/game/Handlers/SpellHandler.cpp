@@ -445,6 +445,13 @@ void WorldSession::HandleCancelAura(WorldPackets::Spells::CancelAura& packet)
             if (curSpell->m_spellInfo->Id == packet.SpellID)
                 player->InterruptSpell(CURRENT_CHANNELED_SPELL, true, true, packet.SpellID);
         }
+
+        // Unmask 89596 (Burning Steppes): a Blackrock troop channels it on the disguised player, who right-clicks the buff off
+        // to stop the unmasking (28278 2011-04-27, 28439 2012-07-28, 28440 2013-05-07). Only this spell: every other
+        // channel cast on a player stays. The troop's channel ends by itself once its target lost the aura
+        // (Spell::UpdateChanneledTargetList).
+        if (packet.SpellID == 89596)
+            player->RemoveOwnedAura(packet.SpellID, packet.CasterGUID, 0, AURA_REMOVE_BY_CANCEL);
         return;
     }
 
