@@ -20,6 +20,8 @@
 // to Legion's quest, AI and vehicle code. What is sourced and what is ours is said at each script.
 
 #include "ScriptMgr.h"
+#include "ScriptedCreature.h"
+#include "CombatAI.h"
 #include "Player.h"
 #include "QuestData.h"
 #include "WorldSession.h"
@@ -121,7 +123,54 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The Blackrock commanders: the delivery lines and Thorg'izog's aggro yell
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum BlackrockCommanders
+{
+    NPC_GENERAL_THORGIZOG           = 48316,
+
+    TALK_COMMANDER_DELIVERY         = 0,    // 48316 BT 48784 (yell), 48314 BT 48785, 48312 BT 48786
+    TALK_THORGIZOG_AGGRO            = 5,    // BT 50368 "Lok-Narash! To battle!"; not group 1 (AggressorAI's 1-in-4 combat group)
+};
+
+uint32 const DeliveryQuests[] = { 28317, 28318, 28319, 28450, 28451, 28452 };
+
+// 48312 High Warlock Xi'lun, 48314 Dragon-Lord Neeralak, 48316 General Thorg'izog (the deliveries' enders, Glory Amidst Chaos'
+// targets)
+// What the player sees (sourced: the delivery lines on the wiki pages and BT 48784-48786; the yell, Wowhead 28321 2012-04-13):
+// the commander he hands a delivery to speaks its line to him (Thorg'izog yells it); Thorg'izog yells "Lok-Narash! To battle!"
+// whenever he is pulled. They fight as Legion's generic AI makes them (AggressorAI: their 7.x creature_template_spell lists,
+// Demon Armor, the felhunter, the 1-in-4 combat text group 1, which they have none of): a script without that base, or SmartAI,
+// would drop their abilities. Ours: the yell on every pull (MoP's SmartAI did the same; a named NPC's line).
+// Walk: engage = the base's EnterCombat after the yell; evade, death, respawn = the base's (this AI keeps no state); the hand-in
+// is CreatureAI::OnQuestReward, which Player::SendQuestReward calls on the giver's AI for every reward at a creature.
+struct npc_bs_blackrock_commander : public AggressorAI
+{
+    explicit npc_bs_blackrock_commander(Creature* creature) : AggressorAI(creature) { }
+
+    void EnterCombat(Unit* who) override
+    {
+        if (me->GetEntry() == NPC_GENERAL_THORGIZOG)
+            Talk(TALK_THORGIZOG_AGGRO, who ? who->GetGUID() : ObjectGuid::Empty);
+
+        AggressorAI::EnterCombat(who);
+    }
+
+    void OnQuestReward(Player* player, Quest const* quest) override
+    {
+        for (uint32 questId : DeliveryQuests)
+            if (quest->GetQuestId() == questId)
+            {
+                Talk(TALK_COMMANDER_DELIVERY, player->GetGUID());
+                return;
+            }
+    }
+};
+
 void AddSC_burning_steppes_vigil()
 {
     new player_bs_vigil_crest_radio();
+    RegisterCreatureAI(npc_bs_blackrock_commander);
 }
