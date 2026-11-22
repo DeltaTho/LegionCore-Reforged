@@ -311,8 +311,54 @@ public:
     }
 };
 
+/* Grunt Work (28245 / 28433): polishing Blackrock Boots 206977 sometimes lets Boot Spiders 48106 out (28245 [+10] + reply; 28433
+   [+3] + replies "2-4, most times 4", "usually 3, sometimes 2"). The boots' Data10 89467 is a spell 7.3.5 lacks (GameObject::Use
+   casts nothing); 89466 Summon Boot Spiders (one 48106, wild, SummonProperties 187: no flags, no faction) is unchanged in 7.3.5.
+   What the player sees: after the "Polishing Vigorously" bar, two to four spiders crawl out in front of him and attack (also in
+   the disguise: spiders are not Blackrock, faction 575). Sourced: 2-4 spiders, spell 89466. Ours (MoP's): two spiders plus two
+   50 % rolls per polish, only while Grunt Work is in the log incomplete; the player casts the summon (triggered) instead of the
+   boots: a go cast without an owner goes through a short-lived faction-14 trigger (GameObject::CastSpell), the player's cast puts
+   the spiders 1-2 yd in front of him and in his phases. The polish credit stays the goober's own (KillCreditGO). */
+enum BlackrockBoots
+{
+    QUEST_GRUNT_WORK_A              = 28245,
+    QUEST_GRUNT_WORK_H              = 28433,
+    SPELL_SUMMON_BOOT_SPIDERS       = 89466,
+    BOOT_SPIDERS_MIN                = 2,
+    BOOT_SPIDER_ROLLS               = 2,
+    BOOT_SPIDER_CHANCE              = 50,
+};
+
+// Blackrock Boots 206977 (a locked goober: the polish opens it through EffectOpenLock -> GameObject::Use -> GossipUse, once per
+// completed polish)
+struct go_burning_steppes_blackrock_boots : public GameObjectAI
+{
+    go_burning_steppes_blackrock_boots(GameObject* gameObject) : GameObjectAI(gameObject) { }
+
+    bool GossipUse(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_GRUNT_WORK_A) != QUEST_STATUS_INCOMPLETE && player->GetQuestStatus(QUEST_GRUNT_WORK_H) != QUEST_STATUS_INCOMPLETE)
+            return false;
+
+        // GameObject::Use asks this before its own spawned / in-use checks: no spiders from a polish that gives no credit (boots
+        // another player is polishing or just polished stay in use for their autoclose)
+        if (!go->isSpawned() || go->HasFlag(GAMEOBJECT_FIELD_FLAGS, GO_FLAG_IN_USE | GO_FLAG_NOT_SELECTABLE))
+            return false;
+
+        uint8 spiders = BOOT_SPIDERS_MIN;
+        for (uint8 i = 0; i < BOOT_SPIDER_ROLLS; ++i)
+            if (roll_chance_i(BOOT_SPIDER_CHANCE))
+                ++spiders;
+        for (uint8 i = 0; i < spiders; ++i)
+            player->CastSpell(player, SPELL_SUMMON_BOOT_SPIDERS, true);
+
+        return false; // the goober's own use (credit, despawn timer) goes on
+    }
+};
+
 void AddSC_burning_steppes_hovel()
 {
     RegisterGameObjectAI(go_burning_steppes_tailors_table);
     new npc_burning_steppes_thelaron_direneedle();
+    RegisterGameObjectAI(go_burning_steppes_blackrock_boots);
 }
