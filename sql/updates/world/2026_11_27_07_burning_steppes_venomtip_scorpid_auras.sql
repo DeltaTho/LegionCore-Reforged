@@ -1,0 +1,11 @@
+-- Burning Steppes, Stocking Up (28177 / 28419): the Venomtip Scorpids (9691) are wild beasts again, without a hunter pet's auras.
+-- Legion before [V]: creature_template_addon 9691 carried 17 player-pet auras (157863 Revive Pet, 240152 Flanking Strike, 166615
+-- Pet Active, 53482 Blood of the Rhino, 20782 Combat Experience, 61688 Great Stamina, 8875 Pet Damage, 19581 Pet Health, 34902
+-- Hunter Pet, 65220 Avoidance, 115043 / 142689 / 178839 / 178840 Player Damage Reduction, 88680 Kindred Spirits, 191336 Hunting
+-- Companion, 218955 Fluffy, Go): a sniff of a hunter's tamed scorpid copied onto the wild template, so all 27 wild spawns of the
+-- quest's barb source took reduced damage and had pet health. No spawn has its own creature_addon row.
+-- Sourced: TDB 12.1.0 creature_template_addon 9691 (no auras); MoP has none either.
+-- Replaces: creature_template_addon 9691 auras (-> ''), reason above. The same UWOW fault sits on 27 more templates DB-wide
+-- (auras containing 34902 Hunter Pet): fixed realm-wide by 2026_11_28_00, which left 9691 to this port. Guarded on the exact
+-- current string, as 2026_11_28_00.
+UPDATE `creature_template_addon` SET `auras`='' WHERE `entry`=9691 AND `auras`='157863 240152 166615 53482 20782 61688 8875 19581 34902 65220 115043 88680 191336 142689 178839 178840 218955';
