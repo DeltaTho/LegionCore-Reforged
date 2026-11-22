@@ -37,6 +37,16 @@ enum WithDyingBreath
     EVENT_WDB_HELGRUM_DIES,
     EVENT_WDB_NEEKA_CRIES,
     EVENT_WDB_RESTORE_DELAYS,
+
+    // The Splinterspear tower top: a Stonard Grunt asks after Helgrum, Neeka sends him back to his post
+    NPC_STONARD_GRUNT               = 866,
+    TALK_GRUNT_ASKS                 = 0,    // 866 group 0: bt 47808-47811 (one of four)
+    TALK_NEEKA_ANSWERS              = 1,    // 47041 group 1: bt 47812-47815 (one of four)
+    EMOTE_GRUNT_SALUTE              = 66,   // EMOTE_ONESHOT_SALUTE
+
+    EVENT_TOWER_GRUNT_ASKS,
+    EVENT_TOWER_NEEKA_ANSWERS,
+    EVENT_TOWER_GRUNT_SALUTES,
 };
 
 // ===== With Dying Breath: the scene's choices, in one place =====
@@ -55,6 +65,22 @@ static constexpr uint32 WdbCorpseSeconds        = 25;     // his body lies by th
 static constexpr uint32 WdbRespawnSeconds       = 5;      // ...and he is back in bed (template addon StandState 3) this much later
 static constexpr float  WdbHelgrumRange         = 15.0f;  // Helgrum's bed is 1.4 yd from Neeka (spawns 88553 / 88551)
 
+// ===== The tower grunt's question: the choices, in one place =====
+// Sourced (Wowhead npc 47041 2010-11-26 [+13]): a grunt on the tower asks Neeka whether anything can be done, she tells him to stand
+// his post (bt 47809-47811 / 47813-47815 quoted there; 47808 / 47812 are the fourth of each set, next to them by id). Ours: the
+// times, any answer to any question, the salute. The grunt is the nearest alive, out-of-combat Stonard Grunt within 10 yd of Neeka
+// on her floor (|dz| < 3): Legion's spawn 88552 on the tower top, 6.4 yd away (88557 wanders a floor below at z 33.9, 88554 stands
+// at the foot). Entry 866 keeps its own generic AI and abilities (creature_template_spell 12169/12170); Neeka drives the talk.
+static constexpr uint32 TowerFirstMinMs         = 120000; // the first question 2-3 min after Neeka's AI starts...
+static constexpr uint32 TowerFirstMaxMs         = 180000;
+static constexpr uint32 TowerNextMinMs          = 180000; // ...then every 3-5 min
+static constexpr uint32 TowerNextMaxMs          = 300000;
+static constexpr uint32 TowerRetryMs            = 10000;  // in combat, during Helgrum's scene, or no grunt there: try again soon
+static constexpr uint32 TowerAnswerMs           = 4000;   // Neeka answers this long after the question
+static constexpr uint32 TowerSaluteMs           = 2500;   // the grunt salutes this long after her answer
+static constexpr float  TowerGruntRange         = 10.0f;
+static constexpr float  TowerGruntMaxDz         = 3.0f;
+
 // 47041 - Neeka Bloodscar
 // With Dying Breath has no objective and completes on accept (Player::AddQuestAndCheckCompletion), so the scene carries no
 // credit. The AI's sQuestAccept is called from AddQuestAndCheckCompletion for a creature quest giver (Player.cpp:19174); a
@@ -65,7 +91,10 @@ static constexpr float  WdbHelgrumRange         = 15.0f;  // Helgrum's bed is 1.
 // If Neeka dies or evades after he stood up but before he died, he lies down in his bed again and the scene is over.
 struct npc_neeka_bloodscar : public ScriptedAI
 {
-    explicit npc_neeka_bloodscar(Creature* creature) : ScriptedAI(creature) { }
+    explicit npc_neeka_bloodscar(Creature* creature) : ScriptedAI(creature)
+    {
+        _events.ScheduleEvent(EVENT_TOWER_GRUNT_ASKS, urand(TowerFirstMinMs, TowerFirstMaxMs));
+    }
 
     void sQuestAccept(Player* /*player*/, Quest const* quest) override
     {
@@ -140,6 +169,32 @@ private:
             case EVENT_WDB_NEEKA_CRIES:
                 Talk(TALK_NEEKA_CRIES);
                 break;
+            case EVENT_TOWER_GRUNT_ASKS:
+            {
+                Creature* grunt = me->IsAlive() && !me->isInCombat() && !SceneUnderWay() ? FindTowerGrunt() : nullptr;
+                if (!grunt)
+                {
+                    _events.ScheduleEvent(EVENT_TOWER_GRUNT_ASKS, TowerRetryMs);
+                    break;
+                }
+                _gruntGUID = grunt->GetGUID();
+                sCreatureTextMgr->SendChat(grunt, TALK_GRUNT_ASKS);
+                _events.ScheduleEvent(EVENT_TOWER_NEEKA_ANSWERS, TowerAnswerMs);
+                _events.ScheduleEvent(EVENT_TOWER_GRUNT_ASKS, urand(TowerNextMinMs, TowerNextMaxMs));
+                break;
+            }
+            case EVENT_TOWER_NEEKA_ANSWERS:
+                if (me->IsAlive() && !me->isInCombat())
+                {
+                    Talk(TALK_NEEKA_ANSWERS);
+                    _events.ScheduleEvent(EVENT_TOWER_GRUNT_SALUTES, TowerSaluteMs);
+                }
+                break;
+            case EVENT_TOWER_GRUNT_SALUTES:
+                if (Creature* grunt = ObjectAccessor::GetCreature(*me, _gruntGUID))
+                    if (grunt->IsAlive() && !grunt->isInCombat())
+                        grunt->HandleEmoteCommand(EMOTE_GRUNT_SALUTE);
+                break;
             case EVENT_WDB_RESTORE_DELAYS:
                 if (helgrum && helgrum->IsAlive())
                 {
@@ -152,6 +207,30 @@ private:
             default:
                 break;
         }
+    }
+
+    // Helgrum is up or dead (or not yet back in his bed): no small talk on the tower meanwhile
+    bool SceneUnderWay() const
+    {
+        if (_sceneActive)
+            return true;
+        Creature* helgrum = ObjectAccessor::GetCreature(*me, _helgrumGUID);
+        return helgrum && !helgrum->IsAlive();
+    }
+
+    Creature* FindTowerGrunt() const
+    {
+        std::list<Creature*> grunts;
+        me->GetCreatureListWithEntryInGrid(grunts, NPC_STONARD_GRUNT, TowerGruntRange);
+        Creature* nearest = nullptr;
+        for (Creature* grunt : grunts)
+        {
+            if (!grunt->IsAlive() || grunt->isInCombat() || std::fabs(grunt->GetPositionZ() - me->GetPositionZ()) >= TowerGruntMaxDz)
+                continue;
+            if (!nearest || me->GetDistance(grunt) < me->GetDistance(nearest))
+                nearest = grunt;
+        }
+        return nearest;
     }
 
     // Neeka died or evaded during the scene: a Helgrum still standing lies down in his bed again and the scene is over; a dead
@@ -173,6 +252,7 @@ private:
 
     EventMap _events;
     ObjectGuid _helgrumGUID;
+    ObjectGuid _gruntGUID;
     bool _sceneActive = false;
     bool _delaysSaved = false;
     uint32 _oldCorpseDelay = 0;
