@@ -27,6 +27,12 @@
 #include "GossipDef.h"
 #include "SpellScript.h"
 #include "MotionMaster.h"
+#include "Spell.h"
+#include "SpellAuras.h"
+#include "SpellAuraEffects.h"
+#include "ChatPackets.h"
+#include "DB2Stores.h"
+#include "WorldSession.h"
 #include <array>
 #include <unordered_map>
 
@@ -885,6 +891,177 @@ class spell_burning_steppes_scorpid_barb : public SpellScript
     }
 };
 
+/* Unmask 89596 (I Am the Law and I Am the Lash 28278 / 28439, Abuse of Power 28279 / 28440; designed with the Black Tooth Hovel).
+   Cast by a Blackrock troop on the disguised player who cudgeled it (the troops' SmartAI of 2026_11_27_30: Blackrock Soldier 7025,
+   Smolderthorn Assassin 48119, Firegut Flamespeaker 48121 on a "notice" roll, Blackrock Sergeant 48201 on his first hit; target =
+   the invoker). An 8 s channel; its aura's one periodic dummy tick (amplitude = duration, 7.3.5 DB2) is the end of the channel.
+   Nothing scripted it in Legion, so nobody was ever unmasked.
+   What the player sees (28278 2011-04-27 [+18], 2010-12-03 [+5], 2011-01-30 [+2], 2013-05-07 [+6]; wiki 28278): at once a raid-boss
+   whisper "You've been spotted! Club your target to death before you are unmasked!" (48432) and the Unmask buff counting down;
+   killing the troop in time, breaking its channel or right-clicking the buff (core c5c9effe, coder K) and nothing happens - the
+   troop "just stands there"; otherwise the player casts Unmask Effect 89594 on himself (removes 89261, and through the
+   spell_linked_spell rows of 2026_11_27_14 the race aura and its forced reaction), gets "You've been unmasked! Get to safety, then
+   put your disguise back on!" (48433) and the troop and every Blackrock within 10 yd attack.
+   Removal modes in Legion (coder K, [V] Unit.cpp / Spell.cpp): troop dies, troop interrupted, player right-clicks -> CANCEL; player
+   out of range -> DEFAULT; player dies -> DEATH; channel completes -> EXPIRE. So the unmask fires on the tick or on removal by
+   EXPIRE only, whichever comes first, once, and only while the troop lives.
+   Ours (MoP's): the whispers as raid-boss whispers from the troop, sent only to a player who wears the disguise (an undisguised
+   target is ignored); the attack and the 10 yd call for help.
+   The troop does not regenerate health while it channels Unmask on a disguised player: a cudgeled troop stays friendly and out of
+   combat (the cudgel has NO_THREAT and the player is forced friendly), and Legion heals an out-of-combat creature by max/1.2 every
+   5 s (Creature::RegenerateHealth): without the hold a spotted troop could not be clubbed to death in time (four quick hits kill it,
+   wiki 28278 / 28279; 28440 2010-12-06). Regeneration comes back (the template's value) when the aura ends, however it ends; and,
+   because that restore finds the troop through the aura's caster (a player who changes map inside the 8 s takes the aura with
+   him), the troop also restores it itself 9 s after the hold began, or later while it still channels Unmask. */
+enum Unmask
+{
+    SPELL_BLACKROCK_DISGUISE        = 89261,
+    SPELL_UNMASK                    = 89596,
+    SPELL_UNMASK_EFFECT             = 89594,
+    BCT_YOU_HAVE_BEEN_SPOTTED       = 48432,
+    BCT_YOU_HAVE_BEEN_UNMASKED      = 48433,
+};
+
+// A raid-boss whisper of a broadcast text from `speaker` to one player (Creature::Whisper takes a trinity_string id in Legion)
+static void BossWhisperBroadcastText(Unit* speaker, uint32 broadcastTextId, Player* player)
+{
+    if (!player->GetSession())
+        return;
+
+    BroadcastTextEntry const* broadcastText = sBroadcastTextStore.LookupEntry(broadcastTextId);
+    if (!broadcastText)
+        return;
+
+    LocaleConstant locale = player->GetSession()->GetSessionDbLocaleIndex();
+    WorldPackets::Chat::Chat chat;
+    chat.Initialize(CHAT_MSG_RAID_BOSS_WHISPER, LANG_UNIVERSAL, speaker, player,
+        DB2Manager::GetBroadcastTextValue(broadcastText, locale, speaker->getGender()), 0, "", locale);
+    player->SendDirectMessage(chat.Write());
+}
+
+// The troop's own backstop for the regeneration hold: restore the template's value once it no longer channels Unmask
+class UnmaskRegenBackstop : public BasicEvent
+{
+public:
+    explicit UnmaskRegenBackstop(Creature* troop) : _troop(troop) { }
+
+    bool Execute(uint64 /*eventTime*/, uint32 /*diff*/) override
+    {
+        Spell* channel = _troop->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (channel && channel->GetSpellInfo()->Id == SPELL_UNMASK)
+        {
+            _troop->m_Events.AddEvent(new UnmaskRegenBackstop(_troop), _troop->m_Events.CalculateTime(1000));
+            return true;
+        }
+        _troop->setRegeneratingHealth(_troop->GetCreatureTemplate()->RegenHealth);
+        return true;
+    }
+
+private:
+    Creature* _troop;
+};
+
+// 89596 Unmask
+class spell_burning_steppes_unmask : public AuraScript
+{
+    PrepareAuraScript(spell_burning_steppes_unmask);
+
+    bool unmasked = false;
+    bool regenHeld = false;
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        Unit* caster = GetCaster();
+        if (!player || !caster || !player->HasAura(SPELL_BLACKROCK_DISGUISE))
+            return;
+
+        BossWhisperBroadcastText(caster, BCT_YOU_HAVE_BEEN_SPOTTED, player);
+
+        // Out of combat it would heal back almost fully every 5 s: the player could not club it to death before the unmask
+        if (Creature* troop = caster->ToCreature())
+        {
+            troop->setRegeneratingHealth(false);
+            regenHeld = true;
+            troop->m_Events.AddEvent(new UnmaskRegenBackstop(troop), troop->m_Events.CalculateTime(9000));
+        }
+    }
+
+    void RestoreRegen()
+    {
+        if (!regenHeld)
+            return;
+        regenHeld = false;
+
+        if (Creature* troop = GetCaster() ? GetCaster()->ToCreature() : nullptr)
+            troop->setRegeneratingHealth(troop->GetCreatureTemplate()->RegenHealth);
+    }
+
+    void DoUnmask()
+    {
+        if (unmasked)
+            return;
+        unmasked = true;
+
+        Player* player = GetTarget()->ToPlayer();
+        Creature* troop = GetCaster() ? GetCaster()->ToCreature() : nullptr;
+        // A dead troop (its death removes the aura by CANCEL anyway) unmasks nobody; nor does anything happen to an undisguised
+        // or dead player
+        if (!player || !player->IsAlive() || !player->HasAura(SPELL_BLACKROCK_DISGUISE) || !troop || !troop->IsAlive())
+            return;
+
+        // Unmask Effect's REMOVE_AURA runs 10 ms later (Spell::EffectRemoveAura delays it), so the disguise would still force the
+        // troop friendly when it is told to attack: take it off now (the links of 2026_11_27_14 take the race aura and its forced
+        // reaction with it), then cast the effect for its visual (its own removal finds nothing left)
+        player->RemoveAurasDueToSpell(SPELL_BLACKROCK_DISGUISE);
+        player->CastSpell(player, SPELL_UNMASK_EFFECT, true);
+        TC_LOG_DEBUG("scripts", "Burning Steppes: player %u unmasked by %s", uint32(player->GetGUID().GetCounter()), troop->GetName());
+
+        BossWhisperBroadcastText(troop, BCT_YOU_HAVE_BEEN_UNMASKED, player);
+        if (troop->IsAIEnabled && troop->IsValidAttackTarget(player))
+        {
+            troop->AI()->AttackStart(player);
+            troop->CallForHelp(10.0f);
+        }
+    }
+
+    void HandleTick(AuraEffect const* /*aurEff*/)
+    {
+        DoUnmask();
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
+            DoUnmask();
+
+        RestoreRegen();
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_burning_steppes_unmask::AfterApply, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_burning_steppes_unmask::HandleTick, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_burning_steppes_unmask::AfterRemove, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 89594 Unmask Effect: eff0 removes 89261; eff1 SCRIPT_EFFECT has nothing left to do (the race aura goes by spell_linked_spell)
+class spell_burning_steppes_unmask_effect : public SpellScript
+{
+    PrepareSpellScript(spell_burning_steppes_unmask_effect);
+
+    void HandleScript(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_burning_steppes_unmask_effect::HandleScript, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 void AddSC_burning_steppes_hovel()
 {
     RegisterGameObjectAI(go_burning_steppes_tailors_table);
@@ -894,4 +1071,6 @@ void AddSC_burning_steppes_hovel()
     RegisterCreatureAI(npc_burning_steppes_worgmistress_othana);
     RegisterCreatureAI(npc_burning_steppes_gorlop);
     RegisterSpellScript(spell_burning_steppes_scorpid_barb);
+    RegisterAuraScript(spell_burning_steppes_unmask);
+    RegisterSpellScript(spell_burning_steppes_unmask_effect);
 }
