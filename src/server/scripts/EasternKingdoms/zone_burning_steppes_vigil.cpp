@@ -14,9 +14,114 @@
  */
 
 // Burning Steppes: Morgan's Vigil and Flame Crest (the radio quests, commander lines, the Bogpaddle Bullet).
+//
+// Research: internal notes D-morgan-s-vigil-and-flame-crest-quests-de.md (event briefs D-E1, D-E2) and
+// plan.md section D. The behaviour is MoP's (MoP 5.4.8 32aa07cf radio spells, 9bc2b360 lines, db13de2a the rocket), translated
+// to Legion's quest, AI and vehicle code. What is sourced and what is ours is said at each script.
 
 #include "ScriptMgr.h"
+#include "Player.h"
+#include "QuestData.h"
+#include "WorldSession.h"
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The radio quests: Placing the Pawns, Locked and Loaded, Abuse of Power
+// ---------------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+    // What the player sees (sourced: wiki start=Automatic on 28326 / 28449 / 28327 / 28453, PortraitGiver Troteman 33272 /
+    // Eitrigg 36191 in the TDBs; Abuse of Power "radioed in" on accepting I Am the Law / the Lash, Wowhead 28440 2010-11-26
+    // [+11]): once the last quest of a set is handed in, the next quest is put in his log by itself, wherever he is, without a
+    // window or sound (Wowhead 28453 2011-05-26 [+1]: "accepted without text or sound ... good that you can see the questionmark
+    // on the map"). Retail did this with server-side QUEST_START spells (89848, 90404, 90372, 90500)
+    // that do not exist in the 7.3.5 data, and Legion has no server-side spell store: a PlayerScript does it.
+    //
+    // Ours: the one-second delay (RewardQuest and the accept handlers are still running when the hooks are called; the add
+    // waits until they are done), and no retry at login: a player whose log was full at the hand-in, or who abandoned the quest, takes it from Colonel
+    // Troteman / Eitrigg, who offer both camp radio quests (2026_11_27_38). Abuse of Power has its Chiselgrip starters.
+    struct RadioLink
+    {
+        uint32 Trigger;
+        uint32 Next;
+    };
+
+    // On the reward of any quest of a set; the next quest's prerequisites (2026_11_27_38) make it wait for the whole set
+    RadioLink const RadioOnReward[] =
+    {
+        { 28314, 28326 }, { 28315, 28326 }, { 28316, 28326 },   // Blood Tour group (A) -> Placing the Pawns
+        { 28446, 28449 }, { 28447, 28449 }, { 28448, 28449 },   // Blood Tour group (H) -> Placing the Pawns
+        { 28317, 28327 }, { 28318, 28327 }, { 28319, 28327 },   // the deliveries (A) -> Locked and Loaded
+        { 28450, 28453 }, { 28451, 28453 }, { 28452, 28453 },   // the deliveries (H) -> Locked and Loaded
+    };
+
+    // On accepting I Am the Law / I Am the Lash (Abuse of Power's own gate is scope C's: "in the log or done", 2026_11_27_29)
+    RadioLink const RadioOnAccept[] =
+    {
+        { 28278, 28279 },   // I Am the Law and I Am the Lash (A) -> Abuse of Power
+        { 28439, 28440 },   // I Am the Law and I Am the Lash (H) -> Abuse of Power
+    };
+
+    uint32 const RadioDelay = 1000;
+
+    // The quest is added only if the player could take it from an NPC now (prerequisites, conditions, race, level) and has room
+    // for it (CanAddQuest tells him when the log is full). Added silently, as retail (no quest window: SmartAI OFFER_QUEST
+    // directAdd would open one for an AUTO_ACCEPT quest). Placing the Pawns and Locked and Loaded have no objectives, so
+    // AddQuestAndCheckCompletion completes them at once; Abuse of Power has its kill objective and is handed in from the log.
+    void TryRadioQuest(Player* player, uint32 questId)
+    {
+        if (!player->IsInWorld() || player->GetSession()->PlayerLogout())
+            return;
+
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(questId);
+        if (!quest || player->GetQuestStatus(questId) != QUEST_STATUS_NONE)
+            return;
+
+        if (!player->CanTakeQuest(quest, false) || !player->CanAddQuest(quest, true))
+            return;
+
+        player->AddQuestAndCheckCompletion(quest, nullptr);
+    }
+
+    // The event lives on the player (Unit::m_Functions): it dies with him at logout, so the captured pointer cannot dangle
+    void ScheduleRadioQuest(Player* player, uint32 questId)
+    {
+        player->AddDelayedEvent(RadioDelay, [player, questId]() -> void
+        {
+            TryRadioQuest(player, questId);
+        });
+    }
+}
+
+// Legion's paths (each read in this tree):
+// - OnQuestReward: Player::RewardQuest puts the quest in m_RewardedQuests, then SendQuestReward calls
+//   ScriptMgr::OnPlayerQuestReward, for every hand-in (at an NPC, an object, or from the log).
+// - OnQuestAccept(player, quest) runs at the end of Player::AddQuestAndCheckCompletion, but only when the accept has a giver:
+//   at an NPC, an object, an item, the auto-accepted follow-up of HandleQuestGiverChooseReward, and a party-shared accept
+//   (HandleQuestGiverAcceptQuest with the sharer as the giver). It is NOT called for a giver-less add (HandleQuestConfirmAccept
+//   of a QUEST_FLAGS_PARTY_ACCEPT quest, SmartAI OFFER_QUEST directAdd, this script's own adds): I Am the Law / the Lash have
+//   neither the flag nor such a starter (Flags 0x300008; starter General Thorg'izog 48133), so every way to take them is covered.
+class player_bs_vigil_crest_radio : public PlayerScript
+{
+public:
+    player_bs_vigil_crest_radio() : PlayerScript("player_bs_vigil_crest_radio") { }
+
+    void OnQuestReward(Player* player, Quest const* quest) override
+    {
+        for (RadioLink const& link : RadioOnReward)
+            if (link.Trigger == quest->GetQuestId())
+                ScheduleRadioQuest(player, link.Next);
+    }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        for (RadioLink const& link : RadioOnAccept)
+            if (link.Trigger == quest->GetQuestId())
+                ScheduleRadioQuest(player, link.Next);
+    }
+};
 
 void AddSC_burning_steppes_vigil()
 {
+    new player_bs_vigil_crest_radio();
 }
