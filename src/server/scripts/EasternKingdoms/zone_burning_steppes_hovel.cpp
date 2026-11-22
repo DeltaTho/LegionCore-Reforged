@@ -34,6 +34,8 @@
 #include "DB2Stores.h"
 #include "WorldSession.h"
 #include <array>
+#include <cmath>
+#include <limits>
 #include <unordered_map>
 
 /* A Perfect Costume (28202-28205 / 28428-28431): the Tailor's Table 206947 and Thelaron Direneedle 48001 at Black Tooth Hovel.
@@ -939,6 +941,24 @@ static void BossWhisperBroadcastText(Unit* speaker, uint32 broadcastTextId, Play
     player->SendDirectMessage(chat.Write());
 }
 
+// The cudgel's regeneration hold (spell_burning_steppes_blackrock_cudgel below): per troop, the time of its latest hit and the
+// creature object holding it. The entry lives exactly as long as the troop's watcher event: the watcher erases it when the hold
+// ends, and also when the event is aborted (an evade's KillAllEvents, the creature's removal), so no entry outlives its watcher.
+// The troops stand on map 0, so only that map's update thread touches it. The Unmask restores below leave a running cudgel hold
+// alone.
+struct CudgelRegenHoldState
+{
+    uint32 LastHitAt = 0;
+    Creature const* Troop = nullptr;
+};
+static std::unordered_map<ObjectGuid, CudgelRegenHoldState> CudgelRegenHolds;
+
+static bool HasCudgelRegenHold(Creature const* troop)
+{
+    auto itr = CudgelRegenHolds.find(troop->GetGUID());
+    return itr != CudgelRegenHolds.end() && itr->second.Troop == troop;
+}
+
 // The troop's own backstop for the regeneration hold: restore the template's value once it no longer channels Unmask
 class UnmaskRegenBackstop : public BasicEvent
 {
@@ -953,7 +973,8 @@ public:
             _troop->m_Events.AddEvent(new UnmaskRegenBackstop(_troop), _troop->m_Events.CalculateTime(1000));
             return true;
         }
-        _troop->setRegeneratingHealth(_troop->GetCreatureTemplate()->RegenHealth);
+        if (!HasCudgelRegenHold(_troop))
+            _troop->setRegeneratingHealth(_troop->GetCreatureTemplate()->RegenHealth);
         return true;
     }
 
@@ -994,7 +1015,8 @@ class spell_burning_steppes_unmask : public AuraScript
         regenHeld = false;
 
         if (Creature* troop = GetCaster() ? GetCaster()->ToCreature() : nullptr)
-            troop->setRegeneratingHealth(troop->GetCreatureTemplate()->RegenHealth);
+            if (!HasCudgelRegenHold(troop))
+                troop->setRegeneratingHealth(troop->GetCreatureTemplate()->RegenHealth);
     }
 
     void DoUnmask()
@@ -1062,6 +1084,234 @@ class spell_burning_steppes_unmask_effect : public SpellScript
     }
 };
 
+/* 89562 Blackrock Cudgel of Discipline (item 63390; I Am the Law and I Am the Lash 28278 / 28439, Abuse of Power 28279 / 28440).
+   7.3.5 DB2: eff0 DAMAGE_FROM_MAX_HEALTH_PCT 25 on TARGET_UNIT_TARGET_ANY, eff1 TRIGGER_SPELL 89568 (untargeted: LAUNCH mode), and
+   89568 = KILL_CREDIT 48195 on the caster + a 30 s exclude aura on the target. In Legion that meant: any unit (players too) could
+   be clubbed for a quarter of its health and gave a group credit once per unit per 30 s (Legion's effect 90 credits the group,
+   SpellEffects.cpp KillCredit), and the quarter went through the damage variance and the troop's armor (physical school), so a
+   troop needed more than four hits and Legion's out-of-combat regeneration healed it back between them.
+   What the player sees now (wiki 28278 "a quarter of the target's health, and does not have a cooldown"; comments 2010-11-24
+   [+15], 2010-12-23 [+7], 2010-12-29 [+6], 28279 2011-02-06 [+7]): every hit on a Fields of Honor troop (Blackrock Soldier 7025,
+   Smolderthorn Assassin 48119, Firegut Flamespeaker 48121, Blackrock Sergeant 48201) counts once for "Blackrock minions
+   cudgeled", the same troop again and again, sergeants included, and takes exactly a quarter of its health: four hits kill it at
+   any player level.
+   Ours (MoP's): the target list (16 Blackrock entries, LoA's; neither TDB nor 7.3.5 restricts the spell), the rounding up, the
+   personal credit per hit (the hitter only, not his group: as TrinityCore's personal KILL_CREDIT).
+   Adapted: the quarter is dealt here with Unit::DealDamage (the normal path applies the variance and armor in
+   CalculateSpellDamageTaken after the script hooks, and Legion has no spell_custom_attribute table); DealDamage divides by the
+   troop's health multiplier for the hitter and works on the health the hitter sees (GetHealth(Unit*) / ModifyHealth: the troop's
+   health scaled to the hitter's level, 40-60), so the quarter is taken of GetMaxHealth(hitter), as Legion's own
+   EffectDamageFromMaxHealthPCT does, times that multiplier, rounded up. Loot recipient, kill path and NO_THREAT are DealDamage's
+   own, unchanged. The SmartAI hit / notice / Unmask rows (2026_11_27_30) still see the hit: AI SpellHit runs after the effects
+   (gated on ALIVE, so a corpse says nothing).
+   The cudgel starts no combat (NO_THREAT, the troop is friendly to the disguised hitter), and Legion heals an out-of-combat
+   creature by max/1.2 on a fixed 5 s tick (Creature::RegenerateHealth) that no hit resets: a tick in the middle of a four-hit
+   series refilled the troop. So each surviving out-of-combat troop stops regenerating until 6 s after the last hit (ours), and
+   not while it channels Unmask (whose own restores leave the cudgel's hold alone). The hold ends at once when the troop enters
+   combat, evades or dies: an evading creature with regeneration off keeps its low health (the spawn's curhealth path), so a troop
+   unmasking the player and then evading must get its regeneration back. */
+enum BlackrockCudgel
+{
+    NPC_BLACKROCK_MINION_CREDIT     = 48195,
+    CUDGEL_REGEN_HOLD_MS            = 6000,
+};
+
+// One watcher per held troop, every half second: the hold ends 6 s after the latest hit (not while the troop channels Unmask),
+// or at once when the troop enters combat, evades or dies.
+class CudgelRegenHold : public BasicEvent
+{
+public:
+    explicit CudgelRegenHold(Creature* troop) : _troop(troop) { }
+
+    bool Execute(uint64 /*eventTime*/, uint32 /*diff*/) override
+    {
+        auto itr = CudgelRegenHolds.find(_troop->GetGUID());
+        if (itr == CudgelRegenHolds.end() || itr->second.Troop != _troop)
+            return true;
+
+        bool const over = !_troop->IsAlive() || _troop->isInCombat() || _troop->IsInEvadeMode();
+        if (!over)
+        {
+            Spell* channel = _troop->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            bool const channelling = channel && channel->GetSpellInfo()->Id == SPELL_UNMASK;
+            if (channelling || getMSTimeDiff(itr->second.LastHitAt, getMSTime()) < CUDGEL_REGEN_HOLD_MS)
+            {
+                _troop->m_Events.AddEvent(new CudgelRegenHold(_troop), _troop->m_Events.CalculateTime(500));
+                return true;
+            }
+        }
+
+        CudgelRegenHolds.erase(itr);
+        _troop->setRegeneratingHealth(_troop->GetCreatureTemplate()->RegenHealth);
+        return true;
+    }
+
+    // An evade (CreatureAI::EnterEvadeMode -> m_Events.KillAllEvents) or the creature's removal aborts the watcher without
+    // Execute: end the hold here too, or the entry would keep regeneration off for good and block the next watcher
+    void Abort(uint64 /*eventTime*/) override
+    {
+        auto itr = CudgelRegenHolds.find(_troop->GetGUID());
+        if (itr == CudgelRegenHolds.end() || itr->second.Troop != _troop)
+            return;
+
+        CudgelRegenHolds.erase(itr);
+        _troop->setRegeneratingHealth(_troop->GetCreatureTemplate()->RegenHealth);
+    }
+
+private:
+    Creature* _troop;
+};
+
+static void HoldCudgelRegen(Creature* troop)
+{
+    bool const watched = HasCudgelRegenHold(troop);
+    CudgelRegenHoldState& state = CudgelRegenHolds[troop->GetGUID()];
+    state.Troop = troop;
+    state.LastHitAt = getMSTime();
+    troop->setRegeneratingHealth(false);
+    if (!watched)
+        troop->m_Events.AddEvent(new CudgelRegenHold(troop), troop->m_Events.CalculateTime(500));
+}
+
+static bool IsCudgelTarget(uint32 entry)
+{
+    switch (entry)
+    {
+        case 7025: case 7026: case 7027: case 7028: case 7033: case 7034: case 7035: case 47782:
+        case 48118: case 48119: case 48120: case 48121: case 48201: case 48413: case 48414: case 48432:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool IsFieldsOfHonorTroop(uint32 entry)
+{
+    return entry == 7025 || entry == 48119 || entry == 48121 || entry == 48201;
+}
+
+class spell_burning_steppes_blackrock_cudgel : public SpellScript
+{
+    PrepareSpellScript(spell_burning_steppes_blackrock_cudgel);
+
+    SpellCastResult CheckTarget()
+    {
+        Unit* target = GetExplTargetUnit();
+        if (!target || !target->IsCreature() || !IsCudgelTarget(target->GetEntry()))
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+
+    // eff1 TRIGGER_SPELL 89568: the DBC's own once-per-30-s group credit; the credit is given per hit below instead
+    void PreventTrigger(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void HandleDamage(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || !target->IsAlive())
+            return;
+
+        if (Player* player = caster->ToPlayer())
+            if (IsFieldsOfHonorTroop(target->GetEntry()))
+                player->KilledMonsterCredit(NPC_BLACKROCK_MINION_CREDIT);
+
+        uint64 pct = uint64(std::max(GetEffectValue(), 0));
+        uint64 quarter = (uint64(target->GetMaxHealth(caster)) * pct + 99) / 100;   // of the health the hitter sees (scaled)
+        double dealt = std::ceil(double(quarter) * double(target->GetHealthMultiplierForTarget(caster))) + 1.0; // +1: DealDamage truncates after its division
+        uint32 damage = uint32(std::min<double>(dealt, double(std::numeric_limits<uint32>::max())));
+
+        caster->SendSpellNonMeleeDamageLog(target, GetSpellInfo()->Id, damage, SPELL_SCHOOL_MASK_NORMAL, 0, 0, true, 0, GetSpell()->m_SpellVisual);
+        caster->DealDamage(target, damage, nullptr, SPELL_DIRECT_DAMAGE, SPELL_SCHOOL_MASK_NORMAL, GetSpellInfo(), false);
+
+        if (Creature* troop = target->ToCreature())
+            if (troop->IsAlive() && !troop->isInCombat())
+                HoldCudgelRegen(troop);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_burning_steppes_blackrock_cudgel::CheckTarget);
+        OnEffectLaunch += SpellEffectFn(spell_burning_steppes_blackrock_cudgel::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_burning_steppes_blackrock_cudgel::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectHitTarget += SpellEffectFn(spell_burning_steppes_blackrock_cudgel::HandleDamage, EFFECT_0, SPELL_EFFECT_DAMAGE_FROM_MAX_HEALTH_PCT);
+    }
+};
+
+/* The cudgel (63390) is the StartItem of I Am the Law / I Am the Lash (28278 / 28439) and of Abuse of Power (28279 / 28440), which
+   the player runs at the same time (Abuse of Power comes by radio on accepting the other). Legion destroys a quest's StartItem at
+   its hand-in (Player::RewardQuest -> TakeQuestSourceItem, Player.cpp:19480) and on abandon (QuestHandler.cpp:584 and 603), so
+   handing Abuse of Power in from the log first took the cudgel I Am the Law still needs (and the other way round). The sources
+   use one cudgel for both (wiki 28278 / 28279: the same "Blackrock Cudgel of Discipline" clubs soldiers and sergeants; MoP's
+   RewardQuest keeps start items). So when one of the pair is handed in or abandoned while the other is still in the log, the
+   cudgel comes back (only if none is held). Abandon destroys it twice around OnQuestAbandon, so the give-back waits 100 ms.
+   SpecialFlags 0x10 (NOT_REMOVE_SOURCE) is not used: it also reads as IsMonthly(), which changes the auto-complete hand-in path
+   of 28279 / 28440 (Player.cpp:18684-18686), and does nothing on abandon. Ours: the mechanism. */
+enum CudgelQuests
+{
+    ITEM_BLACKROCK_CUDGEL           = 63390,
+};
+
+static uint32 CudgelPartnerQuest(uint32 questId)
+{
+    switch (questId)
+    {
+        case 28278: return 28279;
+        case 28279: return 28278;
+        case 28439: return 28440;
+        case 28440: return 28439;
+        default:    return 0;
+    }
+}
+
+static void ScheduleCudgelGiveBack(Player* player, uint32 questId)
+{
+    uint32 partner = CudgelPartnerQuest(questId);
+    if (!partner)
+        return;
+
+    ObjectGuid guid = player->GetGUID();
+    player->AddDelayedEvent(100, [guid, partner]() -> void
+    {
+        Player* player = ObjectAccessor::FindPlayer(guid);
+        if (!player)
+            return;
+
+        QuestStatus status = player->GetQuestStatus(partner);
+        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
+            return;
+        if (player->HasItemCount(ITEM_BLACKROCK_CUDGEL, 1, true))
+            return;
+
+        ItemPosCountVec dest;
+        if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_BLACKROCK_CUDGEL, 1) == EQUIP_ERR_OK)
+            player->AddItem(ITEM_BLACKROCK_CUDGEL, 1);
+        else
+            player->SendEquipError(EQUIP_ERR_INV_FULL, nullptr, nullptr, ITEM_BLACKROCK_CUDGEL);
+    });
+}
+
+class player_burning_steppes_cudgel_kept : public PlayerScript
+{
+public:
+    player_burning_steppes_cudgel_kept() : PlayerScript("player_burning_steppes_cudgel_kept") { }
+
+    void OnQuestReward(Player* player, Quest const* quest) override
+    {
+        ScheduleCudgelGiveBack(player, quest->GetQuestId());
+    }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        ScheduleCudgelGiveBack(player, quest->GetQuestId());
+    }
+};
+
 void AddSC_burning_steppes_hovel()
 {
     RegisterGameObjectAI(go_burning_steppes_tailors_table);
@@ -1073,4 +1323,6 @@ void AddSC_burning_steppes_hovel()
     RegisterSpellScript(spell_burning_steppes_scorpid_barb);
     RegisterAuraScript(spell_burning_steppes_unmask);
     RegisterSpellScript(spell_burning_steppes_unmask_effect);
+    RegisterSpellScript(spell_burning_steppes_blackrock_cudgel);
+    new player_burning_steppes_cudgel_kept();
 }
