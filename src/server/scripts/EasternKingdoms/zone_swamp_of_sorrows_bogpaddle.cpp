@@ -154,9 +154,88 @@ class spell_bogpaddle_land_mine_detonation : public SpellScript
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// Silversnap Swim Tonic (item 62795, Maliciously Delicious 27587)
+// What the player sees (sources: Wowhead 27587 comments 2010-12-01 [+8], 2010-11-27 [+5], 2011-03-23 [+7], 2010-12-06 [+3],
+// 2011-02-06 [+2]; the wiki note of 27600 "for an easier swim back"; spells 88026, 88416, 88008 in the 7.3.5 DB2): for 15
+// minutes in the Swamp of Sorrows he breathes under water and walks on the sea floor 60 % faster; leaving the zone ends it (the
+// spells' AreaGroup 2801 = zone 8).
+// The item's spell 88026 is a bare marker aura; the effects are in 88416 (run speed +60 %, water breathing, linked 88008: swim
+// speed, underwater walking 315, the walking animations), which nothing in Legion applies. Legion removes 88416 on every move
+// out of the water (7.3.5 AuraInterruptFlags 0x100 NOT_UNDERWATER: Unit::ProcessTerrainStatusUpdate, Player::SetInWater) and
+// nothing puts it back, so the marker checks every second and casts 88416 when his feet are more than 2 yd under the surface
+// (LIQUID_MAP_UNDER_WATER). That is the core's own test: when the client stops swimming (it walks under 88008), the movement
+// handler calls SetInWater(Map::IsUnderWater(feet)), true only below 2 yd. In shallower water that call removes 88416, so the
+// script never casts it there: walking up the shelf he loses it once and it stays off (no on/off every second) until he is
+// under 2 yd of water again; swimming at the surface keeps it (the client still swims, the core does not touch it). Out of the
+// water the core takes it. 88416 has no end
+// while its linked 88008 lasts 15 minutes: when 88008 is gone under a 88416 (an early second drink), both are cast again.
+// Aura 315 has no server handler in Legion (HandleNULL): the client walks him on the bottom from the aura itself, as MoP relied
+// on the 5.4.8 client [unverified on 7.3.5: watch it in the first test].
+// Ours: the one-second check and its depth rule (2 yd, the core's; MoP used 0.6 of the player's height and a middle band that
+// Legion's water handling does not keep); no speed on land or in shallows (MoP user question 14; the 7.3.5 data's own interrupt
+// flag gives the same). Swimming at the surface over deep water without the aura, he gets it once he dives.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+enum SilversnapSwimTonic
+{
+    SPELL_SILVERSNAP_SWIM_TONIC_MARKER  = 88026,    // the item's spell: dummy, 15 min, zone 8
+    SPELL_SILVERSNAP_SWIM_TONIC         = 88416,    // speed, breathing, linked 88008; zone 8; NOT_UNDERWATER interrupt
+    SPELL_SILVERSNAP_SWIM_TONIC_WALK    = 88008,    // swim speed, underwater walking 315, walking anims; 15 min
+};
+
+class spell_bogpaddle_silversnap_swim_tonic : public AuraScript
+{
+    PrepareAuraScript(spell_bogpaddle_silversnap_swim_tonic);
+
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = 1 * IN_MILLISECONDS;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+
+        Unit* target = GetTarget();
+        if (!target->IsInWorld())
+            return;
+
+        bool hasTonic = target->HasAura(SPELL_SILVERSNAP_SWIM_TONIC);
+        // 88008 (15 min) ran out under a 88416 that has no end: start both again
+        if (hasTonic && !target->HasAura(SPELL_SILVERSNAP_SWIM_TONIC_WALK))
+        {
+            target->RemoveAurasDueToSpell(SPELL_SILVERSNAP_SWIM_TONIC);
+            hasTonic = false;
+        }
+
+        // The same water test as Map::IsUnderWater (water and ocean, feet more than 2 yd under): where the core keeps 88416
+        ZLiquidStatus const status = target->GetMap()->getLiquidStatus(target->GetPositionX(), target->GetPositionY(),
+            target->GetPositionZ(), MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
+        bool const underWater = (status & LIQUID_MAP_UNDER_WATER) != 0;
+
+        if (!hasTonic && underWater && target->IsAlive() && !target->isInFlight())
+            target->CastSpell(target, SPELL_SILVERSNAP_SWIM_TONIC, true);
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(SPELL_SILVERSNAP_SWIM_TONIC);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_bogpaddle_silversnap_swim_tonic::CalcPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_bogpaddle_silversnap_swim_tonic::OnPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_bogpaddle_silversnap_swim_tonic::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 void AddSC_swamp_of_sorrows_bogpaddle()
 {
     RegisterGameObjectAI(go_bogpaddle_stray_land_mine);
     RegisterCreatureAI(npc_bogpaddle_land_mine_explosion_bunny);
     RegisterSpellScript(spell_bogpaddle_land_mine_detonation);
+    RegisterAuraScript(spell_bogpaddle_silversnap_swim_tonic);
 }
