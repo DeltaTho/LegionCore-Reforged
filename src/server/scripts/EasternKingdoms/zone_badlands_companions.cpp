@@ -28,6 +28,12 @@
 // - All three follow, fight what the player fights and whatever hostile comes within 40 yd of them (wiki 27829: "within 40 yards
 //   of a hostile unit"; "they pull extra packs"), and obey Passive / Defensive (/petpassive, /petdefensive) and Follow / Attack
 //   given to the leader (Eric / Amakkar, the player's pet).
+// - A pet bar: Attack and Follow, and two buttons per training quest taken (all six once the three are taken), at buttons 3-4,
+//   6-7 and 9-10 (annick 2011-02-28). Each button use ticks that ability's objective; the two aimed at the player's target
+//   (Charge / Kidney Shot, Valhalla Shot / Fiery Blast) need a hostile target selected, and none works while the player is
+//   mounted (720258 2010-12-08 [+6]; the refusal is ours). Eric / Amakkar charges and stuns or hands out potions; Baelog / Jurrix
+//   shoots the player's target or speeds the three's attacks; Olaf / Gargal raises his shield or taunts the player's target onto
+//   himself, or the enemies around him without one.
 // - A viking helmet on the player while the dwarves are out (Viking Helmet 87391; the Horde twin Ex-KEF: Active Aura 87592),
 //   without the spell data's -50 % kill experience, which no source mentions (MoP questions.md 1, kept).
 // - The Bad Dogs ride Mechano-Hogs while the player is mounted and walk with him on foot; the dwarves walk.
@@ -77,6 +83,30 @@ enum
     SPELL_BAELOG_SHOOT              = 6660,    // the helpers' ranged attacks (Legion's sniffed creature_template_spell lists)
     SPELL_JURRIX_FIREBALL           = 34083,
 
+    // The bar (cast by the leader)
+    SPELL_ERIC_CHARGE               = 87278,
+    SPELL_ERIC_POCKET_POTION        = 87279,
+    SPELL_BAELOG_WARCRY             = 87280,
+    SPELL_BAELOG_VALHALLA_SHOT      = 87281,
+    SPELL_OLAF_SHIELD_WALL          = 87282,
+    SPELL_OLAF_MIGHTY_SHOUT         = 87283,
+    SPELL_AMAKKAR_KIDNEY_SHOT       = 87608,
+    SPELL_AMAKKAR_POCKET_POTION     = 87609,
+    SPELL_JURRIX_TIME_WARP          = 87611,
+    SPELL_JURRIX_FIERY_BLAST        = 87612,
+    SPELL_GARGAL_SHIELD_WALL        = 87613,
+    SPELL_GARGAL_MIGHTY_SHOUT       = 87614,
+
+    // What the bar's orders make the other two cast
+    SPELL_OLAF_MIGHTY_SHOUT_TAUNT   = 87274,
+    SPELL_OLAF_SHIELD_WALL_BUFF     = 87275,
+    SPELL_VALHALLA_SHOT_HIT         = 87276,
+    SPELL_WARCRY_BUFF               = 87277,
+    SPELL_FIERY_BLAST_HIT           = 87593,
+    SPELL_TIME_WARP_BUFF            = 87596,
+    SPELL_GARGAL_MIGHTY_SHOUT_TAUNT = 87606,
+    SPELL_GARGAL_SHIELD_WALL_BUFF   = 87607,
+
     SUMMON_PROPERTIES_LEADER        = 3039,    // Control 2 (pet): a controllable guardian with a CharmInfo, the pet bar
     SUMMON_PROPERTIES_HELPER        = 2341,    // Control 1 (ally), Title 2 (guardian): a plain guardian with the owner's faction
 
@@ -99,6 +129,7 @@ enum CompanionRole : uint8
 float const COMPANION_ASSIST_RANGE      = 40.0f;   // wiki 27829 / 27894
 float const COMPANION_CATCH_UP_RANGE    = 60.0f;   // ours (as the Eastern Plaguelands followers on MoP)
 float const COMPANION_HELMET_RANGE      = 35.0f;   // inside the owner area aura's 40 yd
+float const COMPANION_SHOT_RANGE        = 100.0f;  // 87276 / 87593
 int32 const COMPANION_AURA_PERIOD       = 5 * IN_MILLISECONDS;
 uint32 const COMPANION_CORPSE_TIME      = 5 * IN_MILLISECONDS;
 uint32 const COMPANION_FOLLOW_LOCK      = 3 * IN_MILLISECONDS;
@@ -110,7 +141,9 @@ struct CompanionTrio
 {
     uint32 SummonSpell;                         // the aura on the player and the leader's summon
     uint32 Entries[MAX_COMPANION_ROLES];
-    uint32 Quests[MAX_COMPANION_ROLES];         // the training quest each one gives
+    uint32 Quests[MAX_COMPANION_ROLES];         // the training quest each one gives, whose pair of buttons he brings
+    uint32 BarSpells[MAX_COMPANION_ROLES][2];
+    uint32 Credits[MAX_COMPANION_ROLES][2];     // quest_objectives ObjectID of each button (Horde: Fiery Blast 46865, Time Warp 46864)
     uint32 ActiveAura;                          // the helmet
     uint32 RangedSpell;                         // the ranged helper's attack beyond melee range
     bool Hogs;                                  // ride Mechano-Hogs with a mounted player
@@ -118,13 +151,35 @@ struct CompanionTrio
 
 CompanionTrio const CompanionTrios[2] =
 {
-    { SPELL_SUMMON_ERIC,    { NPC_ERIC, NPC_BAELOG, NPC_OLAF },       { 27828, 27834, 27835 }, SPELL_VIKING_HELMET,     SPELL_BAELOG_SHOOT,    false },
-    { SPELL_SUMMON_AMAKKAR, { NPC_AMAKKAR, NPC_JURRIX, NPC_GARGAL }, { 27891, 27892, 27893 }, SPELL_EXKEF_ACTIVE_AURA, SPELL_JURRIX_FIREBALL, true },
+    {
+        SPELL_SUMMON_ERIC,
+        { NPC_ERIC, NPC_BAELOG, NPC_OLAF },
+        { 27828, 27834, 27835 },
+        { { SPELL_ERIC_CHARGE, SPELL_ERIC_POCKET_POTION }, { SPELL_BAELOG_VALHALLA_SHOT, SPELL_BAELOG_WARCRY }, { SPELL_OLAF_SHIELD_WALL, SPELL_OLAF_MIGHTY_SHOUT } },
+        { { 46862, 46863 }, { 46864, 46865 }, { 46866, 46867 } },
+        SPELL_VIKING_HELMET,
+        SPELL_BAELOG_SHOOT,
+        false,
+    },
+    {
+        SPELL_SUMMON_AMAKKAR,
+        { NPC_AMAKKAR, NPC_JURRIX, NPC_GARGAL },
+        { 27891, 27892, 27893 },
+        { { SPELL_AMAKKAR_KIDNEY_SHOT, SPELL_AMAKKAR_POCKET_POTION }, { SPELL_JURRIX_FIERY_BLAST, SPELL_JURRIX_TIME_WARP }, { SPELL_GARGAL_SHIELD_WALL, SPELL_GARGAL_MIGHTY_SHOUT } },
+        { { 46862, 46863 }, { 46865, 46864 }, { 46866, 46867 } },
+        SPELL_EXKEF_ACTIVE_AURA,
+        SPELL_JURRIX_FIREBALL,
+        true,
+    },
 };
 
 // Where each companion walks beside the player (ours): the leader left, the ranged one behind, the tank right. Passed to every
 // MoveFollow: Unit::SetMinion re-spreads the follow angles of all controlled units on each summon and unsummon.
 float const CompanionFollowAngles[MAX_COMPANION_ROLES] = { float(M_PI) / 2.0f, float(M_PI), float(M_PI) * 1.5f };
+
+// Bar slots of each pair (annick 2011-02-28: buttons 3,4 - 6,7 - 9,10 of the ten). They replace Legion's 7.x default of Move To
+// and the three stances (CharmInfo::InitPetActionBar): MoP's sourced 4.x layout, U-1 for the 7.3.5 client.
+uint8 const CompanionBarSlots[MAX_COMPANION_ROLES][2] = { { 2, 3 }, { 5, 6 }, { 8, 9 } };
 
 CompanionTrio const* GetTrioBySummonSpell(uint32 spellId)
 {
@@ -144,6 +199,26 @@ CompanionTrio const* GetTrioByEntry(uint32 entry, uint8& role)
                 return &trio;
             }
     return nullptr;
+}
+
+CompanionTrio const* GetTrioByBarSpell(uint32 spellId, uint8& role, uint8& index)
+{
+    for (CompanionTrio const& trio : CompanionTrios)
+        for (uint8 r = 0; r < MAX_COMPANION_ROLES; ++r)
+            for (uint8 i = 0; i < 2; ++i)
+                if (trio.BarSpells[r][i] == spellId)
+                {
+                    role = r;
+                    index = i;
+                    return &trio;
+                }
+    return nullptr;
+}
+
+// A pair of buttons shows while its training quest is taken, done or handed in (after the three hand-ins all six stay)
+bool CompanionPairShown(Player* player, CompanionTrio const* trio, uint8 role)
+{
+    return player->GetQuestStatus(trio->Quests[role]) != QUEST_STATUS_NONE;
 }
 
 // His living copy among the owner's minions (alive, not on its way out); any other copy (a corpse, one being unsummoned) is
@@ -372,6 +447,13 @@ struct npc_badlands_companion : public ScriptedAI
         if (_trio->Hogs && !summoner->IsMounted())
             me->Dismount();
 
+        // Guardian::InitSummon sends the bar right after this hook (with the quests held now: also after a login or a re-summon)
+        if (_role == ROLE_LEADER)
+        {
+            _barMask = 0xFF;
+            BuildBar(summoner->ToPlayer(), false);
+        }
+
         _events.Reset();
         // After the summon's own InitStats (level, base health and faction of the owner)
         _events.ScheduleEvent(EVENT_COMPANION_SETUP, 500);
@@ -395,6 +477,39 @@ struct npc_badlands_companion : public ScriptedAI
         if (Creature* leader = GetLeader(owner))
             _stance = leader->GetReactState();
         return _stance;
+    }
+
+    // Attack, Follow and the pairs of the quests held; the rest empty. Rebuilt when a training quest is taken or abandoned, and
+    // sent again then and after a vehicle or a charm (the client knows the pet's buttons only from this packet, and
+    // Player::CharmSpellInitialize sends the first controlled unit's: the charm, else UNIT_FIELD_SUMMON)
+    void BuildBar(Player* owner, bool send)
+    {
+        CharmInfo* charmInfo = me->GetCharmInfo();
+        if (!charmInfo || !owner)
+            return;
+
+        uint8 mask = 0;
+        for (uint8 role = 0; role < MAX_COMPANION_ROLES; ++role)
+            if (CompanionPairShown(owner, _trio, role))
+                mask |= 1 << role;
+
+        bool changed = mask != _barMask;
+        if (!changed && !send)
+            return;
+        _barMask = mask;
+
+        charmInfo->SetActionBar(0, COMMAND_ATTACK, ACT_COMMAND);
+        charmInfo->SetActionBar(1, COMMAND_FOLLOW, ACT_COMMAND);
+        for (uint8 slot = 2; slot < MAX_UNIT_ACTION_BAR_INDEX; ++slot)
+            charmInfo->SetActionBar(slot, 0, ACT_PASSIVE);
+        for (uint8 role = 0; role < MAX_COMPANION_ROLES; ++role)
+            if (mask & (1 << role))
+                for (uint8 i = 0; i < 2; ++i)
+                    charmInfo->SetActionBar(CompanionBarSlots[role][i], _trio->BarSpells[role][i], ACT_PASSIVE);
+
+        // Not from IsSummonedBy (not in world yet): Guardian::InitSummon sends it right after
+        if (me->IsInWorld() && owner->GetMinionGUID() == me->GetGUID() && !owner->GetCharmGUID())
+            owner->CharmSpellInitialize();
     }
 
     void MoveInLineOfSight(Unit* /*who*/) override { }
@@ -532,6 +647,14 @@ struct npc_badlands_companion : public ScriptedAI
 
         // The leash is measured from home (Creature::canCreatureAttack): keep it at the player
         me->SetHomePosition(owner->GetPosition());
+
+        if (_role == ROLE_LEADER)
+        {
+            // Back from a vehicle or a charm: the client shows that bar and forgets ours
+            bool charmed = !owner->GetCharmGUID().IsEmpty();
+            BuildBar(owner, _ownerCharmed && !charmed);
+            _ownerCharmed = charmed;
+        }
 
         // The helmet: an owner area aura of 40 yd, cast only within its reach (else it would be cast every second for nothing)
         if (_role == ROLE_LEADER && !owner->HasAura(_trio->ActiveAura) && me->IsWithinDistInMap(owner, COMPANION_HELMET_RANGE))
@@ -738,6 +861,329 @@ private:
     uint32 _rangedCooldown = 0;
     uint8 _auraMissingChecks = 0;
     ReactStates _stance = REACT_HELPER;
+    uint8 _barMask = 0xFF;
+    bool _ownerCharmed = false;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The bar's six abilities. The pet bar casts them as the leader (HandlePetActionHelper: only spells in creature_template
+// spell1-8, Creature::HasSpell; none with an enemy-area TargetA), through Spell::preparePetCast -> CheckPetCast, where OnCheckCast
+// runs.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+// The player behind a companion's cast, and that cast's place in the trio
+struct CompanionCastContext
+{
+    Player* Owner = nullptr;
+    CompanionTrio const* Trio = nullptr;
+    uint8 Role = 0;
+    uint8 Index = 0;
+};
+
+static bool GetCompanionCastContext(Unit* caster, uint32 spellId, CompanionCastContext& ctx)
+{
+    if (!caster || caster->GetTypeId() != TYPEID_UNIT)
+        return false;
+    ctx.Trio = GetTrioByBarSpell(spellId, ctx.Role, ctx.Index);
+    if (!ctx.Trio || caster->GetEntry() != ctx.Trio->Entries[ROLE_LEADER])
+        return false;
+    Unit* owner = caster->GetOwner();
+    ctx.Owner = owner ? owner->ToPlayer() : nullptr;
+    return ctx.Owner != nullptr;
+}
+
+// The two abilities aimed at the player's target: Charge / Kidney Shot (87278 / 87608, all effects TARGET_UNIT_TARGET_ENEMY) and
+// Valhalla Shot / Fiery Blast (87281 / 87612, whose shot 87276 / 87593 is TARGET_UNIT_TARGET_ENEMY: "the enemy you have
+// selected"). The other four act on the companions (Pocket Potion, Warcry / Time Warp: area entries around the caster; Shield
+// Wall: the tank himself) or around the tank (Mighty Shout: TARGET_UNIT_SRC_AREA_ENEMY).
+static bool CompanionAbilityNeedsTarget(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case SPELL_ERIC_CHARGE:
+        case SPELL_AMAKKAR_KIDNEY_SHOT:
+        case SPELL_BAELOG_VALHALLA_SHOT:
+        case SPELL_JURRIX_FIERY_BLAST:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Usable while the player holds the ability's quest (or has handed it in) and is not mounted (720258 2010-12-08 [+6]; the
+// refusal is ours); the companion who carries it out must be there. Charge / Kidney Shot and Valhalla Shot / Fiery Blast need a
+// hostile target selected (Adelorna 2010-12-01 [+30]: "you have to tag the mob ... before the abilities become active"), the
+// shot within 100 yd of the shooter. Mighty Shout taunts a selected hostile target only within 40 yd of the tank (ours), else
+// the enemies around him (the spell's own area).
+static SpellCastResult CheckCompanionAbility(Unit* caster, uint32 spellId)
+{
+    CompanionCastContext ctx;
+    if (!GetCompanionCastContext(caster, spellId, ctx))
+        return SPELL_FAILED_DONT_REPORT;
+
+    if (ctx.Owner->IsMounted())
+        return SPELL_FAILED_NOT_MOUNTED;
+
+    if (!CompanionPairShown(ctx.Owner, ctx.Trio, ctx.Role))
+        return SPELL_FAILED_DONT_REPORT;
+
+    Unit* target = ctx.Owner->GetSelectedUnit();
+    if (target && (!target->IsAlive() || !ctx.Owner->IsValidAttackTarget(target)))
+        target = nullptr;
+
+    if (!target && CompanionAbilityNeedsTarget(spellId))
+        return SPELL_FAILED_BAD_TARGETS;
+
+    if (ctx.Role != ROLE_LEADER)
+    {
+        Creature* helper = FindCompanion(ctx.Owner, ctx.Trio->Entries[ctx.Role]);
+        if (!helper)
+            return SPELL_FAILED_NO_VALID_TARGETS;
+
+        if (spellId == SPELL_BAELOG_VALHALLA_SHOT || spellId == SPELL_JURRIX_FIERY_BLAST)
+        {
+            if (!target || !helper->IsWithinDistInMap(target, COMPANION_SHOT_RANGE))
+                return SPELL_FAILED_OUT_OF_RANGE;
+        }
+        else if (spellId == SPELL_OLAF_MIGHTY_SHOUT || spellId == SPELL_GARGAL_MIGHTY_SHOUT)
+        {
+            if (target && !helper->IsWithinDistInMap(target, COMPANION_ASSIST_RANGE))
+                return SPELL_FAILED_OUT_OF_RANGE;
+        }
+    }
+    return SPELL_CAST_OK;
+}
+
+// The ability credit, per use (KilledMonsterCredit counts only for a quest in the log that needs it). MoP's playerbot group
+// credit is not ported (no bots in Legion): a second real player uses his own companions.
+static void CreditCompanionCast(Unit* caster, uint32 spellId)
+{
+    CompanionCastContext ctx;
+    if (GetCompanionCastContext(caster, spellId, ctx))
+        ctx.Owner->KilledMonsterCredit(ctx.Trio->Credits[ctx.Role][ctx.Index]);
+}
+
+// 87278 Eric's Charge, 87608 Amakkar's Kidney Shot: the spell itself charges and stuns the explicit target; credit 46862
+class spell_badlands_companion_charge : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_companion_charge);
+
+    SpellCastResult CheckCast()
+    {
+        return CheckCompanionAbility(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    void HandleAfterCast()
+    {
+        CreditCompanionCast(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_badlands_companion_charge::CheckCast);
+        AfterCast += SpellCastFn(spell_badlands_companion_charge::HandleAfterCast);
+    }
+};
+
+// 87279 Eric's Pocket Potion, 87609 Amakkar's Pocket Potion: heals the three over 10 s (effect 0, area entries: Legion has no
+// source-13 conditions for it, and the hook still runs, Spell::SelectImplicitAreaTargets): this player's three, not another
+// player's beside them (effect 1's trigger heals the player himself, as the spell data say); credit 46863
+class spell_badlands_companion_potion : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_companion_potion);
+
+    SpellCastResult CheckCast()
+    {
+        return CheckCompanionAbility(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+        CompanionCastContext ctx;
+        if (!GetCompanionCastContext(GetCaster(), GetSpellInfo()->Id, ctx))
+            return;
+        for (uint8 role = 0; role < MAX_COMPANION_ROLES; ++role)
+            if (Creature* companion = FindCompanion(ctx.Owner, ctx.Trio->Entries[role]))
+                targets.push_back(companion);
+    }
+
+    void HandleAfterCast()
+    {
+        CreditCompanionCast(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_badlands_companion_potion::CheckCast);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_badlands_companion_potion::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        AfterCast += SpellCastFn(spell_badlands_companion_potion::HandleAfterCast);
+    }
+};
+
+// 87281 Baelog's Valhalla Shot / 87612 Jurrix's Fiery Blast (script effect), 87280 Baelog's Warcry / 87611 Jurrix's Time Warp,
+// 87282 / 87613 Shield Wall, 87283 / 87614 Mighty Shout (dummies): the leader's order, carried out by the right companion of this
+// player (the effect's area entry target, set here): the shot at the player's selected target (808808 "click on the flameblade,
+// not the npc"), the attack speed buff on the three (87277 / 87596), the shield on himself (87275 / 87607), the taunt onto
+// himself (87274 / 87606) of the player's target, or without one of the enemies within 15 yd of him. Credits 46864-46867.
+class spell_badlands_companion_order : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_companion_order);
+
+    SpellCastResult CheckCast()
+    {
+        return CheckCompanionAbility(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+        CompanionCastContext ctx;
+        if (!GetCompanionCastContext(GetCaster(), GetSpellInfo()->Id, ctx))
+            return;
+        if (Creature* helper = FindCompanion(ctx.Owner, ctx.Trio->Entries[ctx.Role]))
+            targets.push_back(helper);
+    }
+
+    void HandleOrder(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Unit* helper = GetHitUnit();
+        CompanionCastContext ctx;
+        if (!helper || !GetCompanionCastContext(GetCaster(), GetSpellInfo()->Id, ctx))
+            return;
+        _orderCarried = true;
+
+        Unit* target = ctx.Owner->GetSelectedUnit();
+        if (target && (!target->IsAlive() || !helper->IsValidAttackTarget(target)))
+            target = nullptr;
+
+        auto attack = [helper](Unit* victim)
+        {
+            if (victim && helper->IsAIEnabled && !helper->getVictim())
+            {
+                helper->ToCreature()->AI()->SetGUID(victim->GetGUID(), 0);
+                helper->ToCreature()->AI()->AttackStart(victim);
+            }
+        };
+
+        switch (GetSpellInfo()->Id)
+        {
+            case SPELL_BAELOG_VALHALLA_SHOT:
+            case SPELL_JURRIX_FIERY_BLAST:
+                if (target)
+                {
+                    helper->CastSpell(target, GetSpellInfo()->Id == SPELL_BAELOG_VALHALLA_SHOT ? SPELL_VALHALLA_SHOT_HIT : SPELL_FIERY_BLAST_HIT, true);
+                    attack(target);
+                }
+                break;
+            case SPELL_BAELOG_WARCRY:
+                helper->CastSpell(helper, SPELL_WARCRY_BUFF, true);
+                break;
+            case SPELL_JURRIX_TIME_WARP:
+                helper->CastSpell(helper, SPELL_TIME_WARP_BUFF, true);
+                break;
+            case SPELL_OLAF_SHIELD_WALL:
+                helper->CastSpell(helper, SPELL_OLAF_SHIELD_WALL_BUFF, true);
+                break;
+            case SPELL_GARGAL_SHIELD_WALL:
+                helper->CastSpell(helper, SPELL_GARGAL_SHIELD_WALL_BUFF, true);
+                break;
+            case SPELL_OLAF_MIGHTY_SHOUT:
+            case SPELL_GARGAL_MIGHTY_SHOUT:
+                helper->CastSpell(helper, GetSpellInfo()->Id == SPELL_OLAF_MIGHTY_SHOUT ? SPELL_OLAF_MIGHTY_SHOUT_TAUNT : SPELL_GARGAL_MIGHTY_SHOUT_TAUNT, true);
+                attack(target);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Only an order that reached its companion counts (the target can be lost in Spell::AddUnitTarget, e.g. to line of sight)
+    void HandleAfterCast()
+    {
+        if (_orderCarried)
+            CreditCompanionCast(GetCaster(), GetSpellInfo()->Id);
+    }
+
+    bool _orderCarried = false;
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_badlands_companion_order::CheckCast);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_badlands_companion_order::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        // Script effect on the two shots, dummy on the other four
+        OnEffectHitTarget += SpellEffectFn(spell_badlands_companion_order::HandleOrder, EFFECT_0, SPELL_EFFECT_ANY);
+        AfterCast += SpellCastFn(spell_badlands_companion_order::HandleAfterCast);
+    }
+};
+
+// 87277 Baelog's Warcry, 87596 Jurrix's Time Warp (effect 0, area entries; no source-13 conditions in Legion): the three of the
+// caster's owner only (MoP relied on its conditions for the entries; here: the trio's entries, owned by the same player).
+// Effect 1 triggers 87285 / 87598, the same haste aura on target 92: TARGET_UNIT_SELECTED in Legion (TC: the summoner), so it
+// would land on the caster a second time and never on the player. Prevented: the three only (MoP ruling 13).
+class spell_badlands_companion_buff : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_companion_buff);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        ObjectGuid ownerGUID = caster ? caster->GetOwnerGUID() : ObjectGuid::Empty;
+        uint8 role = 0;
+        CompanionTrio const* trio = caster ? GetTrioByEntry(caster->GetEntry(), role) : nullptr;
+        targets.remove_if([ownerGUID, trio](WorldObject* object)
+        {
+            Unit* unit = object->ToUnit();
+            if (!trio || ownerGUID.IsEmpty() || !unit || unit->GetOwnerGUID() != ownerGUID)
+                return true;
+            uint8 targetRole = 0;
+            return GetTrioByEntry(unit->GetEntry(), targetRole) != trio;
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_badlands_companion_buff::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        // EffectTriggerSpell runs in both launch modes
+        OnEffectLaunch += SpellEffectFn(spell_badlands_companion_buff::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_badlands_companion_buff::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+    }
+
+    void PreventTrigger(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+};
+
+// 87274 Olaf's Mighty Shout, 87606 Gargal's Mighty Shout (taunt, effects 0 and 1 on enemies around him): "Taunts the target to
+// attack Olaf" (87283): the player's selected target when it is in reach (ours); without one the spell's own area
+class spell_badlands_companion_shout : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_companion_shout);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        Unit* owner = caster ? caster->GetOwner() : nullptr;
+        Player* player = owner ? owner->ToPlayer() : nullptr;
+        if (!player)
+            return;
+
+        Unit* target = player->GetSelectedUnit();
+        if (!target || !target->IsAlive() || !caster->IsValidAttackTarget(target) || !caster->IsWithinDistInMap(target, COMPANION_ASSIST_RANGE))
+            return;
+
+        targets.clear();
+        targets.push_back(target);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_badlands_companion_shout::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_badlands_companion_shout::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
 };
 
 // 87391 Viking Helmet, 87592 Ex-KEF: Active Aura (cast by the leader, owner area aura on the player): the helmet (wiki 27828 /
@@ -764,4 +1210,9 @@ void AddSC_badlands_companions()
     RegisterAuraScript(spell_badlands_companion_aura);
     RegisterCreatureAI(npc_badlands_companion);
     RegisterAuraScript(spell_badlands_companion_active_aura);
+    RegisterSpellScript(spell_badlands_companion_charge);
+    RegisterSpellScript(spell_badlands_companion_potion);
+    RegisterSpellScript(spell_badlands_companion_order);
+    RegisterSpellScript(spell_badlands_companion_buff);
+    RegisterSpellScript(spell_badlands_companion_shout);
 }
