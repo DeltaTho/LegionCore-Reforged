@@ -15,11 +15,12 @@
 
 // Badlands: Rhea and the Red Dragonflight (Rheastrasza, Blam, the Gift and the Final Note).
 //
-// Quest support: 27771 Third Sample: Implanted Eggs (Nyxondra beaten into submission).
+// Quest support: 27769 Rhea Revealed, 27770 Lifting the Veil, 27771 Third Sample: Implanted Eggs (Nyxondra beaten into submission).
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
+#include "SpellMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "zone_hillsbrad_scene.h"
@@ -180,7 +181,207 @@ private:
     uint32 _wakeTimer = 0;
 };
 
+/*######
+## Rhea (46654): Rhea Revealed 27769 and Lifting the Veil 27770
+######*/
+
+enum Rhea
+{
+    QUEST_RHEA_REVEALED                         = 27769,    // objective: kill credit 46654 "Discover Rhea's true identity"
+    QUEST_LIFTING_THE_VEIL                      = 27770,    // objective: kill credit 46658 "Witness the final piece of Rhea's studies"
+
+    NPC_RHEA                                    = 46654,
+    NPC_NYXONDRA                                = 46658,
+
+    SPELL_SEE_QUEST_INVIS_RHEA_CAMP             = 87006,    // spell_area 2026_11_30_18, areas 5519 and 339
+    AREA_RHEAS_CAMP                             = 5519,
+    AREA_LETHLOR_RAVINE                         = 339,
+
+    // creature_text 46654 (Legion's numbering; MoP's groups were the other way round)
+    TALK_RHEA_LIFT_THE_VEIL                     = 0,        // BT 46757 "I will now remove the fog from your eyes.  Behold, our captive."
+    TALK_RHEA_REVEALED                          = 1         // BT 46758 "Deathwing's madness overcomes him ..."
+};
+
+uint32 const RheaRevealDelayMs = 7 * IN_MILLISECONDS;       // MoP's (user-tested): her line, then the reveal
+uint32 const RheaVisionMs = 15 * IN_MILLISECONDS;           // Legion's row 0: the vision lasts 15 s
+uint32 const RheaScanMs = 2 * IN_MILLISECONDS;
+float const RheaScanRange = 30.0f;
+float const RheaSightRange = 60.0f;
+float const RheaVisionSearchRange = 60.0f;
+// Legion's row 0 summon spot of the vision (smart_scripts 46654 id 0)
+Position const RheaVisionSpot = { -7015.17f, -3919.16f, 263.891f, 5.72521f };
+
+// 46654 - Rhea (every copy: her camp in Lethlor Ravine, Dragon's Mouth, New Kargath and the Hidden Clutch hill)
+// Derived from SmartAI: Legion's row 0 (Lifting the Veil accepted -> the 15 s vision of Nyxondra under her prison bubble, which
+// credits the players within 50 yd) keeps running.
+// - Lifting the Veil accepted: she says "I will now remove the fog from your eyes. Behold, our captive." (wiki 27770 notes; the
+//   line was in Legion's creature_text, never said).
+// - Rhea Revealed accepted: she says "Deathwing's madness overcomes him ..." (wiki 27769 notes; likewise never said) and 7 s
+//   later the player is credited ("discover her true identity"). The credit hides her (her quest invisibility window ends at
+//   27769 complete) and the phase definition 3/10 shows Rheastrasza 46655 where she stood. Before this nothing could credit
+//   27769: Rheastrasza's own SmartAI credit searches players by phase mask and stood in a mask nobody had.
+// - Every 2 s, a player within 30 yd who sees her, alive, holding either quest in progress with nothing running for it, gets
+//   the same (27770: the running vision credits the player at once, else a new vision is summoned as row 0 does), so a quest
+//   taken by a party share, or a credit lost to a relog, completes at her.
+// Lines go to the player only (TalkToPlayer): Legion's creature_text has no personal range and she is quest-invisible to
+// everyone outside her window. Ours (as MoP): the per-player timers and the 30 yd scan.
+// Rheastrasza's Gift 27858 / 27898 is started by player_badlands_rheas_gift, however it was taken.
+struct npc_badlands_rhea : public SmartAI
+{
+    explicit npc_badlands_rhea(Creature* creature) : SmartAI(creature) { }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        SmartAI::sQuestAccept(player, quest);
+
+        switch (quest->GetQuestId())
+        {
+            case QUEST_RHEA_REVEALED:
+                BeginReveal(player);
+                break;
+            case QUEST_LIFTING_THE_VEIL:
+                // Legion's row 0 has just summoned the vision, whose rows credited the player
+                TalkToPlayer(me, TALK_RHEA_LIFT_THE_VEIL, player);
+                _visions.push_back({ player->GetGUID(), RheaVisionMs });
+                break;
+            default:
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        SmartAI::UpdateAI(diff);
+
+        for (auto itr = _reveals.begin(); itr != _reveals.end();)
+        {
+            if (itr->Timer > diff)
+            {
+                itr->Timer -= diff;
+                ++itr;
+                continue;
+            }
+
+            if (Player* player = ObjectAccessor::GetPlayer(*me, itr->PlayerGUID))
+                if (player->GetQuestStatus(QUEST_RHEA_REVEALED) == QUEST_STATUS_INCOMPLETE)
+                    player->KilledMonsterCredit(NPC_RHEA);
+            itr = _reveals.erase(itr);
+        }
+
+        for (auto itr = _visions.begin(); itr != _visions.end();)
+        {
+            if (itr->Timer > diff)
+            {
+                itr->Timer -= diff;
+                ++itr;
+            }
+            else
+                itr = _visions.erase(itr);
+        }
+
+        if (_scanTimer > diff)
+        {
+            _scanTimer -= diff;
+            return;
+        }
+        _scanTimer = RheaScanMs;
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, RheaSightRange);
+        for (Player* player : players)
+            RestoreCampSight(player);
+
+        players.clear();
+        me->GetPlayerListInGrid(players, RheaScanRange);
+        for (Player* player : players)
+        {
+            if (!player->IsAlive() || !player->canSeeOrDetect(me))
+                continue;
+
+            if (player->GetQuestStatus(QUEST_RHEA_REVEALED) == QUEST_STATUS_INCOMPLETE && !Pending(_reveals, player))
+                BeginReveal(player);
+
+            if (player->GetQuestStatus(QUEST_LIFTING_THE_VEIL) == QUEST_STATUS_INCOMPLETE && !Pending(_visions, player))
+                ShowVision(player);
+        }
+    }
+
+private:
+    struct PlayerTimer
+    {
+        ObjectGuid PlayerGUID;
+        uint32 Timer;
+    };
+
+    static bool Pending(std::list<PlayerTimer> const& timers, Player* player)
+    {
+        for (PlayerTimer const& timer : timers)
+            if (timer.PlayerGUID == player->GetGUID())
+                return true;
+        return false;
+    }
+
+    void BeginReveal(Player* player)
+    {
+        if (player->GetQuestStatus(QUEST_RHEA_REVEALED) != QUEST_STATUS_INCOMPLETE || Pending(_reveals, player))
+            return;
+
+        TalkToPlayer(me, TALK_RHEA_REVEALED, player);
+        _reveals.push_back({ player->GetGUID(), RheaRevealDelayMs });
+    }
+
+    // Lifting the Veil for a player who missed the accept's vision: the vision running now is witnessed at once; otherwise one is
+    // summoned as Legion's row 0 does, and its own rows credit the players within 50 yd
+    void ShowVision(Player* player)
+    {
+        TalkToPlayer(me, TALK_RHEA_LIFT_THE_VEIL, player);
+        _visions.push_back({ player->GetGUID(), RheaVisionMs });
+
+        std::list<Creature*> visions;
+        me->GetCreatureListWithEntryInGrid(visions, NPC_NYXONDRA, RheaVisionSearchRange);
+        for (Creature* vision : visions)
+        {
+            if (vision->IsAlive() && vision->isSummon())
+            {
+                player->KilledMonsterCredit(NPC_NYXONDRA);
+                return;
+            }
+        }
+
+        // The vision's own credit reaches 50 yd from its spot, and a player on the far side of Rhea can stand 64 yd from it:
+        // he witnesses it from where he stands, beside her
+        me->SummonCreature(NPC_NYXONDRA, RheaVisionSpot, TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, RheaVisionMs);
+        player->KilledMonsterCredit(NPC_NYXONDRA);
+    }
+
+    // Her camp's detection (See Quest Invis 10, 87006) given back to a player inside its window who lost it to Legion's keyed
+    // spell_area rule (Player::SetQuestUpdate re-checks only the rows keyed on the quest that changed: abandoning Second Sample
+    // 27766 before the reveal fits none of the 27766 rows and takes the aura off although the main row still fits). Without it
+    // she stays hidden until the player changes subzone. Only the spell_area rows of the player's area for 87006 decide.
+    void RestoreCampSight(Player* player)
+    {
+        uint32 const area = player->GetAreaId();
+        if ((area != AREA_RHEAS_CAMP && area != AREA_LETHLOR_RAVINE) || player->HasAura(SPELL_SEE_QUEST_INVIS_RHEA_CAMP))
+            return;
+
+        SpellAreaForAreaMapBounds bounds = sSpellMgr->GetSpellAreaForAreaMapBounds(area);
+        for (SpellAreaForAreaMap::const_iterator itr = bounds.first; itr != bounds.second; ++itr)
+        {
+            if (itr->second->spellId == SPELL_SEE_QUEST_INVIS_RHEA_CAMP && itr->second->IsFitToRequirements(player, player->GetZoneId(), area))
+            {
+                player->CastSpell(player, SPELL_SEE_QUEST_INVIS_RHEA_CAMP, true);
+                return;
+            }
+        }
+    }
+
+    std::list<PlayerTimer> _reveals;
+    std::list<PlayerTimer> _visions;
+    uint32 _scanTimer = RheaScanMs;
+};
+
 void AddSC_badlands_rhea()
 {
     RegisterCreatureAI(npc_badlands_nyxondra);
+    RegisterCreatureAI(npc_badlands_rhea);
 }
