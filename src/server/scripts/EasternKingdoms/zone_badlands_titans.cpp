@@ -74,6 +74,7 @@
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "Timer.h"
+#include "zone_hillsbrad_scene.h"
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
@@ -874,10 +875,270 @@ private:
     }
 };
 
+/* Return to Blam (27794 / 27888): the purification scene at Agmond's End after the hand-in. Ported from MoP 5.4.8 681ebd78.
+   Sourced: the hand-in casts 87203 Summon Eye (RewardSpell, QUEST_FLAGS_PLAYER_CAST_ON_COMPLETE): the Eye of the Watchers 46833
+   in front of the player, personal (SummonProperties 2993, flag 0x10); Blam: "Hey, look! It's flying!" (BroadcastText 47050,
+   his creature_text group 2, section B's row); the Eye's seven lines 46896-46902 in this order (its groups 10-16); it hovers
+   over the scalding whelp corpse, the wild black dragon egg and Nyxondra's egg (the spell_target_position points of 87186 /
+   87196 / 87197), black smoke rises from each (Summon Corruption 87207-87209: 46836 with 87206), the three become the Purified
+   Black Dragon Egg (87218 at the corpse's point), and the Eye flies off toward the tomb (comments, wiki). The first four lines
+   at Legion's own sniffed times (creature_text group 3 MinTimer: 2.2 s, 9.1 s, 13.1 s, 19.2 s after the summon).
+   Ours: the other times, the hover height (3 yd), the flight north-east, the despawns.
+   Legion runtime: the player casts 87186, so its marker aura is on him (the static egg at the camp is hidden from him while he
+   has it and shows when the scene ends, where the summoned egg stood) and the corpse is his personal summon. The eggs, the
+   smoke and the purified egg are summoned by the Eye with the player as viewer: a spell cast by the personal Eye would make
+   them personal to the Eye, seen by nobody. Every line goes to the player only (TalkToPlayer): a creature's say reaches every
+   player in range in Legion, personal summons included. */
+enum BadlandsReturnToBlam
+{
+    NPC_DR_HIERONYMUS_BLAM          = 46664,
+    NPC_SCALDING_WHELP_CORPSE       = 46826,
+    NPC_WILD_BLACK_DRAGON_EGG       = 46828,
+    NPC_NYXONDRAS_EGG               = 46829,
+    NPC_BLACK_DRAGON_CORRUPTION     = 46836,
+    NPC_PURIFIED_BLACK_DRAGON_EGG   = 46843,
+
+    SPELL_SUMMON_WHELP_CORPSE_AURA  = 87186,
+    SPELL_EYE_VISUAL                = 87199,
+    SPELL_CORRUPTION_VISUAL         = 87206,
+
+    SAY_BLAM_IT_IS_FLYING           = 2,    // Blam's group 2 (BroadcastText 47050), section B's row
+    SAY_EYE_BOOT_UP                 = 10,   // 46896
+    SAY_EYE_OBJECTIVE               = 11,   // 46897
+    SAY_EYE_ANOMALY                 = 12,   // 46898
+    SAY_EYE_EXCISED                 = 13,   // 46899, said twice
+    SAY_EYE_REASSEMBLE              = 14,   // 46900
+    SAY_EYE_VIABLE                  = 15,   // 46901
+    SAY_EYE_COMPLETE                = 16,   // 46902
+
+    EVENT_EYE_BLAM = 1,
+    EVENT_EYE_BOOT_UP,
+    EVENT_EYE_OBJECTIVE,
+    EVENT_EYE_TO_CORPSE,
+    EVENT_EYE_CORPSE,
+    EVENT_EYE_TO_WILD_EGG,
+    EVENT_EYE_WILD_EGG,
+    EVENT_EYE_TO_NYXONDRAS_EGG,
+    EVENT_EYE_NYXONDRAS_EGG,
+    EVENT_EYE_REASSEMBLE,
+    EVENT_EYE_VIABLE,
+    EVENT_EYE_COMPLETE,
+    EVENT_EYE_END,
+};
+
+// spell_target_position of 87186 / 87196 / 87197 (the corpse's point is 87218's too); the props face Blam's way (ours)
+Position const BlamWhelpCorpsePos   = { -7009.21f, -3344.54f, 241.687f, 3.29f };
+Position const BlamWildEggPos       = { -7007.68f, -3341.68f, 241.719f, 3.29f };
+Position const BlamNyxondrasEggPos  = { -7008.43f, -3337.17f, 241.738f, 3.29f };
+float const EyeHoverHeight          = 3.0f;
+float const BlamSceneRange          = 150.0f;
+uint32 const BlamSceneMs            = 51000;
+uint32 const BlamSmokeMs            = 6000;
+
+// 46833 Eye of the Watchers, summoned by the player at the Return to Blam hand-in; runs the scene
+struct npc_badlands_eye_of_the_watchers : public ScriptedAI
+{
+    npc_badlands_eye_of_the_watchers(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+        {
+            _done = true;
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _playerGUID = player->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        KeepAloft(me);
+        // 87203 requires Agmond's End (area group 2779 = 345), and TempSummon::CheckLocation would unsummon the Eye without its
+        // end step if the fly-off took it out of 345 (marker left, purified egg left standing): the scene ends itself (ours)
+        if (TempSummon* summon = me->ToTempSummon())
+            summon->SetRequiredAreas(0);
+        DoCast(me, SPELL_EYE_VISUAL, true);
+
+        // The marker on the player and the corpse (his personal summon)
+        player->CastSpell(player, SPELL_SUMMON_WHELP_CORPSE_AURA, true);
+        // Duration -1 in the DB2: a scene cut short without its end (the grid unloaded) would keep the camp's static egg hidden
+        // from him for the session. A minute covers the 51 s scene. Never saved (a SPELL_EFFECT_SUMMON spell).
+        if (Aura* marker = player->GetAura(SPELL_SUMMON_WHELP_CORPSE_AURA))
+        {
+            marker->SetMaxDuration(60 * IN_MILLISECONDS);
+            marker->SetDuration(60 * IN_MILLISECONDS);
+        }
+        ObjectGuid corpse = FindOwnSummon(player, NPC_SCALDING_WHELP_CORPSE, 60.0f);
+        if (!corpse.IsEmpty())
+        {
+            _actors.push_back(corpse);
+            if (Creature* prop = ObjectAccessor::GetCreature(*me, corpse))
+                MakeProp(prop);
+        }
+        else // the cast failed (its required area is Agmond's End, 345): the corpse without the spell
+            SummonProp(NPC_SCALDING_WHELP_CORPSE, BlamWhelpCorpsePos, BlamSceneMs + 5000);
+        SummonProp(NPC_WILD_BLACK_DRAGON_EGG, BlamWildEggPos, BlamSceneMs + 5000);
+        SummonProp(NPC_NYXONDRAS_EGG, BlamNyxondrasEggPos, BlamSceneMs + 5000);
+
+        me->GetMotionMaster()->MovePoint(0, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 2.0f, false);
+
+        _events.ScheduleEvent(EVENT_EYE_BLAM, 1000);
+        _events.ScheduleEvent(EVENT_EYE_BOOT_UP, 2218);
+        _events.ScheduleEvent(EVENT_EYE_OBJECTIVE, 9078);
+        _events.ScheduleEvent(EVENT_EYE_TO_CORPSE, 10000);
+        _events.ScheduleEvent(EVENT_EYE_CORPSE, 13125);
+        _events.ScheduleEvent(EVENT_EYE_TO_WILD_EGG, 19187);
+        _events.ScheduleEvent(EVENT_EYE_WILD_EGG, 22000);
+        _events.ScheduleEvent(EVENT_EYE_TO_NYXONDRAS_EGG, 27000);
+        _events.ScheduleEvent(EVENT_EYE_NYXONDRAS_EGG, 30000);
+        _events.ScheduleEvent(EVENT_EYE_REASSEMBLE, 35000);
+        _events.ScheduleEvent(EVENT_EYE_VIABLE, 39000);
+        _events.ScheduleEvent(EVENT_EYE_COMPLETE, 43000);
+        _events.ScheduleEvent(EVENT_EYE_END, BlamSceneMs);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_done || _playerGUID.IsEmpty())
+            return;
+
+        // The player logged out, changed map or rode off: no Unsummoned hook in Legion, and his summons stay on the map
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player || !player->IsInMap(me) || !player->IsWithinDistInMap(me, BlamSceneRange))
+        {
+            Finish();
+            return;
+        }
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_EYE_BLAM:
+                    if (Creature* blam = me->FindNearestCreature(NPC_DR_HIERONYMUS_BLAM, 40.0f, true))
+                        TalkToPlayer(blam, SAY_BLAM_IT_IS_FLYING, player);
+                    break;
+                case EVENT_EYE_BOOT_UP:
+                    TalkToPlayer(me, SAY_EYE_BOOT_UP, player);
+                    break;
+                case EVENT_EYE_OBJECTIVE:
+                    TalkToPlayer(me, SAY_EYE_OBJECTIVE, player);
+                    break;
+                case EVENT_EYE_TO_CORPSE:
+                    HoverOver(BlamWhelpCorpsePos);
+                    break;
+                case EVENT_EYE_CORPSE:
+                    TalkToPlayer(me, SAY_EYE_ANOMALY, player);
+                    Corrupt(BlamWhelpCorpsePos);
+                    break;
+                case EVENT_EYE_TO_WILD_EGG:
+                    TalkToPlayer(me, SAY_EYE_EXCISED, player);
+                    HoverOver(BlamWildEggPos);
+                    break;
+                case EVENT_EYE_WILD_EGG:
+                    Corrupt(BlamWildEggPos);
+                    break;
+                case EVENT_EYE_TO_NYXONDRAS_EGG:
+                    TalkToPlayer(me, SAY_EYE_EXCISED, player);
+                    HoverOver(BlamNyxondrasEggPos);
+                    break;
+                case EVENT_EYE_NYXONDRAS_EGG:
+                    Corrupt(BlamNyxondrasEggPos);
+                    break;
+                case EVENT_EYE_REASSEMBLE:
+                    TalkToPlayer(me, SAY_EYE_REASSEMBLE, player);
+                    for (ObjectGuid const& guid : _actors)
+                        if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+                            if (actor->GetEntry() != NPC_BLACK_DRAGON_CORRUPTION)
+                                actor->DespawnOrUnsummon();
+                    SummonProp(NPC_PURIFIED_BLACK_DRAGON_EGG, BlamWhelpCorpsePos, BlamSceneMs);
+                    break;
+                case EVENT_EYE_VIABLE:
+                    TalkToPlayer(me, SAY_EYE_VIABLE, player);
+                    break;
+                case EVENT_EYE_COMPLETE:
+                    TalkToPlayer(me, SAY_EYE_COMPLETE, player);
+                    // Off toward the Tomb of the Watchers, north-east of the camp
+                    me->GetMotionMaster()->MovePoint(0, me->GetPositionX() + 25.0f, me->GetPositionY() - 25.0f, me->GetPositionZ() + 15.0f, false);
+                    break;
+                case EVENT_EYE_END:
+                    Finish();
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    // A prop of the scene, seen by the player only
+    TempSummon* SummonProp(uint32 entry, Position const& pos, uint32 lifeMs)
+    {
+        TempSummon* prop = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, lifeMs, 0, _playerGUID);
+        if (!prop)
+            return nullptr;
+        _actors.push_back(prop->GetGUID());
+        MakeProp(prop);
+        return prop;
+    }
+
+    // The props have faction 16 in the template: put out of everyone's reach, so no guard or player fights them (ours)
+    static void MakeProp(Creature* prop)
+    {
+        prop->setFaction(35);
+        prop->SetReactState(REACT_PASSIVE);
+        prop->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void HoverOver(Position const& pos)
+    {
+        me->GetMotionMaster()->MovePoint(0, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + EyeHoverHeight, false);
+    }
+
+    // The black smoke rising from a prop (Summon Corruption 87207-87209 put it at the prop; the Eye summons it there itself)
+    void Corrupt(Position const& pos)
+    {
+        if (TempSummon* smoke = SummonProp(NPC_BLACK_DRAGON_CORRUPTION, pos, BlamSmokeMs))
+            smoke->CastSpell(smoke, SPELL_CORRUPTION_VISUAL, true);
+    }
+
+    // Everything of the scene goes; the marker goes last, so the camp's static egg shows where the summoned one stood
+    void Finish()
+    {
+        if (_done)
+            return;
+        _done = true;
+        _events.Reset();
+
+        for (ObjectGuid const& guid : _actors)
+            if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+                actor->DespawnOrUnsummon();
+        _actors.clear();
+
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            if (player->IsInWorld() && !player->IsDuringRemoveFromWorld())
+                player->RemoveAurasDueToSpell(SPELL_SUMMON_WHELP_CORPSE_AURA);
+
+        me->DespawnOrUnsummon();
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    GuidVector _actors;
+    bool _done = false;
+};
+
 void AddSC_badlands_titans()
 {
     RegisterCreatureAI(npc_badlands_wardens_game_controller);
     RegisterCreatureAI(npc_badlands_sentinels_game_start_pawn);
     RegisterCreatureAI(npc_badlands_titan_game_piece);
     RegisterGameObjectAI(go_badlands_titan_slab);
+    RegisterCreatureAI(npc_badlands_eye_of_the_watchers);
 }
