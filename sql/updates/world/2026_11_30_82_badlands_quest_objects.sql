@@ -1,0 +1,14 @@
+-- Badlands: every Wild Black Dragon Egg (First Sample: Wild Eggs 27765), Nyxondra's Egg (Third Sample: Implanted Eggs 27771),
+-- Dustbelcher Meat and Dustbelcher Chest (Survival of the Fattest 27825 / 27879) holds its quest item.
+-- Legion (read 2026-11-22): the objects already respawn in 120 s on TDB 12.1.0's spots (17 eggs 206320, 5 + 5 meat 206420 /
+--   206498, 8 chests 206499: the TDB's 11 chests minus its stacked copies) and each chest gives 2-4 silk (MinCount 2, MaxCount 4) -
+--   MoP's 2026_11_20_18 / _39 fixes are already Legion's. But the quest item rolls at Wowhead-style rates: egg 62388 99.1337 %,
+--   meat 62544 99.0237 %, silk 62547 99.069 %, Nyxondra's Egg 206321 (type 3, data1 = loot 206321) 62393 99.1293 %, so about one
+--   object in a hundred opens empty and stays used until it respawns.
+-- Sourced: one quest item per object in both TDBs (100 % / quest chance -100 in mop_world). Ours: 100 % (the user's drop-rate
+--   rule, as EPL 2026_11_21_50). The objects are clickable only for a player on the quest (questItem1, GameObject.cpp ~1397-1410).
+--   This file covers the Rhea section's eggs (27765, 27771; the Rhea section spawns the Nyxondra's Eggs) and the Vikings
+--   section's meat and chest items (27825 / 27879): they don't repeat it.
+-- Overwrites: gameobject_loot_template (35342, 62388) 99.1337, (35466, 62544) 99.0237, (35470, 62547) 99.069, (206321, 62393)
+--   99.1293 -> Chance 100 (MinCount, MaxCount, QuestRequired 1 and GroupId 0 kept).
+UPDATE `gameobject_loot_template` SET `Chance`=100 WHERE (`Entry`=35342 AND `Item`=62388) OR (`Entry`=35466 AND `Item`=62544) OR (`Entry`=35470 AND `Item`=62547) OR (`Entry`=206321 AND `Item`=62393);
