@@ -19773,6 +19773,18 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
         GetPhaseMgr().NotifyConditionChanged(phaseUdateData);
     });
 
+    // objects that depend on the quest state (quest giver objects, chests, spell clicks) are rebuilt, as on accept and
+    // completion (TrinityCore's SendQuestUpdate on reward and on removal); one refresh per burst
+    if (!m_questWorldObjectsUpdatePending)
+    {
+        m_questWorldObjectsUpdatePending = true;
+        AddDelayedEvent(100, [this]() -> void
+        {
+            m_questWorldObjectsUpdatePending = false;
+            UpdateForQuestWorldObjects();
+        });
+    }
+
     // update area quests
     uint32 newzone, newarea;
     GetZoneAndAreaId(newzone, newarea);
@@ -20624,6 +20636,18 @@ void Player::RemoveActiveQuest(uint32 quest_id)
         phaseUdateData.AddQuestUpdate(quest_id);
         GetPhaseMgr().NotifyConditionChanged(phaseUdateData);
     });
+
+    // objects that depend on the quest state (quest giver objects, chests, spell clicks) are rebuilt, as on accept and
+    // completion (TrinityCore's SendQuestUpdate on reward and on removal); one refresh per burst
+    if (!m_questWorldObjectsUpdatePending)
+    {
+        m_questWorldObjectsUpdatePending = true;
+        AddDelayedEvent(100, [this]() -> void
+        {
+            m_questWorldObjectsUpdatePending = false;
+            UpdateForQuestWorldObjects();
+        });
+    }
 }
 
 void Player::RemoveRewardedQuest(uint32 quest_id)

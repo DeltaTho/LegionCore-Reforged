@@ -1579,6 +1579,11 @@ void QuestDataStoreMgr::LoadGameObjectForQuests()
     {
         switch (itr->second.type)
         {
+            // quest givers: GameObject::ActivateToQuest decides from the player's quest dialog status (TrinityCore master)
+            case GAMEOBJECT_TYPE_QUESTGIVER:
+                _gameObjectForQuestStore.insert(itr->second.entry);
+                ++count;
+                break;
             // scan GO chest with loot including quest items
             case GAMEOBJECT_TYPE_CHEST:
             {

@@ -1415,6 +1415,15 @@ bool GameObject::ActivateToQuest(Player* target) const
 
     switch (GetGoType())
     {
+        // A quest giver object with GO_FLAG_INTERACT_COND can be used only while it has something for the player: a quest
+        // to take, in progress or to hand in (TrinityCore master); without this case it was shut to everyone but GMs
+        case GAMEOBJECT_TYPE_QUESTGIVER:
+        {
+            QuestGiverStatus const questStatus = target->GetQuestDialogStatus(const_cast<GameObject*>(this));
+            if (questStatus != QuestGiverStatus::None && questStatus != QuestGiverStatus::Future)
+                return true;
+            break;
+        }
         case GAMEOBJECT_TYPE_CHEST: // scan GO chest with loot including quest items
         {
             if (LootTemplates_Gameobject.HaveQuestLootForPlayer(GetEntry(), target))
