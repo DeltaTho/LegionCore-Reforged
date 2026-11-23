@@ -781,6 +781,294 @@ struct npc_badlands_tddc_actor : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override { }
 };
 
+// ==== SECTION THELDURIN ====
+/*######
+## The Day that Deathwing Came (27713), Theldurin's story (TDDC 1)
+######*/
+
+enum TheldurinStory
+{
+    NPC_DANG_BLASTED_ROCK_ELEMENTAL     = 46467,
+    NPC_TDDC_DEATHWING                  = 46471,    // in human form: at the end of the trench (TDDC 1), on the pillar (TDDC 3)
+    NPC_TDDC1_FLYING_DEATHWING          = 46484,
+    GO_GOL_DURNED_ROCK_HEAP             = 206108,   // 77 rock walls down the trench (TDDC 1), doors
+
+    SPELL_TDDC1_THELDURIN_TRANSFORM     = 86621,
+    SPELL_TDDC1_SUMMON_DEATHWING        = 86628,    // the flying Deathwing, 71 yd above the camp (spell_target_position)
+    SPELL_TDDC1_KNOCKBACK_ELEMENTAL     = 86563,    // 7.3.5: 450 % of the target's max health, the cone too, knock back
+
+    // 46466 text groups (broadcast texts, order from the wiki's transcript). Group 4 is Legion's own sniffed punch lines
+    TALK_TDDC1_BRIGHT_SHINY_DAY         = 0,        // 46563
+    TALK_TDDC1_DEATHWING_APPEARED       = 1,        // 46564
+    TALK_TDDC1_I_SAID_TO_MYSELF         = 2,        // 46565
+    TALK_TDDC1_YELL_PUNCH_THAT_DRAGON   = 3,        // 46566 (yell)
+    TALK_TDDC1_PUNCH                    = 4,        // 46575-46582 and 51086, random, about one punch in three
+    TALK_TDDC1_I_SAID                   = 5,        // 46568
+    TALK_TDDC1_YELL_ROCK_ELEMENTALS     = 6,        // 46569 (yell)
+    TALK_TDDC1_YELL_PUNCH_YOU_TOO       = 7,        // 46570 (yell)
+    TALK_TDDC1_WRONG_WAY                = 9,        // 46595
+    TALK_TDDC1_ANGRY_ELEMENTALS         = 10,       // 46567
+
+    EVENT_TDDC1_LINE_SHINY_DAY          = EVENT_STORY_FIRST_SCENE_EVENT,
+    EVENT_TDDC1_DEATHWING_FLIES,
+    EVENT_TDDC1_LINE_APPEARED,
+    EVENT_TDDC1_GROUND_CAMERA,
+    EVENT_TDDC1_YELL_PUNCH_DRAGON,
+    EVENT_TDDC1_LINE_ELEMENTALS,
+    EVENT_TDDC1_LINE_I_SAID,
+    EVENT_TDDC1_YELL_ROCK_ELEMENTALS,
+    EVENT_TDDC1_YELL_PUNCH_YOU_TOO,
+    EVENT_TDDC1_CONTROL,
+    EVENT_TDDC1_PUNCH
+};
+
+// Theldurin's Fist reaches 10 yd (86563's cone and 86564's object search)
+float const TheldurinPunchRange = 10.0f;
+
+// The flying Deathwing's flight (MoP's: "Deathwing flies into frame and down the scar to the north-east", the wiki): from his
+// summon point 71 yd above the camp he crosses the Sky camera's frame down the line of the trench and leaves it towards its end
+std::vector<Position> const TheldurinDeathwingFlight =
+{
+    { -7085.0f, -2752.0f, 300.0f },
+    { -7020.0f, -2830.0f, 285.0f },
+    { -6930.0f, -2930.0f, 275.0f },
+    { -6820.0f, -3060.0f, 270.0f }
+};
+
+// 46466 - Theldurin the Lost (the player's Theldurin)
+// What the player sees (wiki transcript, broadcast texts 46563-46570, DB2; timings MoP's): Theldurin's shape at the camp (86621),
+// a bright sunny sky; the Sky camera: "I remember it well.  It was a bright, shiny day...", Deathwing flies over and down the
+// Scar, "...Deathwing appeared!"; the Ground camera on Theldurin: the narration and his three yells; then the player drives
+// Theldurin with one button, Theldurin's Fist (86561): a leap and a punch that knocks elementals back (one punch kills: 7.3.5's
+// 86563 deals 450 % of the target's maximum health) and breaks the rock walls. Kills of the Dang-Blasted Rock Elementals credit
+// the player (the vehicle is his charm). Punching Deathwing, who stands in his ring of flames at the end of the trench, is the
+// last objective: the story ends right there (wiki) and the player is back at the camp.
+struct npc_badlands_theldurin_story : public npc_badlands_story_vehicle
+{
+    npc_badlands_theldurin_story(Creature* creature) : npc_badlands_story_vehicle(creature, QUEST_TDDC_THELDURIN) { }
+
+    void DoAction(int32 const action) override
+    {
+        // The leap lands 0.2 s after the cast (5 yd at the jump's speed); the punch comes then. Where the Fist was pressed is kept:
+        // the spell's jump has only been launched, the vehicle still stands at the take-off
+        if (action == ACTION_TDDC_FIST && !_punched && !_punchPending)
+        {
+            _punchPending = true;
+            _fistFrom = me->GetPosition();
+            _events.ScheduleEvent(EVENT_TDDC1_PUNCH, 300ms);
+        }
+    }
+
+protected:
+    uint8 WrongWayGroup() const override { return TALK_TDDC1_WRONG_WAY; }
+
+    void StartScene(Player* /*player*/) override
+    {
+        me->CastSpell(me, SPELL_TDDC1_THELDURIN_TRANSFORM, true);
+
+        _events.ScheduleEvent(EVENT_TDDC1_LINE_SHINY_DAY, 1s);
+        _events.ScheduleEvent(EVENT_TDDC1_DEATHWING_FLIES, 2s);
+        _events.ScheduleEvent(EVENT_TDDC1_LINE_APPEARED, 5s);
+        _events.ScheduleEvent(EVENT_TDDC1_GROUND_CAMERA, 9s);
+        _events.ScheduleEvent(EVENT_TDDC1_YELL_PUNCH_DRAGON, 13s);
+        _events.ScheduleEvent(EVENT_TDDC1_LINE_ELEMENTALS, 16s);
+        _events.ScheduleEvent(EVENT_TDDC1_LINE_I_SAID, 20s);
+        _events.ScheduleEvent(EVENT_TDDC1_YELL_ROCK_ELEMENTALS, 24s);
+        _events.ScheduleEvent(EVENT_TDDC1_YELL_PUNCH_YOU_TOO, 26s);
+        _events.ScheduleEvent(EVENT_TDDC1_CONTROL, 28s);
+    }
+
+    void SceneEvent(uint32 eventId, Player* player) override
+    {
+        switch (eventId)
+        {
+            case EVENT_TDDC1_LINE_SHINY_DAY:
+                Narrate(TALK_TDDC1_BRIGHT_SHINY_DAY, player);
+                break;
+            case EVENT_TDDC1_DEATHWING_FLIES:
+                player->CastSpell(player, SPELL_TDDC1_SUMMON_DEATHWING, true);
+                if (Creature* deathwing = FindOwnSummon(player, NPC_TDDC1_FLYING_DEATHWING, 120.0f))
+                {
+                    Track(deathwing);
+                    FlyAway(deathwing, TheldurinDeathwingFlight);
+                }
+                break;
+            case EVENT_TDDC1_LINE_APPEARED:
+                Narrate(TALK_TDDC1_DEATHWING_APPEARED, player);
+                break;
+            case EVENT_TDDC1_GROUND_CAMERA:
+                ChangeRiderSeat(player, SEAT_CAMERA_GROUND);
+                Narrate(TALK_TDDC1_I_SAID_TO_MYSELF, player);
+                break;
+            case EVENT_TDDC1_YELL_PUNCH_DRAGON:
+                Say(TALK_TDDC1_YELL_PUNCH_THAT_DRAGON, player);
+                break;
+            case EVENT_TDDC1_LINE_ELEMENTALS:
+                Narrate(TALK_TDDC1_ANGRY_ELEMENTALS, player);
+                break;
+            case EVENT_TDDC1_LINE_I_SAID:
+                Narrate(TALK_TDDC1_I_SAID, player);
+                break;
+            case EVENT_TDDC1_YELL_ROCK_ELEMENTALS:
+                Say(TALK_TDDC1_YELL_ROCK_ELEMENTALS, player);
+                break;
+            case EVENT_TDDC1_YELL_PUNCH_YOU_TOO:
+                Say(TALK_TDDC1_YELL_PUNCH_YOU_TOO, player);
+                break;
+            case EVENT_TDDC1_CONTROL:
+                ChangeRiderSeat(player, SEAT_CONTROL);
+                break;
+            case EVENT_TDDC1_PUNCH:
+                Punch(player);
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    // Theldurin's Fist after the leap (86561's two triggered spells are done here, at the landing point: as triggers they would
+    // run at the take-off, 86563 with the vehicle itself as its enemy target): 86563 on the nearest elemental within 10 yd in
+    // front, which knocks back; every closed rock wall within 10 yd in front opens (86564: ACTIVATE_OBJECT, "open"; the walls
+    // close again by their template's autoClose, 60 s). Deathwing within 10 yd in front of the landing point gives the last credit
+    // (he takes no damage, npc_badlands_tddc_deathwing) and ends the story 3 s later. In reach is what is within 10 yd in front of
+    // the landing point or in front of the take-off: the leap carries Theldurin 5 yd on, past an elemental that stood at his fists
+    // when the button was pressed (MoP 82e68621). Only a creature the punch can land on is chosen (one that is evading, or behind a
+    // closed wall, would take the punch and nothing would happen)
+    void Punch(Player* player)
+    {
+        _punchPending = false;
+        if (_punched || !IsControlling(player))
+            return;
+
+        Unit* target = nullptr;
+        float best = 0.0f;
+        Creature* deathwing = nullptr;
+
+        std::list<Creature*> creatures;
+        me->GetCreatureListWithEntryInGrid(creatures, NPC_DANG_BLASTED_ROCK_ELEMENTAL, TheldurinPunchRange + 15.0f);
+        me->GetCreatureListWithEntryInGridAppend(creatures, NPC_TDDC_DEATHWING, TheldurinPunchRange + 25.0f);
+        for (Creature* creature : creatures)
+        {
+            if (!creature->IsAlive() || !me->InSamePhase(creature))
+                continue;
+
+            float const size = me->GetObjectSize() + creature->GetObjectSize();
+            bool const fromLanding = me->isInFront(creature, float(M_PI)) && me->GetDistance(creature) <= TheldurinPunchRange;
+            bool const fromTakeOff = _fistFrom.HasInArc(float(M_PI), creature) && _fistFrom.GetExactDist(creature) - size <= TheldurinPunchRange;
+            if (!fromLanding && !fromTakeOff)
+                continue;
+
+            if (creature->GetEntry() == NPC_TDDC_DEATHWING)
+            {
+                // Deathwing's credit keeps its own rule: within 10 yd in front of the landing point. He is never the punch's target
+                if (fromLanding)
+                    deathwing = creature;
+                continue;
+            }
+
+            // The spell's own range check is made from where the vehicle is now: a creature at the side of the take-off at full
+            // reach can be beyond it from the landing point
+            if (creature->IsInEvadeMode() || !me->IsValidAttackTarget(creature) || !me->IsWithinCombatRange(creature, TheldurinPunchRange)
+                || !me->IsWithinLOSInMap(creature))
+                continue;
+
+            float const dist = me->GetExactDist(creature) - size;
+            if (!target || dist < best)
+            {
+                best = dist;
+                target = creature;
+            }
+        }
+
+        if (deathwing)
+            _punched = true;
+
+        if (target)
+            me->CastSpell(target, SPELL_TDDC1_KNOCKBACK_ELEMENTAL, true);
+
+        std::list<GameObject*> walls;
+        me->GetGameObjectListWithEntryInGrid(walls, GO_GOL_DURNED_ROCK_HEAP, TheldurinPunchRange + 10.0f);
+        for (GameObject* wall : walls)
+            if (wall->GetGoState() == GO_STATE_READY && me->InSamePhase(wall) && me->GetDistance(wall) <= TheldurinPunchRange
+                && (me->isInFront(wall, float(M_PI)) || me->GetExactDist2d(wall) < 4.0f))
+                wall->UseDoorOrButton(0, false, me);
+
+        if (urand(0, 2) == 0)
+            Say(TALK_TDDC1_PUNCH, player);
+
+        if (deathwing)
+        {
+            deathwing->HandleEmoteCommand(EMOTE_ONESHOT_WOUND);
+            Credit(player, NPC_TDDC_DEATHWING);
+            EndIn(3s);
+        }
+    }
+
+    bool _punched = false;
+    bool _punchPending = false;
+    Position _fistFrom;
+};
+
+// 86561 - Theldurin's Fist (46466's only button: "Plant an angry fist in any obstacle that gets in your way.")
+// The leap (JUMP_DEST 5 yd in front) stays the spell's; its two triggers are left to the vehicle, which punches at the landing
+// point (npc_badlands_theldurin_story::Punch)
+class spell_badlands_theldurins_fist : public SpellScript
+{
+    PrepareSpellScript(spell_badlands_theldurins_fist);
+
+    void PreventTrigger(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void HandleAfterCast()
+    {
+        if (Creature* vehicle = GetCaster()->ToCreature())
+            if (vehicle->GetEntry() == NPC_THELDURIN_VEHICLE && vehicle->IsAIEnabled)
+                vehicle->AI()->DoAction(ACTION_TDDC_FIST);
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch += SpellEffectFn(spell_badlands_theldurins_fist::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunch += SpellEffectFn(spell_badlands_theldurins_fist::PreventTrigger, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_badlands_theldurins_fist::PreventTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_badlands_theldurins_fist::PreventTrigger, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+        AfterCast += SpellCastFn(spell_badlands_theldurins_fist::HandleAfterCast);
+    }
+};
+
+// 46471 - Deathwing (in human form: at the end of Theldurin's trench, TDDC 1; on Martek's pillar, TDDC 3)
+// "He just stands there" (comments 2011-01-24, 2010-11-25): never moves, never attacks, takes no damage. Immune to players and
+// NPCs, so the elementals sharing his bit (faction 91 against his 14) never fight him, and no punch or rock lands on him; the
+// story gives his credit by where the punch lands (Theldurin) or at the end of the scene (Martek). Ours, as MoP's passive Deathwing.
+struct npc_badlands_tddc_deathwing : public ScriptedAI
+{
+    npc_badlands_tddc_deathwing(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override
+    {
+        me->CombatStop(true);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        damage = 0;
+    }
+
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+// ==== END THELDURIN ====
+
 /*######
 ## A player who logged out inside a story was saved where the vehicle stood (the start spells summon, so they are never saved:
 ## SpellMgr gives SPELL_EFFECT_SUMMON spells CANT_BE_SAVED_IN_DB; the weather and sun auras would be). At login whatever a story
@@ -851,4 +1139,7 @@ void AddSC_badlands_stories()
     RegisterCreatureAI(npc_badlands_storyteller);
     RegisterCreatureAI(npc_badlands_tddc_actor);
     new player_badlands_stories();
+    RegisterCreatureAI(npc_badlands_theldurin_story);                // THELDURIN
+    RegisterSpellScript(spell_badlands_theldurins_fist);             // THELDURIN
+    RegisterCreatureAI(npc_badlands_tddc_deathwing);                 // THELDURIN
 }
