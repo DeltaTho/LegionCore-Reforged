@@ -1,0 +1,26 @@
+-- Badlands, Troggish Troubles 27789: the Blam Turrets can be manned again, shoot on button 1, overload on button 2, and run the four
+-- trogg waves from a script (npc_badlands_blam_turret, zone_badlands_fuselight.cpp).
+--
+-- What was wrong in Legion: the Blam Turret 46707 had VehicleId 0, no spells and no AI. Its spellclick 87027 "Blam Turret" (a
+-- control-vehicle aura, Blizzard's own ride spell for it) could seat nobody on a creature without a vehicle kit, nothing summoned
+-- a trogg and nothing credited a wave: Troggish Troubles could not be done, and with it the zone's titan chain behind it.
+-- What the player sees now (sourced: quest text, wiki and Wowhead comments of 27789; MoP dossier fuselight 27789 and its Second
+-- pass 1): he right-clicks a free turret and mans it, turns it with the mouse, button 1 shoots ahead (87030 Shoot), button 2 is the
+-- electrical overload (87034 Power Burst, 30 s); troggs come from all sides in four waves, each bigger than the last, in about two
+-- minutes; when a wave ends its leftovers vanish and the wave is credited; after the fourth he is put off the turret.
+-- Ours (as MoP, user-tested there): 6 / 9 / 12 / 20 troggs over 30 / 30 / 32 / 25 s; an interrupted run removes the turret's own
+--   troggs and starts again at wave 1 on the next boarding; the turret stays and is repaired when the rider leaves.
+-- Kept from Legion: the spellclick row (46707, 87027, cast_flags 1, user_type 0): 87027 is retail's ride spell for the turret (MoP
+--   used the generic 46598). Vehicle 1214 (one seat 8832: CAN_CONTROL | CAN_ENTER_OR_EXIT) is both TDBs' and mop_world's VehicleId
+--   and exists in the 7.3.5 DB2. The vehicle action bar is built from creature_template.spell1..8 (Creature m_templateSpells).
+--   Legion's creature_template_spell rows (46707: 87030, 87034) stay; that list is not the vehicle bar.
+-- npcflag SPELLCLICK on the template: Creature::setDeathState(JUST_RESPAWNED) writes the template npcflag back, so a destroyed
+--   turret would respawn unclickable; the vehicle code still clears the flag while the seat is taken.
+-- DEPLOY: the ScriptName must exist in the core at startup; ships with the C++ in the same commit.
+-- Ported-From: MoP 5.4.8 8f2cf894 "DB/Creature: Put the Blam Turret's shot on button 1 and the overload on button 2"
+-- Ported-From: MoP 5.4.8 f2343406 "Scripts/Badlands: Run Troggish Troubles' turret waves from a script"
+-- Legion rows overwritten: creature_template 46707 VehicleId 0 -> 1214, spell1 0 -> 87030, spell2 0 -> 87034, npcflag 0 ->
+--   16777216, ScriptName '' -> npc_badlands_blam_turret (AIName stays ''). No row removed.
+-- Idempotent: absolute UPDATE.
+
+UPDATE `creature_template` SET `VehicleId` = 1214, `spell1` = 87030, `spell2` = 87034, `npcflag` = 16777216, `AIName` = '', `ScriptName` = 'npc_badlands_blam_turret' WHERE `entry` = 46707;
