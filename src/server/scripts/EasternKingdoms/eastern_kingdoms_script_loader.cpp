@@ -236,6 +236,12 @@ void AddSC_instance_zulgurub();
 
 void AddSC_arathi_highlands();
 void AddSC_arathi_highlands_myzrael();
+void AddSC_badlands_fuselight();
+void AddSC_badlands_rhea();
+void AddSC_badlands_titans();
+void AddSC_badlands_stories();
+void AddSC_badlands_companions();
+void AddSC_badlands_new_kargath();
 void AddSC_blasted_lands();
 void AddSC_burning_steppes();
 void AddSC_burning_steppes_flamestar();
@@ -516,6 +522,12 @@ void AddEasternKingdomsScripts()
 
     AddSC_arathi_highlands();
     AddSC_arathi_highlands_myzrael();
+    AddSC_badlands_fuselight();
+    AddSC_badlands_rhea();
+    AddSC_badlands_titans();
+    AddSC_badlands_stories();
+    AddSC_badlands_companions();
+    AddSC_badlands_new_kargath();
     AddSC_blasted_lands();
     AddSC_burning_steppes();
     AddSC_burning_steppes_flamestar();
