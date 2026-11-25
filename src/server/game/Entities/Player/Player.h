@@ -47,6 +47,7 @@
 class SpectatorAddonMsg;
 struct Mail;
 struct ItemExtendedCostEntry;
+struct QuestLineXQuestEntry;
 
 class Bracket;
 class Channel;
@@ -2030,8 +2031,11 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         uint16 GetReqKillOrCastCurrentCount(uint32 quest_id, int32 entry);
         void AreaExploredOrEventHappens(uint32 questId);
         void GroupEventHappens(uint32 questId, WorldObject const* pEventObject);
+        // both recount the item from the bags: call them once the item is in its new place
         void ItemAddedQuestCheck(uint32 entry, uint32 count);
         void ItemRemovedQuestCheck(uint32 entry, uint32 count);
+        void UpdateQuestItemObjectives(uint32 entry);
+        void UpdateQuestItemObjectives();
         void KilledMonster(CreatureTemplate const* cInfo, ObjectGuid guid);
         void KilledMonsterCredit(uint32 entry, ObjectGuid guid = ObjectGuid::Empty);
         void KilledPlayerCredit();
@@ -2045,6 +2049,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         bool HasQuestForCreature(CreatureTemplate const* cInfo) const;
         bool HasQuestForGO(int32 GOId) const;
         void UpdateForQuestWorldObjects();
+        QuestLineXQuestEntry const* GetNextQuestLineStep(uint32 questLineId);
         void UpdateAvailableQuestLines();
         bool CanShareQuest(uint32 quest_id) const;
         void QuestObjectiveSatisfy(uint32 objectId, uint32 amount, QuestObjectiveType type = QUEST_OBJECTIVE_MONSTER, ObjectGuid guid = ObjectGuid::Empty);
@@ -2065,6 +2070,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void SendQuestUpdateAddPlayer(Quest const* quest, uint16 old_count, uint16 add_count);
         void SendQuestGiverStatusMultiple();
         std::tuple<uint32, uint32> GetWorldQuestBonusTreeMod(WorldQuest const* wq);
+        uint32 GetWorldQuestRewardItemLevel(WorldQuest const* wq);
         bool WorldQuestCompleted(uint32 QuestID) const;
         void ResetWorldQuest(uint32 QuestID = 0);
         void ClearWorldQuest();
@@ -3135,6 +3141,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         float GetRuneBaseCooldown() const;
         void ResyncRunes(uint8 count);
         void AddRunePower(uint8 index);
+        int32 RestoreRunes(int32 count);
         void InitRunes();
 
         AchievementPtr GetAchievementMgr() { return m_achievementMgr; }
@@ -3293,6 +3300,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
 
         // Adventures.
         uint16 getAdventureQuestID();
+        bool CanChooseAdventureZone();
         void setAdventureQuestID(uint16 questID);
 
         int32 GetCommandCooldown() const;

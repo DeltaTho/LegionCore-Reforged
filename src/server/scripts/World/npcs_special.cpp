@@ -1,20 +1,14 @@
-/*
- * Copyright (C) 2008-2012 TrinityCore <http://www.trinitycore.org/>
- * Copyright (C) 2006-2009 ScriptDev2 <https://scriptdev2.svn.sourceforge.net/>
- *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by the
- * Free Software Foundation; either version 2 of the License, or (at your
- * option) any later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
- * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
- * more details.
- *
- * You should have received a copy of the GNU General Public License along
- * with this program. If not, see <http://www.gnu.org/licenses/>.
- */
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///      Based on TrinityCore code       ///
+///   Copyright 2008-2012 TrinityCore    ///
+///   <http://www.trinitycore.org/>      ///
+///                                      ///
+////////////////////////////////////////////
 
 /* ScriptData
 SDName: Npcs_Special
@@ -2381,540 +2375,6 @@ class npc_rogue_trainer : public CreatureScript
         }
 };
 
-/*######
-## npc_sayge
-######*/
-
-#define SPELL_DMG       23768                               //dmg
-#define SPELL_RES       23769                               //res
-#define SPELL_ARM       23767                               //arm
-#define SPELL_SPI       23738                               //spi
-#define SPELL_INT       23766                               //int
-#define SPELL_STM       23737                               //stm
-#define SPELL_STR       23735                               //str
-#define SPELL_AGI       23736                               //agi
-#define SPELL_FORTUNE   23765                               //faire fortune
-
-#define GOSSIP_HELLO_SAYGE  "Yes"
-#define GOSSIP_SENDACTION_SAYGE1    "Slay the Man"
-#define GOSSIP_SENDACTION_SAYGE2    "Turn him over to liege"
-#define GOSSIP_SENDACTION_SAYGE3    "Confiscate the corn"
-#define GOSSIP_SENDACTION_SAYGE4    "Let him go and have the corn"
-#define GOSSIP_SENDACTION_SAYGE5    "Execute your friend painfully"
-#define GOSSIP_SENDACTION_SAYGE6    "Execute your friend painlessly"
-#define GOSSIP_SENDACTION_SAYGE7    "Let your friend go"
-#define GOSSIP_SENDACTION_SAYGE8    "Confront the diplomat"
-#define GOSSIP_SENDACTION_SAYGE9    "Show not so quiet defiance"
-#define GOSSIP_SENDACTION_SAYGE10   "Remain quiet"
-#define GOSSIP_SENDACTION_SAYGE11   "Speak against your brother openly"
-#define GOSSIP_SENDACTION_SAYGE12   "Help your brother in"
-#define GOSSIP_SENDACTION_SAYGE13   "Keep your brother out without letting him know"
-#define GOSSIP_SENDACTION_SAYGE14   "Take credit, keep gold"
-#define GOSSIP_SENDACTION_SAYGE15   "Take credit, share the gold"
-#define GOSSIP_SENDACTION_SAYGE16   "Let the knight take credit"
-#define GOSSIP_SENDACTION_SAYGE17   "Thanks"
-
-class npc_sayge : public CreatureScript
-{
-    public:
-        npc_sayge() : CreatureScript("npc_sayge") { }
-
-        bool OnGossipHello(Player* player, Creature* creature) override
-        {
-            if (creature->isQuestGiver())
-                player->PrepareQuestMenu(creature->GetGUID());
-
-            if (player->HasSpellCooldown(SPELL_INT) ||
-                player->HasSpellCooldown(SPELL_ARM) ||
-                player->HasSpellCooldown(SPELL_DMG) ||
-                player->HasSpellCooldown(SPELL_RES) ||
-                player->HasSpellCooldown(SPELL_STR) ||
-                player->HasSpellCooldown(SPELL_AGI) ||
-                player->HasSpellCooldown(SPELL_STM) ||
-                player->HasSpellCooldown(SPELL_SPI))
-                player->SEND_GOSSIP_MENU(7393, creature->GetGUID());
-            else
-            {
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_SAYGE, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
-                player->SEND_GOSSIP_MENU(7339, creature->GetGUID());
-            }
-
-            return true;
-        }
-
-        void SendAction(Player* player, Creature* creature, uint32 action)
-        {
-            switch (action)
-            {
-                case GOSSIP_ACTION_INFO_DEF + 1:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE1,            GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 2);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE2,            GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 3);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE3,            GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 4);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE4,            GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 5);
-                    player->SEND_GOSSIP_MENU(7340, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF + 2:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE5,            GOSSIP_SENDER_MAIN + 1, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE6,            GOSSIP_SENDER_MAIN + 2, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE7,            GOSSIP_SENDER_MAIN + 3, GOSSIP_ACTION_INFO_DEF);
-                    player->SEND_GOSSIP_MENU(7341, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF + 3:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE8,            GOSSIP_SENDER_MAIN + 4, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE9,            GOSSIP_SENDER_MAIN + 5, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE10,           GOSSIP_SENDER_MAIN + 2, GOSSIP_ACTION_INFO_DEF);
-                    player->SEND_GOSSIP_MENU(7361, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF + 4:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE11,           GOSSIP_SENDER_MAIN + 6, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE12,           GOSSIP_SENDER_MAIN + 7, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE13,           GOSSIP_SENDER_MAIN + 8, GOSSIP_ACTION_INFO_DEF);
-                    player->SEND_GOSSIP_MENU(7362, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF + 5:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE14,           GOSSIP_SENDER_MAIN + 5, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE15,           GOSSIP_SENDER_MAIN + 4, GOSSIP_ACTION_INFO_DEF);
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE16,           GOSSIP_SENDER_MAIN + 3, GOSSIP_ACTION_INFO_DEF);
-                    player->SEND_GOSSIP_MENU(7363, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF:
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SENDACTION_SAYGE17,           GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 6);
-                    player->SEND_GOSSIP_MENU(7364, creature->GetGUID());
-                    break;
-                case GOSSIP_ACTION_INFO_DEF + 6:
-                    creature->CastSpell(player, SPELL_FORTUNE, false);
-                    player->SEND_GOSSIP_MENU(7365, creature->GetGUID());
-                    break;
-            }
-        }
-
-        bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 action) override
-        {
-            player->PlayerTalkClass->ClearMenus();
-            switch (sender)
-            {
-                case GOSSIP_SENDER_MAIN:
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 1:
-                    creature->CastSpell(player, SPELL_DMG, false);
-                    player->AddSpellCooldown(SPELL_DMG, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 2:
-                    creature->CastSpell(player, SPELL_RES, false);
-                    player->AddSpellCooldown(SPELL_RES, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 3:
-                    creature->CastSpell(player, SPELL_ARM, false);
-                    player->AddSpellCooldown(SPELL_ARM, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 4:
-                    creature->CastSpell(player, SPELL_SPI, false);
-                    player->AddSpellCooldown(SPELL_SPI, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 5:
-                    creature->CastSpell(player, SPELL_INT, false);
-                    player->AddSpellCooldown(SPELL_INT, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 6:
-                    creature->CastSpell(player, SPELL_STM, false);
-                    player->AddSpellCooldown(SPELL_STM, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 7:
-                    creature->CastSpell(player, SPELL_STR, false);
-                    player->AddSpellCooldown(SPELL_STR, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-                case GOSSIP_SENDER_MAIN + 8:
-                    creature->CastSpell(player, SPELL_AGI, false);
-                    player->AddSpellCooldown(SPELL_AGI, 0, getPreciseTime() + 7200.0);
-                    SendAction(player, creature, action);
-                    break;
-            }
-            return true;
-        }
-};
-
-class npc_steam_tonk : public CreatureScript
-{
-    public:
-        npc_steam_tonk() : CreatureScript("npc_steam_tonk") { }
-
-        struct npc_steam_tonkAI : public ScriptedAI
-        {
-            npc_steam_tonkAI(Creature* creature) : ScriptedAI(creature) {}
-
-            void Reset() override {}
-            void EnterCombat(Unit* /*who*/) override {}
-
-            void OnPossess(bool apply)
-            {
-                if (apply)
-                {
-                    // Initialize the action bar without the melee attack command
-                    me->InitCharmInfo();
-                    me->GetCharmInfo()->InitEmptyActionBar(false);
-
-                    me->SetReactState(REACT_PASSIVE);
-                }
-                else
-                    me->SetReactState(REACT_AGGRESSIVE);
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_steam_tonkAI(creature);
-        }
-};
-
-#define SPELL_TONK_MINE_DETONATE 25099
-
-class npc_tonk_mine : public CreatureScript
-{
-    public:
-        npc_tonk_mine() : CreatureScript("npc_tonk_mine") { }
-
-        struct npc_tonk_mineAI : public ScriptedAI
-        {
-            npc_tonk_mineAI(Creature* creature) : ScriptedAI(creature)
-            {
-                me->SetReactState(REACT_PASSIVE);
-            }
-
-            uint32 ExplosionTimer;
-
-            void Reset() override
-            {
-                ExplosionTimer = 3000;
-            }
-
-            void EnterCombat(Unit* /*who*/) override {}
-            void AttackStart(Unit* /*who*/) override {}
-            void MoveInLineOfSight(Unit* /*who*/) override {}
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (ExplosionTimer <= diff)
-                {
-                    DoCast(me, SPELL_TONK_MINE_DETONATE, true);
-                    me->setDeathState(DEAD); // unsummon it
-                }
-                else
-                    ExplosionTimer -= diff;
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_tonk_mineAI(creature);
-        }
-};
-
-/*####
-## npc_brewfest_reveler
-####*/
-
-class npc_brewfest_reveler : public CreatureScript
-{
-    public:
-        npc_brewfest_reveler() : CreatureScript("npc_brewfest_reveler") { }
-
-        struct npc_brewfest_revelerAI : public ScriptedAI
-        {
-            npc_brewfest_revelerAI(Creature* creature) : ScriptedAI(creature) {}
-            void ReceiveEmote(Player* player, uint32 emote) override
-            {
-                if (!IsHolidayActive(HOLIDAY_BREWFEST))
-                    return;
-
-                if (emote == TEXT_EMOTE_DANCE)
-                    me->CastSpell(player, 41586, false);
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_brewfest_revelerAI(creature);
-        }
-};
-
-/*####
-## npc_brewfest_trigger
-####*/
-enum eBrewfestBarkQuests
-{
-    BARK_FOR_THE_THUNDERBREWS       = 11294,
-    BARK_FOR_TCHALIS_VOODOO_BREWERY = 11408,
-    BARK_FOR_THE_BARLEYBREWS        = 11293,
-    BARK_FOR_DROHNS_DISTILLERY      = 11407
-};
-
-class npc_brewfest_trigger : public CreatureScript
-{
-public:
-    npc_brewfest_trigger() : CreatureScript("npc_brewfest_trigger") { }
-
-    struct npc_brewfest_triggerAI : public ScriptedAI
-    {
-        npc_brewfest_triggerAI(Creature* c) : ScriptedAI(c) {}
-        void MoveInLineOfSight(Unit *who) override
-        {
-            Player *pPlayer = who->ToPlayer();
-            if (!pPlayer)
-                return;
-            if (pPlayer->GetQuestStatus(BARK_FOR_THE_THUNDERBREWS) == QUEST_STATUS_INCOMPLETE
-                || pPlayer->GetQuestStatus(BARK_FOR_TCHALIS_VOODOO_BREWERY) == QUEST_STATUS_INCOMPLETE
-                || pPlayer->GetQuestStatus(BARK_FOR_THE_BARLEYBREWS) == QUEST_STATUS_INCOMPLETE
-                || pPlayer->GetQuestStatus(BARK_FOR_DROHNS_DISTILLERY) == QUEST_STATUS_INCOMPLETE)
-                pPlayer->KilledMonsterCredit(me->GetEntry(), ObjectGuid::Empty);
-        }
-    };
-
-    CreatureAI *GetAI(Creature *creature) const override
-    {
-        return new npc_brewfest_triggerAI(creature);
-    }
-};
-
-/*####
-## npc_brewfest_apple_trigger
-####*/
-
-#define SPELL_RAM_FATIGUE    43052
-
-class npc_brewfest_apple_trigger : public CreatureScript
-{
-public:
-    npc_brewfest_apple_trigger() : CreatureScript("npc_brewfest_apple_trigger") { }
-
-    struct npc_brewfest_apple_triggerAI : public ScriptedAI
-    {
-        npc_brewfest_apple_triggerAI(Creature* c) : ScriptedAI(c) {}
-        void MoveInLineOfSight(Unit *who) override
-        {
-            Player *pPlayer = who->ToPlayer();
-            if (!pPlayer)
-                return;
-            if (pPlayer->HasAura(SPELL_RAM_FATIGUE) && me->GetDistance(pPlayer->GetPositionX(),pPlayer->GetPositionY(),pPlayer->GetPositionZ()) <= 7.5f)
-                pPlayer->RemoveAura(SPELL_RAM_FATIGUE);
-        }
-    };
-
-    CreatureAI *GetAI(Creature *creature) const override
-    {
-        return new npc_brewfest_apple_triggerAI(creature);
-    }
-};
-
-/*####
-## npc_brewfest_keg_thrower
-####*/
-
-enum eBrewfestKegThrower
-{
-    SPELL_BREWFEST_RAM   = 43880,
-    SPELL_THROW_KEG      = 43660,
-    ITEM_BREWFEST_KEG    = 33797
-};
-
-class npc_brewfest_keg_thrower : public CreatureScript
-{
-public:
-    npc_brewfest_keg_thrower() : CreatureScript("npc_brewfest_keg_thrower") { }
-
-    struct npc_brewfest_keg_throwerAI : public ScriptedAI
-    {
-        npc_brewfest_keg_throwerAI(Creature* c) : ScriptedAI(c) {}
-        void MoveInLineOfSight(Unit *who) override
-        {
-            Player *pPlayer = who->ToPlayer();
-            if (!pPlayer)
-                return;
-            if (pPlayer->HasAura(SPELL_BREWFEST_RAM) 
-                && me->GetDistance(pPlayer->GetPositionX(),pPlayer->GetPositionY(),pPlayer->GetPositionZ()) <= 25.0f
-                && !pPlayer->HasItemCount(ITEM_BREWFEST_KEG,1))
-            {
-                me->CastSpell(pPlayer,SPELL_THROW_KEG,false);
-                me->CastSpell(pPlayer,42414,false);
-            }
-        }
-    };
-
-    CreatureAI *GetAI(Creature *creature) const override
-    {
-        return new npc_brewfest_keg_throwerAI(creature);
-    }
-};
-
-/*####
-## npc_brewfest_keg_receiver
-####*/
-
-enum eBrewfestKegReceiver
-{
-    SPELL_CREATE_TICKETS            = 44501,
-    QUEST_THERE_AND_BACK_AGAIN_A    = 11122,
-    QUEST_THERE_AND_BACK_AGAIN_H    = 11412,
-    NPC_BREWFEST_DELIVERY_BUNNY     = 24337   
-};
-
-class npc_brewfest_keg_receiver : public CreatureScript
-{
-public:
-    npc_brewfest_keg_receiver() : CreatureScript("npc_brewfest_keg_receiver") { }
-
-    struct npc_brewfest_keg_receiverAI : public ScriptedAI
-    {
-        npc_brewfest_keg_receiverAI(Creature* c) : ScriptedAI(c) {}
-        void MoveInLineOfSight(Unit *who) override
-        {
-            Player *pPlayer = who->ToPlayer();
-            if (!pPlayer)
-                return;
-            if (pPlayer->HasAura(SPELL_BREWFEST_RAM) 
-                && me->GetDistance(pPlayer->GetPositionX(),pPlayer->GetPositionY(),pPlayer->GetPositionZ()) <= 5.0f
-                && pPlayer->HasItemCount(ITEM_BREWFEST_KEG,1)) 
-            {
-                pPlayer->CastSpell(me,SPELL_THROW_KEG,true);
-                pPlayer->DestroyItemCount(ITEM_BREWFEST_KEG,1,true);
-                pPlayer->GetAura(SPELL_BREWFEST_RAM)->SetDuration(pPlayer->GetAura(SPELL_BREWFEST_RAM)->GetDuration() + 30000);
-                if (pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_A) 
-                    || pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_H))
-                {
-                    pPlayer->CastSpell(pPlayer,SPELL_CREATE_TICKETS,true);
-                }
-                else
-                {
-                    pPlayer->KilledMonsterCredit(NPC_BREWFEST_DELIVERY_BUNNY, ObjectGuid::Empty);
-                    if (pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_A) == QUEST_STATUS_INCOMPLETE) 
-                        pPlayer->AreaExploredOrEventHappens(QUEST_THERE_AND_BACK_AGAIN_A);
-                    if (pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_H) == QUEST_STATUS_INCOMPLETE) 
-                        pPlayer->AreaExploredOrEventHappens(QUEST_THERE_AND_BACK_AGAIN_H);
-                    if (pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_A) == QUEST_STATUS_COMPLETE
-                        || pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_H) == QUEST_STATUS_COMPLETE)
-                        pPlayer->RemoveAura(SPELL_BREWFEST_RAM);
-                }
-            }
-        }
-    };
-
-    CreatureAI *GetAI(Creature *creature) const override
-    {
-        return new npc_brewfest_keg_receiverAI(creature);
-    }
-};
-
-/*####
-## npc_brewfest_ram_master
-####*/
-#define GOSSIP_ITEM_RAM             "Do you have additional work?"
-#define GOSSIP_ITEM_RAM_REINS       "Give me another Ram Racing Reins"
-#define SPELL_BREWFEST_SUMMON_RAM   43720
-
-class npc_brewfest_ram_master : public CreatureScript
-{
-public:
-    npc_brewfest_ram_master() : CreatureScript("npc_brewfest_ram_master") { }
-
-    bool OnGossipHello(Player *pPlayer, Creature *pCreature) override
-    {
-        if (pCreature->isQuestGiver())
-            pPlayer->PrepareQuestMenu(pCreature->GetGUID());
-
-            if (pPlayer->HasSpellCooldown(SPELL_BREWFEST_SUMMON_RAM) 
-                && !pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_A) 
-                && !pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_H)
-                && (pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_A) == QUEST_STATUS_INCOMPLETE
-                || pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_H) == QUEST_STATUS_INCOMPLETE))
-                pPlayer->RemoveSpellCooldown(SPELL_BREWFEST_SUMMON_RAM);
-
-            if (!pPlayer->HasAura(SPELL_BREWFEST_RAM) && ((pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_A) == QUEST_STATUS_INCOMPLETE 
-            || pPlayer->GetQuestStatus(QUEST_THERE_AND_BACK_AGAIN_H) == QUEST_STATUS_INCOMPLETE 
-            || (!pPlayer->HasSpellCooldown(SPELL_BREWFEST_SUMMON_RAM) && 
-                (pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_A) 
-                || pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_H))))))
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ITEM_RAM, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-
-            if ((pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_A) 
-                || pPlayer->GetQuestRewardStatus(QUEST_THERE_AND_BACK_AGAIN_H))
-                && !pPlayer->HasItemCount(33306,1,true))
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ITEM_RAM_REINS, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
-
-
-
-        pPlayer->SEND_GOSSIP_MENU(384, pCreature->GetGUID());
-        return true;
-    }
-
-    bool OnGossipSelect(Player* pPlayer, Creature* pCreature, uint32 /*uiSender*/, uint32 uiAction) override
-    {
-        pPlayer->PlayerTalkClass->SendCloseGossip();
-        if (uiAction == GOSSIP_ACTION_INFO_DEF+1)
-        {
-            if (pPlayer->HasItemCount(ITEM_BREWFEST_KEG,1)) 
-                pPlayer->DestroyItemCount(ITEM_BREWFEST_KEG,1,true);
-            pPlayer->CastSpell(pPlayer,SPELL_BREWFEST_SUMMON_RAM,true);
-            pPlayer->AddSpellCooldown(SPELL_BREWFEST_SUMMON_RAM,0, getPreciseTime() + 64800.0);
-        }
-        if (uiAction == GOSSIP_ACTION_INFO_DEF+2)
-        {
-            pPlayer->CastSpell(pPlayer,44371,false);
-        }
-        return true;
-    }
-};
-
-/*####
-## npc_winter_reveler
-####*/
-
-enum WinterReveler
-{
-    SPELL_MISTLETOE_DEBUFF       = 26218,
-    SPELL_CREATE_MISTLETOE       = 26206,
-    SPELL_CREATE_HOLLY           = 26207,
-    SPELL_CREATE_SNOWFLAKES      = 45036,
-};
-
-class npc_winter_reveler : public CreatureScript
-{
-    public:
-        npc_winter_reveler() : CreatureScript("npc_winter_reveler") { }
-
-        struct npc_winter_revelerAI : public ScriptedAI
-        {
-            npc_winter_revelerAI(Creature* creature) : ScriptedAI(creature) {}
-
-            void ReceiveEmote(Player* player, uint32 emote) override
-            {
-                if (player->HasAura(SPELL_MISTLETOE_DEBUFF))
-                    return;
-
-                if (!IsHolidayActive(HOLIDAY_FEAST_OF_WINTER_VEIL))
-                    return;
-
-                if (emote == TEXT_EMOTE_KISS)
-                {
-                    uint32 spellId = RAND(SPELL_CREATE_MISTLETOE, SPELL_CREATE_HOLLY, SPELL_CREATE_SNOWFLAKES);
-                    me->CastSpell(player, spellId, false);
-                    me->CastSpell(player, SPELL_MISTLETOE_DEBUFF, false);
-                }
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_winter_revelerAI(creature);
-        }
-};
-
 /*####
 ## npc_snake_trap_serpents
 ####*/
@@ -3142,22 +2602,21 @@ class npc_ebon_gargoyle : public CreatureScript
         {
             npc_ebon_gargoyleAI(Creature* creature) : CasterAI(creature) {}
 
-            uint32 despawnTimer;
-            bool checkTarget;
+            uint32 despawnTimer = 0;
+            bool checkTarget = false;
             ObjectGuid ownerGuid;
             ObjectGuid mainTargetGUID;
-            uint32 targetCheckTime;
+            uint32 targetCheckTime = 0;
 
             void InitializeAI() override
             {
+                // both clocks set before anything else: an ownerless gargoyle used to keep random values
+                despawnTimer = 0;
+                targetCheckTime = 0;
                 checkTarget = false;
                 mainTargetGUID.Clear();
                 CasterAI::InitializeAI();
                 ownerGuid = me->GetOwnerGUID();
-                if (!ownerGuid)
-                    return;
-                // Not needed to be despawned now
-                despawnTimer = 0;
             }
 
             void JustDied(Unit* /*killer*/) override
@@ -4258,100 +3717,6 @@ class npc_firework : public CreatureScript
         }
 };
 
-/*#####
-# npc_spring_rabbit
-#####*/
-
-enum rabbitSpells
-{
-    SPELL_SPRING_FLING          = 61875,
-    SPELL_SPRING_RABBIT_JUMP    = 61724,
-    SPELL_SPRING_RABBIT_WANDER  = 61726,
-    SPELL_SUMMON_BABY_BUNNY     = 61727,
-    SPELL_SPRING_RABBIT_IN_LOVE = 61728,
-    NPC_SPRING_RABBIT           = 32791
-};
-
-class npc_spring_rabbit : public CreatureScript
-{
-    public:
-        npc_spring_rabbit() : CreatureScript("npc_spring_rabbit") { }
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_spring_rabbitAI(creature);
-        }
-
-        struct npc_spring_rabbitAI : public ScriptedAI
-        {
-            npc_spring_rabbitAI(Creature* creature) : ScriptedAI(creature) { }
-
-            bool inLove;
-            uint32 jumpTimer;
-            uint32 bunnyTimer;
-            uint32 searchTimer;
-            ObjectGuid rabbitGUID;
-
-            void Reset() override
-            {
-                inLove = false;
-                rabbitGUID.Clear();
-                jumpTimer = urand(5000, 10000);
-                bunnyTimer = urand(10000, 20000);
-                searchTimer = urand(5000, 10000);
-                if (Unit* owner = me->GetOwner())
-                    me->GetMotionMaster()->MoveFollow(owner, PET_FOLLOW_DIST, float(PET_FOLLOW_ANGLE));
-            }
-
-            void EnterCombat(Unit * /*who*/) override { }
-
-            void DoAction(const int32 /*param*/) override
-            {
-                inLove = true;
-                if (Unit* owner = me->GetOwner())
-                    owner->CastSpell(owner, SPELL_SPRING_FLING, true);
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (inLove)
-                {
-                    if (jumpTimer <= diff)
-                    {
-                        if (Unit* rabbit = Unit::GetUnit(*me, rabbitGUID))
-                            DoCast(rabbit, SPELL_SPRING_RABBIT_JUMP);
-                        jumpTimer = urand(5000, 10000);
-                    } else jumpTimer -= diff;
-
-                    if (bunnyTimer <= diff)
-                    {
-                        DoCast(SPELL_SUMMON_BABY_BUNNY);
-                        bunnyTimer = urand(20000, 40000);
-                    } else bunnyTimer -= diff;
-                }
-                else
-                {
-                    if (searchTimer <= diff)
-                    {
-                        if (Creature* rabbit = me->FindNearestCreature(NPC_SPRING_RABBIT, 10.0f))
-                        {
-                            if (rabbit == me || rabbit->HasAura(SPELL_SPRING_RABBIT_IN_LOVE))
-                                return;
-
-                            me->AddAura(SPELL_SPRING_RABBIT_IN_LOVE, me);
-                            DoAction(1);
-                            rabbit->AddAura(SPELL_SPRING_RABBIT_IN_LOVE, rabbit);
-                            rabbit->AI()->DoAction(1);
-                            rabbit->CastSpell(rabbit, SPELL_SPRING_RABBIT_JUMP, true);
-                            rabbitGUID = rabbit->GetGUID();
-                        }
-                        searchTimer = urand(5000, 10000);
-                    } else searchTimer -= diff;
-                }
-            }
-        };
-};
-
 /*######
 ## npc_generic_harpoon_cannon
 ######*/
@@ -4682,6 +4047,10 @@ class npc_dire_beast : public CreatureScript
             {
                 if (Unit* owner = me->GetOwner())
                 {
+                    // Stomp talent: the beast stomps as it is summoned (SimulationCraft 7.3.5)
+                    if (owner->HasAura(199530))
+                        me->CastSpell(me, 201754, true);
+
                     for (auto itr : owner->m_whoHasMyAuras)
                     {
                         if (owner->TargetHasMyAura(itr.first, 120679))
@@ -7635,11 +7004,6 @@ void AddSC_npcs_special()
     new npc_guardian();
     new npc_mount_vendor();
     new npc_rogue_trainer();
-    new npc_sayge();
-    new npc_steam_tonk();
-    new npc_tonk_mine();
-    new npc_winter_reveler();
-    new npc_brewfest_reveler();
     new npc_snake_trap();
     new npc_ebon_gargoyle();
     new npc_mage_mirror_image();
@@ -7651,7 +7015,6 @@ void AddSC_npcs_special()
     new npc_pet_trainer();
     new npc_locksmith();
     new npc_firework();
-    new npc_spring_rabbit();
     new npc_generic_harpoon_cannon();
     new npc_spirit_link_totem();
     new npc_frozen_orb();
@@ -7663,11 +7026,6 @@ void AddSC_npcs_special()
     new npc_ring_of_frost();
     new npc_wild_mushroom();
     new npc_fungal_growth();
-    new npc_brewfest_trigger;
-    new npc_brewfest_apple_trigger;
-    new npc_brewfest_keg_thrower;
-    new npc_brewfest_keg_receiver;
-    new npc_brewfest_ram_master;
     new npc_spectral_guise();
     new npc_past_self();
     new npc_guild_battle_standard();

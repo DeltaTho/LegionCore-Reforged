@@ -672,6 +672,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::Charac
     {
         SetActiveTalentGroup(defaultSpec->OrderIndex);
         SetPrimarySpecialization(defaultSpec->ID);
+        SetUInt32Value(PLAYER_FIELD_CURRENT_SPEC_ID, defaultSpec->ID); // saved as the specialization, the starting action bar is built for it
     }
 
     SetMap(sMapMgr->CreateMap(loc.GetMapId(), this));
@@ -2305,9 +2306,10 @@ bool Player::SafeTeleport(uint32 mapid, float x, float y, float z, float orienta
                 }
             }
 
+            Position const farDest(x, y, z, orientation);
             if (!sess->PlayerLogout() && !(options & TELE_TO_SEAMLESS))
             {
-                if (Map* _map = sMapMgr->CreateMap(mapid, this))
+                if (Map* _map = sMapMgr->CreateMap(mapid, this, &farDest))
                 {
                     sess->SetMap(_map);
                     _map->AddSession(sess);
@@ -2390,7 +2392,7 @@ bool Player::SafeTeleport(uint32 mapid, float x, float y, float z, float orienta
 
             if (!sess->PlayerLogout())
             {
-                if (Map* _map = sMapMgr->CreateMap(mapid, this))
+                if (Map* _map = sMapMgr->CreateMap(mapid, this, &farDest))
                 {
                     sess->SetMap(_map);
                     _map->AddSession(sess);
@@ -2486,7 +2488,7 @@ void Player::TeleportToChallenge(uint32 mapid, float x, float y, float z, float 
 
     if (!sess->PlayerLogout())
     {
-        if (Map* _map = sMapMgr->CreateMap(mapid, this))
+        if (Map* _map = sMapMgr->CreateMap(mapid, this, &m_teleport_dest))
         {
             sess->SetMap(_map);
             _map->AddSession(sess);
@@ -6766,6 +6768,14 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             trans->Append(stmt);
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHARACTER_SCENARIO_STEPS);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHARACTER_SCENARIO_SPAWNS_ALL);
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
@@ -12192,6 +12202,12 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
             {
                 loot->clear();
                 loot->FillLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, this, true, false, creature);
+                // gathering a corpse always yields something, but most tables only hold independent chances
+                for (uint8 retry = 0; retry < 10 && loot->empty(); ++retry)
+                {
+                    loot->clear();
+                    loot->FillLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, this, true, true, creature);
+                }
                 permission = OWNER_PERMISSION;
             }
             // set group rights only for loot_type != LOOT_SKINNING
@@ -15138,8 +15154,8 @@ bool Player::CanGetItemForLoot(ItemTemplate const* proto, bool specCheck) const
     if (proto->IsNotNeedCheck())
         return true;
 
-    if (proto->GetId() == 138019) // Mythic Keystone can looting one for week
-        if (const_cast<Player*>(this)->m_challengeKeyInfo.IsActive())
+    if (proto->GetId() == 138019) // one Mythic Keystone at a time
+        if (HasItemCount(138019, 1, true))
             return false;
 
     std::list<uint32> specList{GetLootSpecID()};
@@ -15757,9 +15773,10 @@ Item* Player::EquipNewItem(uint16 pos, uint32 item, bool update, int32 randomPro
         if (isRefunde)
             pItem->SetFlag(ITEM_FIELD_DYNAMIC_FLAGS, ITEM_FLAG_REFUNDABLE);
 
-        ItemAddedQuestCheck(item, 1);
         UpdateAchievementCriteria(CRITERIA_TYPE_RECEIVE_EPIC_ITEM, item, 1);
-        return EquipItem(pos, pItem, update);
+        Item* equipped = EquipItem(pos, pItem, update);
+        ItemAddedQuestCheck(item, 1);
+        return equipped;
     }
 
     return NULL;
@@ -16172,8 +16189,8 @@ void Player::MoveItemFromInventory(uint8 bag, uint8 slot, bool update)
 {
     if (Item* it = GetItemByPos(bag, slot))
     {
-        ItemRemovedQuestCheck(it->GetEntry(), it->GetCount());
         RemoveItem(bag, slot, update);
+        ItemRemovedQuestCheck(it->GetEntry(), it->GetCount());
         it->SetNotRefundable(this, false);
         it->RemoveFromUpdateQueueOf(this);
         if (it->IsInWorld())
@@ -16188,8 +16205,8 @@ void Player::MoveItemFromInventory(Item* pItem, bool update)
 {
     if (pItem)
     {
-        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
         RemoveItem(pItem, update);
+        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
         pItem->SetNotRefundable(this, false);
         pItem->RemoveFromUpdateQueueOf(this);
         if (pItem->IsInWorld())
@@ -16203,12 +16220,13 @@ void Player::MoveItemFromInventory(Item* pItem, bool update)
 // Common operation need to add item from inventory without delete in trade, guild bank, mail....
 void Player::MoveItemToInventory(ItemPosCountVec const& dest, Item* pItem, bool update, bool in_characterInventoryDB)
 {
-    // update quest counters
-    ItemAddedQuestCheck(pItem->GetEntry(), pItem->GetCount());
-    UpdateAchievementCriteria(CRITERIA_TYPE_RECEIVE_EPIC_ITEM, pItem->GetEntry(), pItem->GetCount());
-    
+    uint32 const entry = pItem->GetEntry();
+    uint32 const itemCount = pItem->GetCount();
+    UpdateAchievementCriteria(CRITERIA_TYPE_RECEIVE_EPIC_ITEM, entry, itemCount);
+
     // store item
     Item* pLastItem = StoreItem(dest, pItem, update);
+    ItemAddedQuestCheck(entry, itemCount);
     if (!pLastItem)
         return;
 
@@ -16267,8 +16285,6 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
             if (effectData->TriggerType == ITEM_SPELLTRIGGER_ON_NO_DELAY_USE && effectData->SpellID)
                 RemoveAurasDueToSpell(effectData->SpellID);
 
-        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
-
         if (bag == INVENTORY_SLOT_BAG_0)
         {
             SetGuidValue(PLAYER_FIELD_INV_SLOTS + (slot * 4), ObjectGuid::Empty);
@@ -16300,6 +16316,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
+
+        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
 
         if (IsInWorld() && update)
         {
@@ -16337,8 +16355,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                 }
                 else
                 {
-                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     pItem->SetCount(pItem->GetCount() - count + remcount);
+                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     if (IsInWorld() && update)
                         pItem->SendUpdateToPlayer(this);
                     pItem->SetState(ITEM_CHANGED, this);
@@ -16370,8 +16388,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                         }
                         else
                         {
-                            ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                             pItem->SetCount(pItem->GetCount() - count + remcount);
+                            ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                             if (IsInWorld() && update)
                                 pItem->SendUpdateToPlayer(this);
                             pItem->SetState(ITEM_CHANGED, this);
@@ -16403,8 +16421,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                 }
                 else
                 {
-                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     pItem->SetCount(pItem->GetCount() - count + remcount);
+                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     if (IsInWorld() && update)
                         pItem->SendUpdateToPlayer(this);
                     pItem->SetState(ITEM_CHANGED, this);
@@ -16430,8 +16448,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                 }
                 else
                 {
-                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     pItem->SetCount(pItem->GetCount() - count + remcount);
+                    ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                     if (IsInWorld() && update)
                         pItem->SendUpdateToPlayer(this);
                     pItem->SetState(ITEM_CHANGED, this);
@@ -16465,8 +16483,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                         }
                         else
                         {
-                            ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                             pItem->SetCount(pItem->GetCount() - count + remcount);
+                            ItemRemovedQuestCheck(pItem->GetEntry(), count - remcount);
                             if (IsInWorld() && update)
                                 pItem->SendUpdateToPlayer(this);
                             pItem->SetState(ITEM_CHANGED, this);
@@ -16495,8 +16513,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                 }
                 else
                 {
-                    ItemRemovedQuestCheck(pitem->GetEntry(), count - remcount);
                     pitem->SetCount(pitem->GetCount() - count + remcount);
+                    ItemRemovedQuestCheck(pitem->GetEntry(), count - remcount);
                     if (IsInWorld() && update)
                         pitem->SendUpdateToPlayer(this);
                     pitem->SetState(ITEM_CHANGED, this);
@@ -16523,8 +16541,8 @@ void Player::DestroyItemCount(uint32 item, uint32 count, bool update, bool unequ
                 }
                 else
                 {
-                    ItemRemovedQuestCheck(pitem->GetEntry(), count - remcount);
                     pitem->SetCount(pitem->GetCount() - count + remcount);
+                    ItemRemovedQuestCheck(pitem->GetEntry(), count - remcount);
                     if (IsInWorld() && update)
                         pitem->SendUpdateToPlayer(this);
                     pitem->SetState(ITEM_CHANGED, this);
@@ -16658,8 +16676,8 @@ void Player::DestroyItemCount(Item* pItem, uint32 &count, bool update)
     }
     else
     {
-        ItemRemovedQuestCheck(pItem->GetEntry(), count);
         pItem->SetCount(pItem->GetCount() - count);
+        ItemRemovedQuestCheck(pItem->GetEntry(), count);
         count = 0;
         if (IsInWorld() && update)
             pItem->SendUpdateToPlayer(this);
@@ -17180,11 +17198,7 @@ void Player::SwapItem(uint16 src, uint16 dst)
     else if (IsBankPos(dst))
         BankItem(sDest, pSrcItem, true);
     else if (IsEquipmentPos(dst))
-    {
         EquipItem(eDest, pSrcItem, true);
-        if (!pSrcItem->GetChildItem().IsEmpty())
-            EquipChildItem(srcbag, srcslot, pSrcItem);
-    }
 
     // add to src
     if (IsInventoryPos(src))
@@ -17193,6 +17207,11 @@ void Player::SwapItem(uint16 src, uint16 dst)
         BankItem(sDest2, pDstItem, true);
     else if (IsEquipmentPos(src))
         EquipItem(eDest2, pDstItem, true);
+
+    // only once the swapped item is back in place: the child item looks for a free slot for what it replaces, and would
+    // otherwise take the one kept for it, the item left there being lost
+    if (IsEquipmentPos(dst) && !pSrcItem->GetChildItem().IsEmpty())
+        EquipChildItem(srcbag, srcslot, pSrcItem);
 
     // if player is moving bags and is looting an item inside this bag
     // release the loot
@@ -17976,6 +17995,13 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
                 case ITEM_ENCHANTMENT_TYPE_PRISMATIC_SOCKET:
                     // nothing do..
                     break;
+                case ITEM_ENCHANTMENT_TYPE_ARTIFACT_POWER_BONUS_RANK_BY_TYPE:
+                case ITEM_ENCHANTMENT_TYPE_ARTIFACT_POWER_BONUS_RANK_BY_ID:
+                case ITEM_ENCHANTMENT_TYPE_BONUS_LIST_ID:
+                case ITEM_ENCHANTMENT_TYPE_BONUS_LIST_CURVE:
+                case ITEM_ENCHANTMENT_TYPE_ARTIFACT_POWER_BONUS_RANK_PICKER:
+                    // relic and bonus list enchantments are applied by the item itself
+                    break;
                 default:
                     TC_LOG_ERROR("entities.player", "Unknown item enchantment (id = %d) display type: %d", enchant_id, enchant_display_type);
                     break;
@@ -18147,8 +18173,10 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
         {
             GossipOptionNpc optionNpc = itr->second.OptionNpc;
 
-            // the mission and work order flags live in the second flag word, which npcflags does not hold
-            if (optionNpc != GossipOptionNpc::GarrisonMission && optionNpc != GossipOptionNpc::ShipmentCrafter && !(GossipMenu::GetRequiredNpcFlagForOption(optionNpc) & npcflags))
+            // the mission, work order and adventure map flags live in the second flag word, which npcflags does not hold
+            // (the class hall tables, such as the Fel Hammer's Scouting Map, open the adventure map with no such flag)
+            if (optionNpc != GossipOptionNpc::GarrisonMission && optionNpc != GossipOptionNpc::ShipmentCrafter && optionNpc != GossipOptionNpc::AdventureMap
+                && !(GossipMenu::GetRequiredNpcFlagForOption(optionNpc) & npcflags))
                 continue;
 
             // HACK: disable dual spec
@@ -18189,7 +18217,7 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
                         canTalk = false;
                     break;
                 case GossipOptionNpc::AdventureMap:
-                    canTalk = true;
+                    canTalk = CanChooseAdventureZone();
                     break;
                 case GossipOptionNpc::ShipmentCrafter:
                     canTalk = false;
@@ -18261,7 +18289,7 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
                 if (sConditionMgr->IsPlayerMeetingCondition(this, optionBroadcastText->ConditionID))
                     strOptionText = DB2Manager::GetBroadcastTextValue(optionBroadcastText, localeConstant, getGender());
             }
-            else if (GossipMenuItemsLocale const* gossipMenuLocale = sGossipDataStore->GetGossipMenuItemsLocale(MAKE_PAIR32(menuId, itr->second.OptionIndex)))
+            else if (GossipMenuItemsLocale const* gossipMenuLocale = sGossipDataStore->GetGossipMenuItemsLocale(MAKE_PAIR64(itr->second.OptionIndex, menuId)))
                 ObjectMgr::GetLocaleString(gossipMenuLocale->OptionText, localeConstant, strOptionText);
 
             if (BroadcastTextEntry const* boxBroadcastText = sBroadcastTextStore.LookupEntry(itr->second.BoxBroadcastTextID))
@@ -18269,7 +18297,7 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
                 if (sConditionMgr->IsPlayerMeetingCondition(this, boxBroadcastText->ConditionID))
                     strBoxText = DB2Manager::GetBroadcastTextValue(boxBroadcastText, localeConstant, getGender());
             }
-            else if (GossipMenuItemsLocale const* gossipMenuLocale = sGossipDataStore->GetGossipMenuItemsLocale(MAKE_PAIR32(menuId, itr->second.OptionIndex)))
+            else if (GossipMenuItemsLocale const* gossipMenuLocale = sGossipDataStore->GetGossipMenuItemsLocale(MAKE_PAIR64(itr->second.OptionIndex, menuId)))
                 ObjectMgr::GetLocaleString(gossipMenuLocale->BoxText, localeConstant, strBoxText);
 
             menu->GetGossipMenu().AddMenuItem(itr->second.OptionIndex, itr->second.OptionNpc, strOptionText, 0, AsUnderlyingType(itr->second.OptionNpc), strBoxText, itr->second.BoxMoney, itr->second.BoxCoded);
@@ -18648,8 +18676,11 @@ void Player::PrepareQuestMenu(ObjectGuid guid)
         if (!CanTakeQuest(quest, false))
             continue;
 
+        // A turn-in quest never enters the log, so the client draws it from the active list as unfinished (grey);
+        // listed as available, a repeatable one gets the blue mark, which is what it shows once its items are held.
         if (quest->IsAutoComplete())
-            qm.AddMenuItem(quest_id, 4);
+            qm.AddMenuItem(quest_id, quest->IsRepeatable() && !quest->IsDailyOrWeekly() && !quest->IsMonthly() &&
+                CanCompleteRepeatableQuest(quest) ? 2 : 4);
         else if (GetQuestStatus(quest_id) == QUEST_STATUS_NONE)
             qm.AddMenuItem(quest_id, 2);
     }
@@ -19626,9 +19657,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                     if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, wq->Recipe->ItemID, wq->Recipe->ItemCount) == EQUIP_ERR_OK)
                     {
                         auto bonusTree = GetWorldQuestBonusTreeMod(wq);
-                        uint32 needLevel = std::get<1>(bonusTree);
-                        if (wq->worldQuest->MinItemLevel)
-                            needLevel = wq->worldQuest->MinItemLevel;
+                        uint32 needLevel = GetWorldQuestRewardItemLevel(wq);
 
                         rewardItem = StoreNewItem(dest, wq->Recipe->ItemID, true, Item::GenerateItemRandomPropertyId(wq->Recipe->ItemID, GetLootSpecID()), GuidSet(), sObjectMgr->GetItemBonusTree(wq->Recipe->ItemID, std::get<0>(bonusTree), getLevel(), 0, 0, needLevel), std::get<0>(bonusTree));
                         // triggers some lua events
@@ -19659,9 +19688,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                     if (ItemTemplate const* pProto = sObjectMgr->GetItemTemplate(ItemID))
                     {
                         auto bonusTree = GetWorldQuestBonusTreeMod(wq);
-                        uint32 needLevel = std::get<1>(bonusTree);
-                        if (wq->worldQuest->MinItemLevel)
-                            needLevel = wq->worldQuest->MinItemLevel;
+                        uint32 needLevel = GetWorldQuestRewardItemLevel(wq);
 
                         rewardItem = StoreNewItem(dest, ItemID, true, Item::GenerateItemRandomPropertyId(ItemID, GetLootSpecID()), GuidSet(), sObjectMgr->GetItemBonusTree(ItemID, std::get<0>(bonusTree), getLevel(), 0, 0, needLevel), std::get<0>(bonusTree));
                         // triggers some lua events
@@ -20720,7 +20747,7 @@ void Player::AdjustQuestReqItemCount(Quest const* quest)
             if (obj.Flags & QUEST_OBJECTIVE_FLAG_OPTIONAL)
                 continue;
 
-            SetQuestObjectiveData(quest, &obj, std::min(GetItemCount(obj.ObjectID, true), uint32(obj.Amount)));
+            SetQuestObjectiveData(quest, &obj, std::min(GetItemCount(obj.ObjectID, false), uint32(obj.Amount)));
         }
     }
 }
@@ -20928,45 +20955,51 @@ void Player::GroupEventHappens(uint32 questId, WorldObject const* pEventObject)
         AreaExploredOrEventHappens(questId);
 }
 
-void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
+// The item objectives of a delivery quest follow what the bags hold. Moved only by the amount added or removed, a
+// counter drifted for good (an item put in the bank was taken off twice, a second quest asking for the same item was
+// skipped) and the turn-in, which counts the bags, refused a quest the log showed as done.
+// Called once the item is in its new place.
+void Player::UpdateQuestItemObjectives(uint32 entry)
 {
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
-        uint32 questid = GetQuestSlotQuestId(i);
-        if (questid == 0)
+        uint32 questId = GetQuestSlotQuestId(i);
+        if (!questId)
             continue;
 
-        Quest const* qInfo = sQuestDataStore->GetQuestTemplate(questid);
-        if (!qInfo || !qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER))
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(questId);
+        if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER))
             continue;
 
-        QuestStatusData* q_status = getQuestStatus(questid);
-        if (!q_status)
+        QuestStatusData* status = getQuestStatus(questId);
+        if (!status || (status->Status != QUEST_STATUS_INCOMPLETE && status->Status != QUEST_STATUS_COMPLETE))
             continue;
 
-        if (q_status->Status != QUEST_STATUS_INCOMPLETE)
-            continue;
-
-        for (QuestObjective const& obj : qInfo->GetObjectives())
+        bool asked = false;
+        bool missing = false;
+        for (QuestObjective const& obj : quest->GetObjectives())
         {
-            if (obj.Type != QUEST_OBJECTIVE_ITEM)
+            if (obj.Type != QUEST_OBJECTIVE_ITEM || obj.ObjectID != int32(entry))
                 continue;
 
-            if (obj.ObjectID == entry)
-            {
-                uint32 reqitemcount = obj.Amount;
-                uint16 curitemcount = GetQuestObjectiveData(qInfo, obj.StorageIndex);
-                if (curitemcount < reqitemcount)
-                {
-                    SetQuestObjectiveData(qInfo, &obj, std::min<uint32>(curitemcount + count, reqitemcount));
-                    if (CanCompleteQuest(questid))
-                        CompleteQuest(questid);
-                    break;
-                }
-            }
+            asked = true;
+            int32 const held = int32(std::min(GetItemCount(entry, false), uint32(obj.Amount)));
+            if (held != GetQuestObjectiveData(quest, obj.StorageIndex))
+                SetQuestObjectiveData(quest, &obj, held);
+
+            if (held < obj.Amount && !(obj.Flags & QUEST_OBJECTIVE_FLAG_OPTIONAL))
+                missing = true;
         }
+
+        if (!asked)
+            continue;
+
+        if (status->Status == QUEST_STATUS_COMPLETE && missing)
+            IncompleteQuest(questId);
+        else if (status->Status == QUEST_STATUS_INCOMPLETE && !missing && CanCompleteQuest(questId))
+            CompleteQuest(questId);
     }
-    
+
     // one refresh per burst of items: it rebuilds the update block of every object the client knows
     if (!m_questWorldObjectsUpdatePending)
     {
@@ -20979,50 +21012,30 @@ void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
     }
 }
 
-void Player::ItemRemovedQuestCheck(uint32 entry, uint32 count)
+// every item objective of the quest log, for counters saved by a server that still let them drift
+void Player::UpdateQuestItemObjectives()
 {
+    std::set<uint32> entries;
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
-    {
-        uint32 questid = GetQuestSlotQuestId(i);
-        if (!questid)
-            continue;
-        Quest const* qInfo = sQuestDataStore->GetQuestTemplate(questid);
-        if (!qInfo || !qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER))
-            continue;
+        if (uint32 questId = GetQuestSlotQuestId(i))
+            if (Quest const* quest = sQuestDataStore->GetQuestTemplate(questId))
+                if (quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER))
+                    for (QuestObjective const& obj : quest->GetObjectives())
+                        if (obj.Type == QUEST_OBJECTIVE_ITEM && obj.ObjectID > 0)
+                            entries.insert(uint32(obj.ObjectID));
 
-        for (QuestObjective const& obj : qInfo->GetObjectives())
-        {
-            if (obj.Type != QUEST_OBJECTIVE_ITEM)
-                continue;
+    for (uint32 entry : entries)
+        UpdateQuestItemObjectives(entry);
+}
 
-            if (obj.Flags & QUEST_OBJECTIVE_FLAG_OPTIONAL)
-                continue;
+void Player::ItemAddedQuestCheck(uint32 entry, uint32 /*count*/)
+{
+    UpdateQuestItemObjectives(entry);
+}
 
-            uint32 reqItem = obj.ObjectID;
-            if (reqItem == entry)
-            {
-                uint32 reqItemCount = obj.Amount;
-                uint16 curItemCount = GetQuestObjectiveData(qInfo, obj.StorageIndex);
-
-                if (curItemCount >= reqItemCount) // we may have more than what the status shows
-                    curItemCount = GetItemCount(entry, false);
-
-                uint16 newItemCount = (count > curItemCount) ? 0 : curItemCount - count;
-
-                if (newItemCount < reqItemCount)
-                {
-                    SetQuestObjectiveData(qInfo, &obj, newItemCount);
-                    IncompleteQuest(questid);
-                    return;
-                }
-            }
-        }
-    }
-   
-    AddDelayedEvent(100, [=, this]() -> void
-    {
-        UpdateForQuestWorldObjects();
-    });
+void Player::ItemRemovedQuestCheck(uint32 entry, uint32 /*count*/)
+{
+    UpdateQuestItemObjectives(entry);
 }
 
 void Player::KilledMonster(CreatureTemplate const* cInfo, ObjectGuid guid)
@@ -21030,8 +21043,9 @@ void Player::KilledMonster(CreatureTemplate const* cInfo, ObjectGuid guid)
     if (cInfo->Entry)
         KilledMonsterCredit(cInfo->Entry, guid);
 
+    // a kill credit equal to the creature itself or to an earlier credit would count the kill twice
     for (uint8 i = 0; i < MAX_KILL_CREDIT; ++i)
-        if (cInfo->KillCredit[i])
+        if (cInfo->KillCredit[i] && cInfo->KillCredit[i] != cInfo->Entry && (i == 0 || cInfo->KillCredit[i] != cInfo->KillCredit[0]))
             KilledMonsterCredit(cInfo->KillCredit[i]);
 }
 
@@ -21254,8 +21268,11 @@ bool Player::TalkedToCreature(uint32 entry, ObjectGuid guid)
     return false;
 }
 
-void Player::MoneyChanged(uint32 count)
+void Player::MoneyChanged(uint32 /*count*/)
 {
+    // The parameter is cut to 32 bits: read the real amount
+    uint64 const money = GetMoney();
+
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
         uint32 questid = GetQuestSlotQuestId(i);
@@ -21263,25 +21280,28 @@ void Player::MoneyChanged(uint32 count)
             continue;
 
         Quest const* qInfo = sQuestDataStore->GetQuestTemplate(questid);
-        if (qInfo && GetQuestMoneyReward(qInfo))
-        {
-            QuestStatusData* q_status = getQuestStatus(questid);
-            if (!q_status)
-                continue;
+        if (!qInfo)
+            continue;
 
-            if (q_status->Status == QUEST_STATUS_INCOMPLETE)
-            {
-                if (count >= static_cast<uint32>(GetQuestMoneyReward(qInfo)))
-                {
-                    if (CanCompleteQuest(questid))
-                        CompleteQuest(questid);
-                }
-            }
-            else if (q_status->Status == QUEST_STATUS_COMPLETE)
-            {
-                if (count < static_cast<uint32>(GetQuestMoneyReward(qInfo)))
-                    IncompleteQuest(questid);
-            }
+        // Only a negative amount is a price to pay; a money reward must never undo a completed quest
+        int32 const moneyReward = GetQuestMoneyReward(qInfo);
+        if (moneyReward >= 0)
+            continue;
+
+        uint64 const price = uint64(-int64(moneyReward));
+        QuestStatusData* q_status = getQuestStatus(questid);
+        if (!q_status)
+            continue;
+
+        if (q_status->Status == QUEST_STATUS_INCOMPLETE)
+        {
+            if (money >= price && CanCompleteQuest(questid))
+                CompleteQuest(questid);
+        }
+        else if (q_status->Status == QUEST_STATUS_COMPLETE)
+        {
+            if (money < price)
+                IncompleteQuest(questid);
         }
     }
 }
@@ -22835,6 +22855,11 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
     _LoadQuestStatusObjectives(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS_OBJECTIVES));
     RemoveStrayAshranTasks();
     _LoadQuestStatusRewarded(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOADQUESTSTATUSREW));
+
+    // Death Gate is no longer granted by the skill: characters that finished The Light of Dawn keep it
+    if (getClass() == CLASS_DEATH_KNIGHT && GetQuestRewardStatus(12801) && !HasSpell(50977))
+        learnSpell(50977, false);
+
     _LoadDailyQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOADDAILYQUESTSTATUS));
     _LoadWeeklyQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOADWEEKLYQUESTSTATUS));
     _LoadSeasonalQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOADSEASONALQUESTSTATUS));
@@ -31214,6 +31239,10 @@ void Player::learnSkillRewardedSpells(uint32 skillId, uint32 skillValue)
             //First Aid in Draenor don't learning misc spells
             if (skillId == SKILL_FIRST_AID || (skillId == SKILL_DEMON_HUNTER && IsLoXpMap(GetMapId())))
                 continue;
+
+            // Death Gate is the reward of The Light of Dawn
+            if (skillId == SKILL_GENERAL_DEATH_KNIGHT)
+                continue;
         }
         else
         {
@@ -31256,6 +31285,9 @@ void Player::SendAurasForTarget(Unit* target)
 
     for (AuraApplication* auraApp : visibleAuras)
     {
+        if (target != this && auraApp->GetBase()->GetSpellInfo()->HasAttribute(SPELL_ATTR1_CU_VISIBLE_TO_OWNER_ONLY))
+            continue;
+
         WorldPackets::Spells::AuraInfo auraInfo;
         auraApp->BuildUpdatePacket(auraInfo, false);
         auraApp->BuildLossOfControlPacket(lossOfControl);
@@ -31722,6 +31754,9 @@ void Player::UpdateForQuestWorldObjects()
                     if (garr->GetCountOFollowers())
                         buildUpdateBlock = true;
             }
+            // the scouting tables refresh whether they can be talked to
+            if (!buildUpdateBlock && obj->OpensAdventureMap())
+                buildUpdateBlock = true;
             if (buildUpdateBlock)
                 obj->BuildValuesUpdateBlockForPlayer(&udata, this);
         }
@@ -31730,28 +31765,51 @@ void Player::UpdateForQuestWorldObjects()
         GetSession()->SendPacket(&packet);
 }
 
+// The step of a story the map shows: resume after the last quest already taken or done, so that a quest whose
+// prerequisite is missing in the data cannot pop up ahead of the beginning of its story
+QuestLineXQuestEntry const* Player::GetNextQuestLineStep(uint32 questLineId)
+{
+    auto const& quests = sDB2Manager.GetQuestsByQuestLine(questLineId);
+    if (!quests)
+        return nullptr;
+
+    size_t start = 0;
+    for (size_t i = 0; i < quests->size(); ++i)
+        if (GetQuestStatus((*quests)[i]->QuestID) != QUEST_STATUS_NONE || GetQuestRewardStatus((*quests)[i]->QuestID))
+            start = i + 1;
+
+    for (size_t i = start; i < quests->size(); ++i)
+    {
+        Quest const* qInfo = sQuestDataStore->GetQuestTemplate((*quests)[i]->QuestID);
+        if (!qInfo)
+            continue;
+
+        // another faction's or class's version of the same step
+        if (!SatisfyQuestClass(qInfo, false) || !SatisfyQuestRace(qInfo, false))
+            continue;
+
+        // the map would show an event quest all year long: its giver only stands there while the event runs
+        if (uint16 eventId = sGameEventMgr->GetEventIdForQuest(qInfo))
+            if (!sGameEventMgr->IsActiveEvent(eventId))
+                return nullptr;
+
+        // a step given by no creature nor object (scouting map, spell, item) cannot be picked up where the map would show it
+        if (!sQuestDataStore->HasQuestStarter(qInfo->GetQuestId()) || !CanTakeQuest(qInfo, false))
+            return nullptr;
+
+        return (*quests)[i];
+    }
+
+    return nullptr;
+}
+
 void Player::UpdateAvailableQuestLines()
 {
     ClearDynamicValue(PLAYER_DYNAMIC_FIELD_AVAILABLE_QUEST_LINE_XQUEST_IDS);
 
     for (auto const& questLineEntry : sQuestLineStore)
-    {
-        if (auto const& quests = sDB2Manager.GetQuestsByQuestLine(questLineEntry->ID))
-        {
-            for (auto const& questLineXQuestEntry : *quests)
-            {
-                auto const& qInfo = sQuestDataStore->GetQuestTemplate(questLineXQuestEntry->QuestID);
-                if (!qInfo)
-                    continue;
-
-                if (CanTakeQuest(qInfo, false))
-                {
-                    AddDynamicValue(PLAYER_DYNAMIC_FIELD_AVAILABLE_QUEST_LINE_XQUEST_IDS, questLineXQuestEntry->ID);
-                    break;
-                }
-            }
-        }
-    }
+        if (QuestLineXQuestEntry const* step = GetNextQuestLineStep(questLineEntry->ID))
+            AddDynamicValue(PLAYER_DYNAMIC_FIELD_AVAILABLE_QUEST_LINE_XQUEST_IDS, step->ID);
 }
 
 void Player::SummonIfPossible(bool agree)
@@ -32832,6 +32890,9 @@ void Player::SetViewpoint(WorldObject* target, bool apply)
 
             target->ToUnit()->AddPlayerToVision(this);
         }
+
+        // The client only asks for far sight spells: a possessed unit far away would show nothing around it
+        m_seer = target;
     }
     else
     {
@@ -33239,6 +33300,25 @@ void Player::AddRunePower(uint8 index)
     WorldPacket data(SMSG_ADD_RUNE_POWER, 4);
     data << uint32(1 << index);                             // mask (0x00-0x3F probably)
     SendDirectMessage(&data);
+}
+
+// readies up to count runes, the longest cooling first; returns how many were readied
+int32 Player::RestoreRunes(int32 count)
+{
+    int32 restored = 0;
+    for (bool fullCooldownFirst : { true, false })
+        for (uint8 i = 0; i < GetMaxPower(POWER_RUNES) && restored < count; ++i)
+        {
+            uint32 const cooldown = GetRuneCooldown(i);
+            if (!cooldown || (fullCooldownFirst && float(cooldown) != GetRuneBaseCooldown()))
+                continue;
+
+            SetRuneCooldown(i, 0);
+            AddRunePower(i);
+            ++restored;
+        }
+
+    return restored;
 }
 
 void Player::InitRunes()
@@ -34754,9 +34834,7 @@ void Player::ActivateTalentGroup(ChrSpecializationEntry const* spec)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHARACTER_ACTIONS_SPEC);
     stmt->setUInt64(0, GetGUIDLow());
     stmt->setUInt8(1, GetActiveTalentGroup());
-    // Always reload, as TrinityCore: a spec with no saved bar starts empty. Skipping the reload kept the previous spec's
-    // buttons on screen without saving them for this spec (they were UNCHANGED), so they vanished at the next login.
-    // The previous spec's bar was saved at the start of this function.
+    // Also without saved buttons: the previous specialization's ones would stay, and buttons placed over them would be updated instead of saved
     _LoadActions(CharacterDatabase.Query(stmt));
 
     SendActionButtons(1);
@@ -37635,6 +37713,15 @@ uint16 Player::getAdventureQuestID()
     return 0;
 }
 
+// a zone of the adventure map to choose: Direct Our Wrath, or the zone in progress done
+bool Player::CanChooseAdventureZone()
+{
+    for (AdventureMapPOIEntry const* entry : sAdventureMapPOIStore)
+        if (entry->Type == 1 && GetSession()->AdventureMapPOIAvailable(entry->ID))
+            return true;
+    return false;
+}
+
 void Player::setAdventureQuestID(uint16 questID)
 {
     Quest const* quest = sQuestDataStore->GetQuestTemplate(questID);
@@ -38642,8 +38729,8 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
     if (!playerChoice)
         return;
 
-//    if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE, choiceId)))
-//        return;
+    if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE, choiceId)))
+        return;
 
     auto locale = GetSession()->GetSessionDbLocaleIndex();
     auto playerChoiceLocale = locale != DEFAULT_LOCALE ? sObjectMgr->GetPlayerChoiceLocale(choiceId) : nullptr;
@@ -38663,9 +38750,10 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
     {
         auto const& playerChoiceResponseTemplate = playerChoice->Responses[i];
 
-//        if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, playerChoiceResponseTemplate.ResponseId)))
-//            continue;
-//
+        if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, playerChoiceResponseTemplate.ResponseId)))
+            continue;
+
+        // a response is not hidden because its reward is already owned (no such rule on TrinityCore)
 //        if (playerChoiceResponseTemplate.Reward)
 //        {
 //            bool rewardNotNeed = false;
@@ -38842,6 +38930,28 @@ std::tuple<uint32, uint32> Player::GetWorldQuestBonusTreeMod(WorldQuest const* w
 
     uint32 needLevel = (uint32(currentItemLevel / 5) * 5) + BonusLevel; // round to 5
     return std::make_tuple(modTreeID, needLevel);
+}
+
+// The dungeon world quests follow the dungeons of the open tier: the heroic reward below its item level,
+// the mythic one beyond. The PvP ones take the common rule until PvP seasons follow the tiers.
+uint32 Player::GetWorldQuestRewardItemLevel(WorldQuest const* wq)
+{
+    uint32 needLevel = std::get<1>(GetWorldQuestBonusTreeMod(wq));
+    if (!wq || !wq->worldQuest)
+        return needLevel;
+
+    switch (wq->worldQuest->QuestInfoID)
+    {
+        case QUEST_INFO_DUNGEON_WORLD_QUEST:
+        {
+            uint32 const heroic = sWorld->getIntConfig(CONFIG_ITEMLEVEL_DUNGEON_HEROIC);
+            return GetAverageItemLevelTotal(false) < float(heroic) ? heroic : sWorld->getIntConfig(CONFIG_ITEMLEVEL_DUNGEON_MYTHIC);
+        }
+        case QUEST_INFO_PVP_WORLD_QUEST:
+            return needLevel;
+        default:
+            return wq->worldQuest->MinItemLevel ? wq->worldQuest->MinItemLevel : needLevel;
+    }
 }
 
 void Player::ResetWorldQuest(uint32 QuestID)

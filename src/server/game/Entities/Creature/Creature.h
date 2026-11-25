@@ -530,6 +530,8 @@ typedef std::map<uint32, time_t> CreatureSpellCooldowns;
 
 // max different by z coordinate for creature aggro reaction
 #define CREATURE_Z_ATTACK_RANGE 3
+// a world boss keeps its fight up to this distance from its home, instead of ThreatRadius
+float const WORLD_BOSS_COMBAT_RADIUS = 120.0f;
 
 #define MAX_VENDOR_ITEMS 150                                // Limitation in 4.x.x item count in SMSG_VENDOR_INVENTORY
 
@@ -593,6 +595,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
 
         ///// TODO RENAME THIS!!!!!
         bool isCanTrainingOf(Player* player, bool msg) const;
+        bool OpensAdventureMap() const;
         bool isCanInteractWithBattleMaster(Player* player, bool msg) const;
         bool isCanTrainingAndResetTalentsOf(Player* player) const;
         bool canCreatureAttack(Unit const* victim, bool force = true) const;
@@ -663,6 +666,10 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         uint8 GetCurrentEquipmentId() const { return m_equipmentId; }
         void SetCurrentEquipmentId(uint8 id) { m_equipmentId = id; }
         float GetSpellDamageMod(int32 Rank);
+        // spells keep their flat values of old: a creature raised far above the level they were made for scales them
+        // from that level up to the one it fights the target at (effects with a scaling coefficient already follow the level)
+        float GetSpellDamageScale(WorldObject const* target, SpellInfo const* spellInfo, SpellEffIndex effIndex) const;
+        void SetSpellBaseLevel(uint8 level) { m_spellBaseLevel = level; }
 
         VendorItemData const* GetVendorItems() const;
         uint32 GetVendorItemCurrentCount(VendorItem const* vItem);
@@ -838,6 +845,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         static float _GetDamageMod(int32 Rank);
 
         float m_SightDistance, m_CombatDistance;
+        uint8 m_spellBaseLevel = 0;
 
         void FarTeleportTo(Map* map, float X, float Y, float Z, float O);
 
@@ -845,6 +853,8 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         uint32 GetBossId() const { return bossid; }
         uint8 GetMobDifficulty() const { return m_difficulty; }
         uint32 GetPlayerCount() const { return m_playerCount; }
+        // extra health of a personal creature fought by several players, outside instances
+        float GetPersonalHealthMod() const { return m_personalHealthMod; }
 
         float GetFollowAngle() const override { return m_followAngle; }
         void SetFollowAngle(float angle) { m_followAngle = angle; }
@@ -963,6 +973,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         uint32 bossid;
         uint8 m_difficulty;
         uint32 m_playerCount;
+        float m_personalHealthMod = 1.0f;
         float m_followAngle;
         float m_followDistance = 2.0f;
 

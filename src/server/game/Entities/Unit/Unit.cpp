@@ -190,6 +190,28 @@ _hitMask(hitMask), _spell(spell), _damageInfo(damageInfo), _healInfo(healInfo)
 {
 }
 
+SpellInfo const* ProcEventInfo::GetSpellInfo() const
+{
+    if (_spell)
+        return _spell->GetSpellInfo();
+    if (_damageInfo)
+        return _damageInfo->GetSpellInfo();
+    if (_healInfo)
+        return _healInfo->GetSpellInfo();
+    return nullptr;
+}
+
+SpellSchoolMask ProcEventInfo::GetSchoolMask() const
+{
+    if (_spell)
+        return _spell->GetSpellInfo()->GetSchoolMask();
+    if (_damageInfo)
+        return _damageInfo->GetSchoolMask();
+    if (_healInfo)
+        return _healInfo->GetSchoolMask();
+    return SPELL_SCHOOL_MASK_NONE;
+}
+
 SpellNonMeleeDamage::SpellNonMeleeDamage(Unit* _attacker, Unit* _target, uint32 spellID, uint32 spellXSpellVisualID, uint32 _schoolMask, ObjectGuid castGuid /*= ObjectGuid::Empty*/): damageBeforeHit(0)
 {
     target = _target;
@@ -506,6 +528,8 @@ void Unit::Update(uint32 p_time)
                         if (auto creature = unit->ToCreature())
                         {
                             dist = std::max(creature->GetAttackDistance(this), threatRadius) + creature->m_CombatDistance;
+                            if (creature->isWorldBoss())
+                                dist = std::max(dist, WORLD_BOSS_COMBAT_RADIUS);
                             float threshold = dist + selfSize + creature->GetObjectSize();
                             if (GetExactDistSq(creature) > threshold * threshold || creature->isTrainingDummy())
                                 refManager.deleteReference(creature);
@@ -1182,8 +1206,6 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
 
     if (victim->IsPlayer())
         victim->ToPlayer()->UpdateAchievementCriteria(CRITERIA_TYPE_HIGHEST_HIT_RECEIVED, damage);
-
-    damage /= victim->GetHealthMultiplierForTarget(this);
 
     // a player on a multi-seat mount is a vehicle too, but not a creature
     if (victim->IsCreature() && (!victim->IsControlledByPlayer() || victim->IsVehicle()))
@@ -12782,10 +12804,21 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     float tmpDamage = 0.0f;
 
     // Chaos Bolt - 116858
-    // damage is increased by your critical strike chance
-    if (IsPlayer() && spellProto && (spellProto->Id == 116858 || spellProto->Id == 215279))
+    // damage is increased by your critical strike chance; a Chaos Tear's bolt uses its owner's
+    Unit* chaosBoltSource = nullptr;
+    if (spellProto && (spellProto->Id == 116858 || spellProto->Id == 215279))
     {
-        float crit_chance = GetFloatValue(PLAYER_FIELD_SPELL_CRIT_PERCENTAGE/* + GetFirstSchoolInMask(spellProto->GetSchoolMask())*/);
+        if (IsPlayer())
+            chaosBoltSource = this;
+        else if (spellProto->Id == 215279 && IsCreature())
+            if (Unit* owner = GetOwner())
+                if (owner->IsPlayer())
+                    chaosBoltSource = owner;
+    }
+
+    if (chaosBoltSource)
+    {
+        float crit_chance = chaosBoltSource->GetFloatValue(PLAYER_FIELD_SPELL_CRIT_PERCENTAGE/* + GetFirstSchoolInMask(spellProto->GetSchoolMask())*/);
         int32 modif = victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
         if(modif < -100)
             crit_chance -= 50.0f;
@@ -12807,7 +12840,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
 
     // Pet damage?
     if (IsCreature() && !ToCreature()->isPet())
-        DoneTotalMod *= ToCreature()->GetSpellDamageMod(ToCreature()->GetCreatureTemplate()->Classification);
+        DoneTotalMod *= ToCreature()->GetSpellDamageMod(ToCreature()->GetCreatureTemplate()->Classification) * ToCreature()->GetSpellDamageScale(victim, spellProto, effIndex);
 
     Player* spellModOwner = GetSpellModOwner();
     if (spellModOwner)
@@ -13526,6 +13559,16 @@ bool Unit::isSpellCrit(Unit* victim, SpellInfo const* spellProto, SpellSchoolMas
 					}
 					case SPELLFAMILY_MAGE:
 					{
+						switch (spellProto->Id)
+						{
+							case 194466: // Phoenix's Flames
+							case 224637: // Phoenix's Flames (splash)
+								critChance = 100.0f;
+								return true;
+							default:
+								break;
+						}
+
 						if (victim)
 							if (HasAura(213541) && int32(victim->GetHealthPct()) >= 80) // Mage Initiation PvP Talent
 								crit_chance += 30;
@@ -13587,6 +13630,12 @@ bool Unit::isSpellCrit(Unit* victim, SpellInfo const* spellProto, SpellSchoolMas
                             case 118000: // Dragon Roar is always a critical hit
                                 critChance = 100.0f;
                                 return true;
+                            case 23881: // Bloodthirst - Fresh Meat
+                                if (AuraEffect const* threshold = GetAuraEffect(215568, EFFECT_1))
+                                    if (victim->GetHealthPct() >= float(threshold->GetAmount())) // SimulationCraft 7.3.5: 80% included
+                                        if (AuraEffect const* bonus = GetAuraEffect(215568, EFFECT_0))
+                                            crit_chance += bonus->GetAmount();
+                                break;
                             default:
                                 break;
                         }
@@ -22296,6 +22345,12 @@ void Unit::Kill(Unit* victim, bool durabilityLoss, SpellInfo const* spellProto)
         victim->setDeathState(JUST_DIED);
     }
 
+    // in a quest scenario, a placed creature killed stays dead once its step is over
+    if (Creature* fallen = victim->ToCreature())
+        if (fallen->GetDBTableGUIDLow())
+            if (Scenario* scenario = Scenario::KeepingProgressOn(victim->GetMap()))
+                scenario->RecordDoneSpawn(0, fallen->GetDBTableGUIDLow());
+
     if (Creature* crt = victim->ToCreature())
         if (CreatureAI* ai = crt->AI())
             ai->ComonOnHome();
@@ -22387,6 +22442,12 @@ void Unit::Kill(Unit* victim, bool durabilityLoss, SpellInfo const* spellProto)
             if (Unit* summoner = summon->GetSummoner())
                 if (summoner->ToCreature() && summoner->IsAIEnabled)
                     summoner->ToCreature()->AI()->SummonedCreatureDies(creature, this);
+
+        // The Expendables: a dying Wild Imp inspires the warlock's other demons
+        if (creature->GetEntry() == 55659 || creature->GetEntry() == 99737)
+            if (Unit* imp_owner = creature->GetAnyOwner())
+                if (imp_owner->HasAura(211219))
+                    imp_owner->CastSpell(imp_owner, 211218, true);
 
         // Call instance script.
         if (InstanceScript* script = creature->GetInstanceScript())
@@ -23401,10 +23462,9 @@ float Unit::MeleeSpellMissChance(const Unit* victim, WeaponAttackType attType, u
     else
         missChance -= victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_HIT_CHANCE);
 
-    if (!spellId && haveOffhandWeapon() && !IsInFeralForm())
+    // Focus in Chaos is a boolean rule: its amount is not a hit modifier
+    if (!spellId && haveOffhandWeapon() && !IsInFeralForm() && !HasAuraType(SPELL_AURA_IGNORE_DUAL_WIELD_HIT_PENALTY))
         missChance += 17.0f;
-
-    missChance -= GetTotalAuraModifier(SPELL_AURA_IGNORE_DUAL_WIELD_HIT_PENALTY);
 
     if (IsCreature() && ToCreature()->GetCreatureTemplate()->TypeFlags[0] & CREATURE_TYPEFLAGS_BOSS)
         missChance = 0.0f;
@@ -24361,6 +24421,7 @@ bool Unit::HandleSpellClick(Unit* clicker, int8 seatId)
     bool res = false;
     uint32 spellClickEntry = GetVehicleKit() ? GetVehicleKit()->GetCreatureEntry() : GetEntry();
     SpellClickInfoMapBounds clickPair = sObjectMgr->GetSpellClickInfoMapBounds(spellClickEntry);
+    bool const hasClickSpells = clickPair.first != clickPair.second;
     for (SpellClickInfoContainer::const_iterator itr = clickPair.first; itr != clickPair.second; ++itr)
     {
         //! First check simple relations from clicker to clickee
@@ -24423,8 +24484,10 @@ bool Unit::HandleSpellClick(Unit* clicker, int8 seatId)
         }
     }
 
+    // a click refused by every click spell's requirements or conditions is not one; a script-only clickable
+    // creature (no click spell) still hears of it
     Creature* creature = ToCreature();
-    if (creature && creature->IsAIEnabled)
+    if (creature && creature->IsAIEnabled && (res || !hasClickSpells))
         creature->AI()->OnSpellClick(clicker);
 
     if (Player* player = clicker->ToPlayer())
@@ -25543,6 +25606,10 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
                     if (!target->canSeeSpellClickOn(creature))
                         appendValue &= ~UNIT_NPC_FLAG_SPELLCLICK;
 
+                // a scouting table with no zone to choose: nothing to talk about
+                if (creature && (appendValue & UNIT_NPC_FLAG_GOSSIP) && creature->OpensAdventureMap() && !target->CanChooseAdventureZone())
+                    appendValue &= ~UNIT_NPC_FLAG_GOSSIP;
+
                 if (appendValue & UNIT_NPC_FLAG_TRAINER)
                     if (!creature->isCanTrainingOf(target, false))
                         appendValue &= ~(UNIT_NPC_FLAG_TRAINER | UNIT_NPC_FLAG_TRAINER_CLASS | UNIT_NPC_FLAG_TRAINER_PROFESSION);
@@ -25569,6 +25636,17 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
                             appendValue &= ~UNIT_NPC_FLAG2_SHIPMENT_CRAFTER;
 
                 *data << uint32(appendValue);
+            }
+            // a creature that scales shows each player its health at that player's level, the scale the blows are taken from
+            else if (creature && creature->HasScalableLevels() && index >= UNIT_FIELD_HEALTH && index < UNIT_FIELD_HEALTH + 2)
+            {
+                uint64 const health = GetHealth(target);
+                *data << uint32(index == UNIT_FIELD_HEALTH ? PAIR64_LOPART(health) : PAIR64_HIPART(health));
+            }
+            else if (creature && creature->HasScalableLevels() && index >= UNIT_FIELD_MAX_HEALTH && index < UNIT_FIELD_MAX_HEALTH + 2)
+            {
+                uint64 const maxHealth = GetMaxHealth(target);
+                *data << uint32(index == UNIT_FIELD_MAX_HEALTH ? PAIR64_LOPART(maxHealth) : PAIR64_HIPART(maxHealth));
             }
             else if (index == UNIT_FIELD_AURA_STATE)
             {
@@ -27811,7 +27889,7 @@ uint64 Unit::GetHealth(Unit* victim) const
     if (health > 0.0f && health <= 1.0f)
         return 1;
 
-    return uint64(CalculatePct(scaleStat->healthMax, GetHealthPct()) * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT));
+    return uint64(CalculatePct(scaleStat->healthMax, GetHealthPct()) * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT) * creature->GetPersonalHealthMod());
 }
 
 uint64 Unit::GetMaxHealth(Unit* victim) const
@@ -27828,7 +27906,7 @@ uint64 Unit::GetMaxHealth(Unit* victim) const
     if (!scaleStat)
         return GetMaxHealth();
 
-    return uint64(scaleStat->healthMax * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT));
+    return uint64(scaleStat->healthMax * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT) * creature->GetPersonalHealthMod());
 }
 
 uint32 Unit::GetArmor(Unit* victim) const
@@ -27870,7 +27948,7 @@ void Unit::SetHealthScal(uint64 val, Unit* victim, uint32 spellId)
         return;
     }
 
-    uint64 healthMax = scaleStat->healthMax * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT);
+    uint64 healthMax = scaleStat->healthMax * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT) * creature->GetPersonalHealthMod();
 
     SetHealth(CalculatePct(GetMaxHealth(), 100.f * val / healthMax), spellId);
 }

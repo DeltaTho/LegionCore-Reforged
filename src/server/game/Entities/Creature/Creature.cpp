@@ -28,6 +28,7 @@
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GossipDef.h"
+#include "GossipData.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
@@ -2024,6 +2025,13 @@ void Creature::SelectLevel(const CreatureTemplate* cInfo)
         case CLASS_MAGE:
             SetMaxPower(POWER_MANA, mana);
             SetFullPower(POWER_MANA);
+            break;
+        case CLASS_ROGUE:
+            // Without it energy has no power index on creatures and every energy spell fails CheckPower.
+            // A power type already chosen (vehicle, summon stats, script) is kept: respawns and NPC summons call this again.
+            if (GetPowerType() == POWER_MANA)
+                SetPowerType(POWER_ENERGY);
+            break;
         default: // We don't set max power here, 0 makes power bar hidden
             break;
     }
@@ -2605,9 +2613,17 @@ bool Creature::CanAlwaysSee(WorldObject const* obj) const
     return IsAIEnabled && AI() && AI()->CanSeeAlways(obj);
 }
 
-bool Creature::IsNeverVisible(WorldObject const* /*seer*/) const
+bool Creature::IsNeverVisible(WorldObject const* seer) const
 {
-    return WorldObject::IsNeverVisible();
+    if (WorldObject::IsNeverVisible())
+        return true;
+
+    if (seer && IsAIEnabled)
+        if (Player const* player = seer->ToPlayer())
+            if (CreatureAI const* ai = AI())
+                return ai->IsHiddenFor(player);
+
+    return false;
 }
 
 bool Creature::canStartAttack(Unit const* who, bool force) const
@@ -3390,6 +3406,10 @@ bool Creature::canCreatureAttack(Unit const* victim, bool /*force*/) const
     //Use AttackDistance in distance check if threat radius is lower. This prevents creature bounce in and out of combat every update tick.
     float dist = std::max(GetAttackDistance(victim), sWorld->getFloatConfig(CONFIG_THREAT_RADIUS)) + m_CombatDistance;
 
+    // a world boss fears, knocks and scatters a whole raid across its arena: 60 yards would end the fight
+    if (isWorldBoss())
+        dist = std::max(dist, WORLD_BOSS_COMBAT_RADIUS);
+
     switch (GetEntry())
     {
         //The August Celestials
@@ -3954,6 +3974,20 @@ bool Creature::IsDungeonBoss() const
     return cinfo && (cinfo->flags_extra & (CREATURE_FLAG_EXTRA_DUNGEON_BOSS | CREATURE_FLAG_EXTRA_INSTANCE_BIND));
 }
 
+// the class hall tables (Scouting Map...): their gossip option opens the adventure map
+bool Creature::OpensAdventureMap() const
+{
+    CreatureTemplate const* cinfo = GetCreatureTemplate();
+    if (!cinfo || !cinfo->GossipMenuId)
+        return false;
+
+    GossipMenuItemsMapBounds const bounds = sGossipDataStore->GetGossipMenuItemsMapBounds(cinfo->GossipMenuId);
+    for (auto itr = bounds.first; itr != bounds.second; ++itr)
+        if (itr->second.OptionNpc == GossipOptionNpc::AdventureMap)
+            return true;
+    return false;
+}
+
 bool Creature::IsPersonal() const
 {
     return (GetTrackingQuestID() || isWorldBoss() || (GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_PERSONAL_LOOT || GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_EVENT_NPC)) &&
@@ -4048,6 +4082,19 @@ float Creature::GetBaseDamageForLevel(uint8 level) const
     CreatureTemplate const* cInfo = GetCreatureTemplate();
     CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(level, cInfo->unit_class);
     return stats->GenerateBaseDamage(cInfo);
+}
+
+float Creature::GetSpellDamageScale(WorldObject const* target, SpellInfo const* spellInfo, SpellEffIndex effIndex) const
+{
+    if (!m_spellBaseLevel || !target || !spellInfo)
+        return 1.0f;
+
+    if (SpellEffectInfo const* effect = spellInfo->GetEffect(effIndex))
+        if (effect->Scaling.Coefficient != 0.0f)
+            return 1.0f;
+
+    float const base = GetBaseDamageForLevel(m_spellBaseLevel);
+    return base > 0.0f ? GetBaseDamageForLevel(GetLevelForTarget(target)) / base : 1.0f;
 }
 
 float Creature::GetDamageMultiplierForTarget(WorldObject const* target) const

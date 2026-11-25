@@ -40,6 +40,59 @@
 #include "WorldPacket.h"
 
 class Aura;
+
+// Mastery: Harmony (Restoration): bonus percent from the caster's Restoration heal over time effects on the target.
+// Summons (Efflorescence flower) borrow the mastery of their druid owner.
+float GetDruidHarmonyPct(Unit* source, Unit* target, SpellInfo const* spellInfo)
+{
+    if (!source || !target)
+        return 0.f;
+
+    Unit* druid = source;
+    Aura* harmony = druid->GetAura(77495); // Mastery: Harmony
+    if (!harmony && spellInfo && spellInfo->ClassOptions.SpellClassSet == SPELLFAMILY_DRUID)
+    {
+        druid = source->GetAnyOwner();
+        harmony = druid ? druid->GetAura(77495) : nullptr;
+    }
+    if (!harmony)
+        return 0.f;
+
+    AuraEffect const* perHot = harmony->GetEffect(EFFECT_0);
+    if (!perHot || !perHot->GetAmount())
+        return 0.f;
+
+    uint32 maxCount = 9;
+    if (AuraEffect const* cap = harmony->GetEffect(EFFECT_1))
+        maxCount = cap->GetAmount();
+
+    // Restoration heal over time auras carry bit 0x00400000 of SpellClassMask[3]
+    std::vector<uint32> counted;
+    for (AuraEffect const* eff : target->GetAuraEffectsByType(SPELL_AURA_PERIODIC_HEAL))
+    {
+        SpellInfo const* hotInfo = eff->GetSpellInfo();
+        if (hotInfo->ClassOptions.SpellClassSet != SPELLFAMILY_DRUID || !(hotInfo->ClassOptions.SpellClassMask[3] & 0x00400000))
+            continue;
+
+        if (eff->GetCasterGUID() != druid->GetGUID())
+        {
+            if (!eff->GetCasterGUID().IsCreature())
+                continue;
+            Unit* hotCaster = eff->GetCaster();
+            if (!hotCaster || hotCaster->GetAnyOwner() != druid)
+                continue;
+        }
+
+        if (std::find(counted.begin(), counted.end(), hotInfo->Id) != counted.end())
+            continue;
+
+        counted.push_back(hotInfo->Id);
+        if (counted.size() >= maxCount)
+            break;
+    }
+
+    return perHot->GetAmount() * counted.size();
+}
 //
 // EFFECT HANDLER NOTES
 //
@@ -7202,24 +7255,7 @@ void AuraEffect::HandlePeriodicDummyAuraTick(Unit* target, Unit* caster, SpellEf
                         break;
 
                     float heal = CalculatePct(caster->GetMaxHealth(), m_amount); // hack
-                    if (Aura* aura = caster->GetAura(77495)) // Mastery: Harmony
-                    {
-                        float modDif = 0.f;
-                        uint32 modCount = 0;
-                        uint32 modMaxCount = 9;
-                        if (AuraEffect* eff = aura->GetEffect(EFFECT_0))
-                            modDif = eff->GetAmount();
-                        Unit::AuraEffectList const& mPeriodic = target->GetAuraEffectsByType(SPELL_AURA_PERIODIC_HEAL);
-                        for (Unit::AuraEffectList::const_iterator i = mPeriodic.begin(); i != mPeriodic.end(); ++i)
-                            if ((*i)->GetCasterGUID() == caster->GetGUID())
-                                modCount++;
-
-                        if (modCount >= modMaxCount)
-                            modCount = modMaxCount;
-
-                        if (modCount && modDif)
-                            AddPct(heal, modDif * modCount);
-                    }
+                    AddPct(heal, GetDruidHarmonyPct(caster, target, GetSpellInfo()));
                     caster->CastCustomSpell(caster, 224392, &heal, nullptr, nullptr, true);
                     break;
                 }
@@ -7980,8 +8016,9 @@ void AuraEffect::HandlePeriodicDamageAurasTick(Unit* target, Unit* caster, Spell
 
             if (target->GetHealthPct() <= deathsEmbrace->Effects[EFFECT_1]->BasePoints)
             {
-                int32 bp = CalculatePct((100 - target->GetHealthPct()), deathsEmbrace->Effects[EFFECT_0]->BasePoints);
-                AddPct(damage, bp);
+                // full bonus at 0% health, none at the threshold
+                float const threshold = deathsEmbrace->Effects[EFFECT_1]->BasePoints;
+                AddPct(damage, deathsEmbrace->Effects[EFFECT_0]->BasePoints * (threshold - target->GetHealthPct()) / threshold);
             }
         }
     }
@@ -8199,8 +8236,9 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster, S
 
             if (target->GetHealthPct() <= deathsEmbrace->Effects[EFFECT_1]->BasePoints)
             {
-                int32 bp = CalculatePct((100 - target->GetHealthPct()), deathsEmbrace->Effects[EFFECT_0]->BasePoints);
-                AddPct(damage, bp);
+                // full bonus at 0% health, none at the threshold
+                float const threshold = deathsEmbrace->Effects[EFFECT_1]->BasePoints;
+                AddPct(damage, deathsEmbrace->Effects[EFFECT_0]->BasePoints * (threshold - target->GetHealthPct()) / threshold);
             }
         }
     }
@@ -8407,23 +8445,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster, SpellEf
                 damage = CalculatePct(damage, pct);
             }
 
-            if (Aura* aura = caster->GetAura(77495)) // Mastery: Harmony
-            {
-                float modDif = 0.f;
-                uint32 modCount = 0;
-                uint32 modMaxCount = 9;
-                if (AuraEffect* eff = aura->GetEffect(EFFECT_0))
-                    modDif = eff->GetAmount();
-                Unit::AuraEffectList const& mPeriodic = target->GetAuraEffectsByType(SPELL_AURA_PERIODIC_HEAL);
-                for (Unit::AuraEffectList::const_iterator i = mPeriodic.begin(); i != mPeriodic.end(); ++i)
-                    if ((*i)->GetCasterGUID() == caster->GetGUID())
-                        modCount++;
-
-                if (modCount >= modMaxCount)
-                    modCount = modMaxCount;
-                if (modCount && modDif)
-                    damage += CalculatePct(damage, modDif * modCount);
-            }
+            damage += CalculatePct(damage, GetDruidHarmonyPct(caster, target, m_spellInfo));
         }
 
         switch (m_spellInfo->Id)
@@ -8684,37 +8706,18 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster, Spel
     TC_LOG_INFO("spells", "PeriodicTick: %s energize of %s for %f dmg inflicted by %u",
         GetCasterGUID().ToString().c_str(), target->GetGUID().ToString().c_str(), amount, GetId());
 
-    int32 gain = target->ModifyPower(powerType, amount, true);
+    // runes: each rune made ready adds its own point (Player::RestoreRunes), the power is not energized on top of it
+    int32 gain = 0;
+    if (powerType == POWER_RUNES)
+    {
+        if (Player* runeOwner = target->ToPlayer())
+            gain = runeOwner->RestoreRunes(int32(amount));
+    }
+    else
+        gain = target->ModifyPower(powerType, amount, true);
 
     if (caster)
         target->getHostileRefManager().threatAssist(caster, float(gain) * 0.5f, GetSpellInfo());
-
-    if (powerType == POWER_RUNES)
-    {
-        if(Player* _player = target->ToPlayer())
-        {
-            float runesRestor = amount;
-            // First regene rune with full CD
-            for (int i = 0; i < _player->GetMaxPower(POWER_RUNES) ; i++)
-            {
-                if (_player->GetRuneCooldown(i) == _player->GetRuneBaseCooldown() && runesRestor)
-                {
-                    runesRestor--;
-                    _player->SetRuneCooldown(i, 0);
-                    _player->AddRunePower(i);
-                }
-            }
-            for (int i = 0; i < _player->GetMaxPower(POWER_RUNES) ; i++)
-            {
-                if (_player->GetRuneCooldown(i) && runesRestor)
-                {
-                    runesRestor--;
-                    _player->SetRuneCooldown(i, 0);
-                    _player->AddRunePower(i);
-                }
-            }
-        }
-    }
 }
 
 void AuraEffect::HandlePeriodicPowerBurnAuraTick(Unit* target, Unit* caster, SpellEffIndex effIndex) const

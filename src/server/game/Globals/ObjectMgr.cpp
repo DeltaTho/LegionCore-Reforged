@@ -869,7 +869,9 @@ void ObjectMgr::LoadCreatureTemplates()
         creatureTemplate.AffixState = fields[index++].GetUInt32();
         creatureTemplate.MaxVisible = fields[index++].GetBool();
         creatureTemplate.SandboxScalingID = fields[index++].GetUInt16();
-        creatureTemplate.HealthScalingExpansion = fields[index++].GetUInt32();
+        creatureTemplate.HealthScalingExpansion = fields[index++].GetInt32();
+        // -1 and out-of-range values are handled by CheckCreatureTemplate, after loading: -1 must reach it to set
+        // ExpansionCurrent and lift the levels to the cap (a conversion here would hide it)
         creatureTemplate.VisibilityDistance = fields[index++].GetFloat();
 
         if(creatureTemplate.TypeFlags[0] & CREATURE_TYPEFLAGS_BOSS)
@@ -1661,7 +1663,10 @@ void ObjectMgr::LoadCreatureModelInfo()
         modelInfo.hostileId            = fields[4].GetUInt32();
 
         // Checks
-        if (modelInfo.gender > GENDER_NONE || modelInfo.gender == GENDER_UNKNOWN)
+        // the client data itself leaves some models without gender: not an error of the table
+        if (modelInfo.gender == GENDER_UNKNOWN)
+            modelInfo.gender = GENDER_MALE;
+        else if (modelInfo.gender > GENDER_NONE)
         {
             TC_LOG_ERROR("sql.sql", "Table `creature_model_info` has wrong gender (%u) for display id (%u).", uint32(modelInfo.gender), displayId);
             modelInfo.gender = GENDER_MALE;
@@ -2173,6 +2178,12 @@ void ObjectMgr::LoadCreatures()
         {
             if (!mapEntry || !mapEntry->IsDungeon())
                 TC_LOG_ERROR("sql.sql", "Table `creature` have creature (GUID: " UI64FMTD " Entry: %u) with `creature_template`.`flags_extra` including CREATURE_FLAG_EXTRA_INSTANCE_BIND but creature are not in instance.", guid, data.id);
+        }
+
+        if (data.movementType >= MAX_DB_MOTION_TYPE)
+        {
+            TC_LOG_ERROR("sql.sql", "Table `creature` have creature (GUID: " UI64FMTD " Entry: %u) with wrong `MovementType` (%u), set to idle (0).", guid, data.id, uint32(data.movementType));
+            data.movementType = IDLE_MOTION_TYPE;
         }
 
         if (data.spawndist < 0.0f)
@@ -7827,8 +7838,9 @@ void ObjectMgr::LoadScenarioData()
 
             uint8 i = 0;
             uint32 ScenarioID = fields[i++].GetUInt32();
-            ScenarioData& data = _scenarioData[ScenarioID];
-            data.MapID = fields[i++].GetUInt32();
+            uint32 MapID = fields[i++].GetUInt32();
+            ScenarioData& data = _scenarioData[(uint64(MapID) << 32) | ScenarioID];
+            data.MapID = MapID;
             data.DifficultyID = fields[i++].GetUInt32();
             data.Team = fields[i++].GetUInt32();
             data.Class = fields[i++].GetUInt32();

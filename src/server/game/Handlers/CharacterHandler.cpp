@@ -652,6 +652,7 @@ void WorldSession::HandleLoadScreenOpcode(WorldPackets::Character::LoadingScreen
 
             player->SendInitialPacketsAfterAddToMap(true);
             player->CastPendingCreateSpells();
+            sScriptMgr->OnPlayerLoadingScreenEnd(player);
         }
         m_playerLoading.Clear();
     }
@@ -1124,6 +1125,9 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder const& holder)
         // Recruit-A-Friend: an invitation waiting for an answer is easy to miss, so it is
         // announced in chat. Sent last so it lands after the login flood.
         SendRafInviteNotification();
+
+        // a delivery quest saved with a counter the bags no longer match is set right
+        player->UpdateQuestItemObjectives();
 
         sScriptMgr->OnPlayerLogin(player, firstLogin);
         player->SetChangeMap(false);

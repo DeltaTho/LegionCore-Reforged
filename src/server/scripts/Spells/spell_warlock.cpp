@@ -1,19 +1,14 @@
-/*
- * Copyright (C) 2008-2012 TrinityCore <http://www.trinitycore.org/>
- *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by the
- * Free Software Foundation; either version 2 of the License, or (at your
- * option) any later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
- * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
- * more details.
- *
- * You should have received a copy of the GNU General Public License along
- * with this program. If not, see <http://www.gnu.org/licenses/>.
- */
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///      Based on TrinityCore code       ///
+///   Copyright 2008-2012 TrinityCore    ///
+///   <http://www.trinitycore.org/>      ///
+///                                      ///
+////////////////////////////////////////////
 
 /*
  * Scripts for spells with SPELLFAMILY_WARLOCK and SPELLFAMILY_GENERIC spells used by warlock players.
@@ -202,6 +197,11 @@ class spell_warl_demonic_circle_summon : public SpellScriptLoader
             }
         };
 
+        SpellScript* GetSpellScript() const override
+        {
+            return new spell_warl_demonic_circle_summon_SpellScript();
+        }
+
         AuraScript* GetAuraScript() const override
         {
             return new spell_warl_demonic_circle_summon_AuraScript();
@@ -314,11 +314,18 @@ class spell_warl_unstable_affliction : public SpellScriptLoader
                     }
                 }
 
-                AuraEffect* aurEff = caster->GetAuraEffect(199257, EFFECT_0); // Fatal Echoes
-                if (!aurEff || !roll_chance_i(aurEff->GetAmount()))
+                // Fatal Echoes only restores the affliction when it runs out, never on dispel or death;
+                // Deadwind Harvester doubles the artifact trait.
+                AuraEffect* aurEff = caster->GetAuraEffect(199257, EFFECT_0);
+                if (!aurEff || GetTargetApplication()->GetRemoveMode() != AURA_REMOVE_BY_EXPIRE)
                     return;
 
-                caster->CastSpell(target, GetSpellInfo()->Id, true);
+                float chance = aurEff->GetAmount();
+                if (caster->HasAura(216708))
+                    chance *= 2.0f;
+
+                if (roll_chance_f(chance))
+                    caster->CastSpell(target, GetSpellInfo()->Id, true);
             }
 
             void Register() override
@@ -382,16 +389,21 @@ class spell_warl_searing_bolts : public AuraScript
 {
     PrepareAuraScript(spell_warl_searing_bolts);
 
-    void OnTick(AuraEffect const* /*aurEff*/)
+    void OnTick(AuraEffect const* aurEff)
     {
         if (Unit* sum = GetUnitOwner())
         {
             if (Unit* warlock = sum->GetOwner())
             {
                 if (Unit* target = sum->GetTargetUnit())
-                    sum->CastSpell(target, 243050, true, nullptr, nullptr, warlock->GetGUID());
+                    if (target->IsAlive() && warlock->IsValidAttackTarget(target))
+                        sum->CastSpell(target, 243050, true, nullptr, nullptr, warlock->GetGUID());
             }
         }
+
+        // The rift fires exactly twenty bolts but its summon lives longer for the visual.
+        if (aurEff->GetTickNumber() >= 20)
+            GetAura()->Remove();
     }
 
     void Register() override
@@ -509,6 +521,49 @@ class spell_warl_seed_of_corruption_dota : public SpellScriptLoader
         }
 };
 
+// Seed of Corruption - 27243
+// The client spell targets every enemy around the primary target; Sow the Seeds (196226) caps it at 1 + N targets.
+class spell_warl_sow_the_seeds : public SpellScript
+{
+    PrepareSpellScript(spell_warl_sow_the_seeds);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // Both area effects must end up on the same units, so the choice is made once per cast.
+        if (!_selected)
+        {
+            _selected = true;
+            uint32 maxExtra = 0;
+            if (Aura const* sowTheSeeds = GetCaster()->GetAura(196226))
+                if (AuraEffect const* eff = sowTheSeeds->GetEffect(EFFECT_0))
+                    maxExtra = uint32(std::max(0.0f, eff->GetAmount()));
+
+            for (WorldObject* target : targets)
+            {
+                if (target == GetExplTargetUnit())
+                    _chosen.insert(target->GetGUID());
+                else if (maxExtra)
+                {
+                    _chosen.insert(target->GetGUID());
+                    --maxExtra;
+                }
+            }
+        }
+
+        targets.remove_if([this](WorldObject* target) { return _chosen.find(target->GetGUID()) == _chosen.end(); });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_warl_sow_the_seeds::FilterTargets, EFFECT_1, TARGET_UNIT_DEST_AREA_ENEMY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_warl_sow_the_seeds::FilterTargets, EFFECT_2, TARGET_UNIT_DEST_AREA_ENEMY);
+    }
+
+private:
+    bool _selected = false;
+    std::set<ObjectGuid> _chosen;
+};
+
 // 113942 - Demonic Gateway Debuf
 class spell_warl_demonic_gateway : public SpellScriptLoader
 {
@@ -567,7 +622,7 @@ class spell_warl_demonic_gateway_cast : public SpellScriptLoader
                 if(Unit* caster = GetCaster())
                 {
                     Position const* pos = GetExplTargetDest();
-                    float delta_z = fabs(pos->GetPositionZ()) - fabs(caster->GetPositionZ());
+                    float delta_z = pos->GetPositionZ() - caster->GetPositionZ();
                     if(delta_z > 2.7f || delta_z < -2.7f)
                         return SPELL_FAILED_NOT_HERE;
 
@@ -990,7 +1045,7 @@ class spell_warl_immolate : public SpellScriptLoader
             void Register() override
             {
                 OnEffectApply += AuraEffectApplyFn(spell_warl_immolate_AuraScript::OnApplyOrRemove, EFFECT_0, SPELL_AURA_PERIODIC_DAMAGE, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
-                OnEffectRemove += AuraEffectRemoveFn(spell_warl_immolate_AuraScript::OnApplyOrRemove, EFFECT_0, SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
+                OnEffectRemove += AuraEffectRemoveFn(spell_warl_immolate_AuraScript::OnApplyOrRemove, EFFECT_0, SPELL_AURA_PERIODIC_DAMAGE, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
             }
         };
 
@@ -2058,7 +2113,7 @@ class spell_warl_drain_soul : public SpellScriptLoader
                                             if (!minDur || minDur > aura->GetDuration())
                                             {
                                                 unstable = aura;
-                                                minDur = aura->GetDuration() + durBonus;
+                                                minDur = aura->GetDuration();
                                             }
                                         }
                                     }
@@ -2441,6 +2496,7 @@ void AddSC_warlock_spell_scripts()
     new spell_warl_demonic_circle_teleport();
     new spell_warl_unstable_affliction();
     new spell_warl_seed_of_corruption_dota();
+    RegisterSpellScript(spell_warl_sow_the_seeds);
     new spell_warl_demonic_gateway();
     new spell_warl_demonic_gateway_cast();
     new spell_warl_demonic_gateway_duration();
