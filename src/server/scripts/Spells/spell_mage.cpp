@@ -811,7 +811,10 @@ class spell_mage_arcane_blast : public SpellScriptLoader
                 if (!caster)
                     return;
 
-                caster->CastSpell(caster, GetSpellInfo()->Effects[1]->TriggerSpell, true);
+                // A MoP leftover: there effect 1 triggered Arcane Charge (36032). In 7.3.5 effect 1 is an energize of arcane
+                // charges with no trigger spell, so without this check every Arcane Blast hit cast spell 0
+                if (uint32 triggerSpell = GetSpellInfo()->Effects[1]->TriggerSpell)
+                    caster->CastSpell(caster, triggerSpell, true);
             }
 
             void Register() override
