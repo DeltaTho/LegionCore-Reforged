@@ -22,9 +22,10 @@
 
 namespace
 {
-    // AzerothCore's wander path check (RandomMovementGenerator.cpp:176-205 in AC, 168-205 in MoP 5.4.8): no leg may climb
-    // more than 2 yards or be steeper than about 25 degrees (2.15 yards across for each yard up), and each leg must be in
-    // line of sight 2 yards above the points. A leg that starts or ends in water is left to a creature that can swim.
+    // AzerothCore's wander path check (RandomMovementGenerator.cpp:176-205 in AC, 168-205 in MoP 5.4.8): no leg may rise
+    // or drop more than 2 yards or be steeper than about 25 degrees either way (2.15 yards across for each yard up or down),
+    // and each leg must be in line of sight 2 yards above the points. A leg that starts or ends in the water (not above it,
+    // as on a bridge or a dock) is left to a creature that can swim.
     bool IsWanderPathWalkable(Creature const& owner, Movement::PointsArray const& path)
     {
         if (path.size() < 2)
@@ -32,12 +33,21 @@ namespace
 
         Map const* map = owner.GetMap();
         bool const canSwim = owner.CanSwim();
+        auto inWater = [map](G3D::Vector3 const& point)
+        {
+            return (map->getLiquidStatus(point.x, point.y, point.z, MAP_ALL_LIQUIDS) & (LIQUID_MAP_IN_WATER | LIQUID_MAP_UNDER_WATER)) != 0;
+        };
+
+        bool fromInWater = canSwim && inWater(path[0]);
         for (size_t i = 1; i < path.size(); ++i)
         {
             G3D::Vector3 const& from = path[i - 1];
             G3D::Vector3 const& to = path[i];
 
-            if (canSwim && (map->IsInWater(from.x, from.y, from.z) || map->IsInWater(to.x, to.y, to.z)))
+            bool const toInWater = canSwim && inWater(to);
+            bool const swimLeg = fromInWater || toInWater;
+            fromInWater = toInWater;
+            if (swimLeg)
                 continue;
 
             float const distDiff = std::sqrt((from.x - to.x) * (from.x - to.x) + (from.y - to.y) * (from.y - to.y));
@@ -88,6 +98,7 @@ void RandomMovementGenerator<Creature>::DoInitialize(Creature& owner)
     _wanderSteps = urand(2, 10);
 
     _timer.Reset(0);
+    _rejectedPaths = 0;
     _path = nullptr;
 
     if (!owner.IsAlive() || owner.isDead(true) || !owner.CanFreeMove())
@@ -235,12 +246,21 @@ void RandomMovementGenerator<Creature>::SetRandomLocation(Creature& owner)
 
         // A destination picked on an eave drew a path straight up the wall: Rot Hide Mongrels walked onto the farmhouse
         // roof at Garren's Haunt (Tirisfal). Turn such a path down and try another point, as for a path not found.
-        // A flyer may climb.
+        // A flyer may climb. A creature on a steep slope or among stairs may fail every pick: after a few in a row it takes
+        // the usual pause between wanders instead of building a path every half second.
         if (!owner.CanFly() && !IsWanderPathWalkable(owner, _path->GetPath()))
         {
-            _timer.Reset(500);
+            if (++_rejectedPaths >= 5)
+            {
+                _rejectedPaths = 0;
+                _timer.Reset(urand(4, 10) * IN_MILLISECONDS);
+            }
+            else
+                _timer.Reset(500);
             return;
         }
+
+        _rejectedPaths = 0;
     }
 
     bool walk = true;
