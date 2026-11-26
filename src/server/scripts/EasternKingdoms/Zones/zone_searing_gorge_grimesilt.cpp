@@ -329,7 +329,7 @@ static bool IsDinwhiskerOut(Map* map)
 // What the player sees (sourced: Wowhead comments of 27964 / 47271, 2010-11-24 [+184] [+131], 2011-01-11 [+13], 2012-12-28, and
 // the wiki's quest notes; Legion's own sniffed text row 47271 group 3 has the arrival yell 141 ms after he appears): after about
 // a dozen Dark Iron Footmen and Excavators die he rides in on his black ram (mount 2784, both TDBs) from the west end yelling
-// "What in hell's name is going on out here?" and circles the dig counter-clockwise (waypoint_data 4727100, on his Wowhead pins;
+// "What in hell's name is going on out here?" and circles the dig counter-clockwise (waypoint_data_script 4727100, on his Wowhead pins;
 // Legion's waypoint movement keeps his home where he walks, so a pull anywhere on the loop does not leash him back to the west
 // end, and after an evade the loop resumes from the idle slot); when attacked he yells "So you're the ones causing all that
 // ruckus!" (once per arrival), charges and uses Battle Shout, his two spells (Legion's creature_template_spell, which the generic
