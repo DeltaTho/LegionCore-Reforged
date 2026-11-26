@@ -609,6 +609,20 @@ void PathGenerator::BuildPolyPath(G3D::Vector3 const& startPos, G3D::Vector3 con
 
     AddFarFromPolyFlags(startFarFromPoly, endFarFromPoly);
 
+    // A partial path stops on the last poly it reached, but FindSmoothPath (a one-poly path) and the short-path case in
+    // BuildPointPath put the raw destination after it: a Rot Hide Mongrel wandering towards the roof of the Garren's Haunt
+    // farmhouse (a navmesh island) walked from the ground straight up onto it. End such a path on the last poly it reached.
+    // A forced destination is put back by BuildPointPath anyway, so its callers keep the destination they gave.
+    if (_pathPolyRefs[_polyLength - 1] != endPoly && !_forceDestination)
+    {
+        float closestPoint[VERTEX_SIZE];
+        if (dtStatusSucceed(_navMeshQuery->closestPointOnPoly(_pathPolyRefs[_polyLength - 1], endPoint, closestPoint, nullptr)))
+        {
+            dtVcopy(endPoint, closestPoint);
+            SetActualEndPosition(G3D::Vector3(endPoint[2], endPoint[0], endPoint[1]));
+        }
+    }
+
     // generate the point-path out of our up-to-date poly-path
     BuildPointPath(startPoint, endPoint);
 }

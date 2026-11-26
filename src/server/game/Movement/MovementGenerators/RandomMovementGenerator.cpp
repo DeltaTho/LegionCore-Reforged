@@ -20,6 +20,39 @@
 #include "PathGenerator.h"
 #include "Util.h"
 
+namespace
+{
+    // AzerothCore's wander path check (RandomMovementGenerator.cpp:176-205 in AC, 168-205 in MoP 5.4.8): no leg may climb
+    // more than 2 yards or be steeper than about 25 degrees (2.15 yards across for each yard up), and each leg must be in
+    // line of sight 2 yards above the points. A leg that starts or ends in water is left to a creature that can swim.
+    bool IsWanderPathWalkable(Creature const& owner, Movement::PointsArray const& path)
+    {
+        if (path.size() < 2)
+            return false;
+
+        Map const* map = owner.GetMap();
+        bool const canSwim = owner.CanSwim();
+        for (size_t i = 1; i < path.size(); ++i)
+        {
+            G3D::Vector3 const& from = path[i - 1];
+            G3D::Vector3 const& to = path[i];
+
+            if (canSwim && (map->IsInWater(from.x, from.y, from.z) || map->IsInWater(to.x, to.y, to.z)))
+                continue;
+
+            float const distDiff = std::sqrt((from.x - to.x) * (from.x - to.x) + (from.y - to.y) * (from.y - to.y));
+            float const zDiff = std::fabs(from.z - to.z);
+            if (zDiff > 2.0f || (zDiff > 0.001f && distDiff / zDiff < 2.15f))
+                return false;
+
+            if (!map->isInLineOfSight(from.x, from.y, from.z + 2.0f, to.x, to.y, to.z + 2.0f, owner.GetPhases(), VMAP::ModelIgnoreFlags::Nothing))
+                return false;
+        }
+
+        return true;
+    }
+}
+
 template<class T>
 void RandomMovementGenerator<T>::Pause(uint32) { }
 
@@ -195,6 +228,15 @@ void RandomMovementGenerator<Creature>::SetRandomLocation(Creature& owner)
         bool result = _path->CalculatePath(position.GetPositionX(), position.GetPositionY(), position.GetPositionZ());
         if (!result || (_path->GetPathType() & PATHFIND_NOPATH)
             || (_path->GetPathType() & PATHFIND_SHORTCUT))
+        {
+            _timer.Reset(500);
+            return;
+        }
+
+        // A destination picked on an eave drew a path straight up the wall: Rot Hide Mongrels walked onto the farmhouse
+        // roof at Garren's Haunt (Tirisfal). Turn such a path down and try another point, as for a path not found.
+        // A flyer may climb.
+        if (!owner.CanFly() && !IsWanderPathWalkable(owner, _path->GetPath()))
         {
             _timer.Reset(500);
             return;
