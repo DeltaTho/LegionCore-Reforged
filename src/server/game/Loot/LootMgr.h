@@ -367,6 +367,7 @@ struct TC_GAME_API Loot
     bool _isLegendaryLoot = false;
     bool _isEventLoot = false;
     bool _specCheck = true;
+    bool _inZoneLoot = false;                               // set while zone_loot_template (and its references) is processed
     bool _noRegister = false;                               // local loot never looked up by guid
     float rateLegendary;
     uint32 dungeonEncounterID = 0;

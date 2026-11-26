@@ -280,6 +280,16 @@ LootStoreItem::LootStoreItem(uint32 _itemid, uint32 _currencyid, uint32 _referen
 
 // Checks if the entry (quest, non-quest, reference) takes it's chance (at loot generation)
 // RATE_DROP_ITEMS is no longer used for all types of entries
+// zone loot is one pool for a whole zone (Tirisfal's holds Cataclysm level-80 greys from its level-80+ NPCs),
+// so an item is only handed to a player who has the level to use it, outdoors too
+static bool CanGetZoneLootItem(Player const* lootOwner, ItemTemplate const* proto, bool specCheck)
+{
+    if (proto->GetBaseRequiredLevel() > int32(lootOwner->getLevel()))
+        return false;
+
+    return lootOwner->CanGetItemForLoot(proto, specCheck);
+}
+
 bool LootStoreItem::Roll(bool rate, bool isDungeon /* = false*/, bool isZoneLoot) const
 {
     TC_LOG_DEBUG("loot", "LootStoreItem::Roll chance %f rate %u mincount %i type %i itemid %u", chance, rate, mincount, type, itemid);
@@ -1076,7 +1086,12 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
             worldTab->ProcessWorld(*this, store.IsRatesAllowed());
 
         if (LootTemplate const* zoneTab = LootTemplates_Zone.GetLootFor(lootOwner->GetCurrentZoneID()))
+        {
+            // the zone rows are all references: the flag carries the zone-loot item filter into them
+            _inZoneLoot = true;
             zoneTab->Process(*this, store.IsRatesAllowed());
+            _inZoneLoot = false;
+        }
     }
 
     if (personal)
@@ -2289,8 +2304,8 @@ void LootTemplate::LootGroup::Process(Loot& loot, LootTemplate const* tab) const
 
             if (ItemTemplate const* _proto = sObjectMgr->GetItemTemplate(item->itemid))
             {
-                if (tab->_isZoneLoot)
-                    if(!lootOwner->CanGetItemForLoot(_proto, loot._specCheck))
+                if (tab->_isZoneLoot || loot._inZoneLoot)
+                    if (!CanGetZoneLootItem(lootOwner, _proto, loot._specCheck))
                         duplicate = true;
 
                 uint8 _item_counter = 0;
@@ -2887,8 +2902,9 @@ void LootTemplate::Process(Loot& loot, bool rate, uint8 groupId) const
         {
             if (ItemTemplate const* _proto = sObjectMgr->GetItemTemplate(i->itemid))
             {
-                if (_isZoneLoot)
-                    if(!lootOwner->CanGetItemForLoot(_proto, loot._specCheck))
+                // a reference row's Item is only a key (zone_loot_template 940 -> reference 94085), not the dropped item
+                if ((_isZoneLoot || loot._inZoneLoot) && !i->reference)
+                    if (!CanGetZoneLootItem(lootOwner, _proto, loot._specCheck))
                         continue;
 
                 // the same item at most once if equippable, three times otherwise (the old loop never applied it)
