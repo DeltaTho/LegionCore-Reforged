@@ -25637,17 +25637,9 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
 
                 *data << uint32(appendValue);
             }
-            // a creature that scales shows each player its health at that player's level, the scale the blows are taken from
-            else if (creature && creature->HasScalableLevels() && index >= UNIT_FIELD_HEALTH && index < UNIT_FIELD_HEALTH + 2)
-            {
-                uint64 const health = GetHealth(target);
-                *data << uint32(index == UNIT_FIELD_HEALTH ? PAIR64_LOPART(health) : PAIR64_HIPART(health));
-            }
-            else if (creature && creature->HasScalableLevels() && index >= UNIT_FIELD_MAX_HEALTH && index < UNIT_FIELD_MAX_HEALTH + 2)
-            {
-                uint64 const maxHealth = GetMaxHealth(target);
-                *data << uint32(index == UNIT_FIELD_MAX_HEALTH ? PAIR64_LOPART(maxHealth) : PAIR64_HIPART(maxHealth));
-            }
+            // a scaled creature's health and max health go out unscaled, the same for every viewer: the 7.3.5 client scales them
+            // to the viewer's level itself (NpcTotalHp), so a per-player scaled value was scaled twice (a level-8 Rot Hide Mongrel
+            // showed 5,353 instead of ~1,446 to a level-18 player)
             else if (index == UNIT_FIELD_AURA_STATE)
             {
                 // Check per caster aura states to not enable using a spell in client if specified aura is not by target
