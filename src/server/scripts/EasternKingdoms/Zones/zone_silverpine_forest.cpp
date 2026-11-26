@@ -209,11 +209,25 @@ struct npc_silverpine_grand_executor_mortuus : public ScriptedAI
         }
     }
 
+    void JustDied(Unit* /*killer*/) override
+    {
+        // A dead creature's AI does not update: end the scene so the summons don't stand frozen
+        EndScene();
+    }
+
     void UpdateAI(uint32 diff) override
     {
-        if (!_eventInProgress)
-            return;
+        if (_eventInProgress)
+            UpdateScene(diff);
 
+        // Mortuus still fights back (and evades) if something attacks him, as he did under SmartAI
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    void UpdateScene(uint32 diff)
+    {
         _events.Update(diff);
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -418,7 +432,6 @@ struct npc_silverpine_grand_executor_mortuus : public ScriptedAI
         }
     }
 
-private:
     void StartScene()
     {
         if (_eventInProgress)
