@@ -1,6 +1,6 @@
 -- Creature flees follow MoP (mop_world) as the authority, after a playtest report that many creatures flee when wounded
 -- without the emote, and many should not flee at all. Research note: internal notes flee-mop-authority.md.
--- * MoP has the creature but no flee: the flee-for-assist row is deleted (199 rows, of which the ones marked [inert] belong to
+-- * MoP has the creature but no flee: the flee-for-assist row is deleted (198 rows, plus Scourge Deathspeaker's doubled row; of which the ones marked [inert] belong to
 --   creatures that are not SmartAI in Legion and never ran; deleted as cleanup). Exceptions kept: Vile Fin Tadpole (quest), Wayward
 --   Plainstrider (quest "Unbidden Visitors" is about making them flee), creatures with a sniffed Legion flee text, and three
 --   creatures MoP has no AI for that Cataclysm flees (Slimeshell Makrura, Crown Lackey, Crazed Digger).
@@ -8,7 +8,7 @@
 --   withEmote 1 on top of it, or a separate "Say Text at 15% HP" row for the same group, showed "attempts to run away in fear!"
 --   two or three times. Those flees get withEmote 0 (41) and the extra Talk rows go (53, including the ones of
 --   creatures whose flee is deleted, which would otherwise emote without fleeing).
--- * Flees MoP has that still ran silently get withEmote 1 (13, plus Scourge Deathspeaker's doubled row below).
+-- * Flees MoP (or, for Slimeshell Makrura, Cataclysm) has that still ran silently get withEmote 1 (13, plus Scourge Deathspeaker's doubled row below).
 -- * The Black Knight's 10 s joust flee loses the emote again (it is no wounded flee), Riverpaw Runt stops emoting on pull.
 -- * 54 generated creature_text rows for broadcast text 1150 (comment "combat Flee") had Type 2, which this core sends as
 --   CHAT_MSG_PARTY instead of a monster emote; they become Type 16 like the sniffed rows.
@@ -199,7 +199,7 @@ DELETE FROM `smart_scripts` WHERE `source_type` = 0 AND `action_type` = 25 AND (
 (38032, 17), -- 38032 Crown Sprayer: MoP has no SmartAI for it and no other core (Cata/AC) flees it [inert: not SmartAI in Legion, cleanup only]
 (38575, 3), -- 38575 Oomlot Tribesman: MoP SmartAI for this creature has no flee
 (39142, 4), -- 39142 Darkblade Cyn: MoP SmartAI for this creature has no flee
-(40069, 17), -- 40069 Horde Poacher: MoP runs it from C++ (npc_feralas_horde_poacher) without a flee [inert: not SmartAI in Legion, cleanup only]
+(40069, 17), -- 40069 Horde Poacher: MoP runs it from C++ (npc_feralas_horde_poacher), which scripts its own 30% run, not a flee-for-help [inert: not SmartAI in Legion, cleanup only]
 (41302, 2), -- 41302 Galak Mauler: MoP SmartAI for this creature has no flee [inert: not SmartAI in Legion, cleanup only]
 (41305, 11), -- 41305 Galak Stormer: MoP SmartAI for this creature has no flee [inert: not SmartAI in Legion, cleanup only]
 (41306, 17), -- 41306 Galak Wrangler: MoP SmartAI for this creature has no flee [inert: not SmartAI in Legion, cleanup only]
@@ -354,3 +354,8 @@ UPDATE `smart_scripts` SET `action_param1` = 1 WHERE `entryorguid` = 97 AND `sou
 -- Scourge Deathspeaker (27615): two id 14 flee rows at 15% (one with the emote, one silent linking to a Talk 0 the creature has
 -- no text for), so it fled twice; MoP has only the flee with the emote, so the silent row and its empty Talk go
 DELETE FROM `smart_scripts` WHERE `entryorguid` = 27615 AND `source_type` = 0 AND ((`id` = 14 AND `link` = 15 AND `action_type` = 25) OR (`id` = 15 AND `event_type` = 61 AND `action_type` = 1));
+
+-- Generated "combat Flee" texts (not sniffed) of SmartAI creatures whose flee is deleted above: dead data while they stay
+-- SmartAI, but the core AggressorAI would flee them again through them if they ever lost their AIName.
+DELETE FROM `creature_text` WHERE `BroadcastTextID` = 1150 AND `comment` = 'combat Flee' AND `CreatureID` IN
+(5649, 7372, 9098, 11322, 11323, 27117, 27202, 31145, 31832, 41500, 45264, 46952, 47152);
