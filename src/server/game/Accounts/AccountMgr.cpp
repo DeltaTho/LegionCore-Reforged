@@ -25,7 +25,7 @@ namespace AccountMgr
 
 AccountOpResult CreateAccount(std::string username, std::string password, bool async)
 {
-    if (utf8length(username) > MAX_EMAIL_STR)
+    if (utf8length(username) > MAX_ACCOUNT_STR)
         return AccountOpResult::AOR_NAME_TOO_LONG;          // username's too long
 
     if (utf8length(password) > MAX_PASS_STR)

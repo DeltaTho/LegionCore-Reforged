@@ -28,6 +28,7 @@ enum class AccountOpResult : uint8
 
 #define MAX_PASS_STR 16
 #define MAX_EMAIL_STR 320
+#define MAX_ACCOUNT_STR 255   // account.username is varchar(255)
 
 namespace AccountMgr
 {

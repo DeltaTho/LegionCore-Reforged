@@ -149,7 +149,7 @@ bool LoginRESTService::Start(Trinity::Asio::IoContext* ioContext)
     input->set_input_id("account_name");
     input->set_type("text");
     input->set_label("Account Name"); // a plain account name or an e-mail style one
-    input->set_max_length(320);
+    input->set_max_length(255); // account.username is varchar(255)
 
     input = _formInputs.add_inputs();
     input->set_input_id("password");
