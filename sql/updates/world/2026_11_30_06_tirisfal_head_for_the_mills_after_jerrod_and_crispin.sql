@@ -1,0 +1,14 @@
+-- Tirisfal Glades: Apothecary Jerrod offers Head for the Mills only after Off the Scales and Planting the Seed of Fear
+-- Head for the Mills (25031), the breadcrumb from Apothecary Jerrod (38977) to Coleman Farthing, had no requirement in Legion
+-- (quest_template_addon 0/0/0, only the breadcrumb condition 19/0/25031 QUEST_NONE 25003), so Jerrod offered it at once, before
+-- his own Doom Weed / Off the Scales and Apprentice Crispin's Planting the Seed of Fear. Retail Wowhead quest=25031 comments:
+-- 2016-09-10 "As of today you need to do the quests of [npc=38978] to get this quest" (Apprentice Crispin) and 2022-09-03 "To get
+-- this you must first complete [quest=24995] and [quest=24999] (Graverobbers and Maggot Eye are not needed)". Both TDBs (Cataclysm
+-- Classic 4.4.2 and retail 12.1.0) have it as: 24995 and 24999 NextQuestID 25031, ExclusiveGroup -24995. In Legion's core,
+-- QuestDataStore adds 24995 and 24999 to 25031's prevQuests and Player::SatisfyQuestPreviousQuest requires every quest of the negative
+-- group rewarded; SatisfyQuestExclusiveGroup ignores groups <= 0, so 24995 and 24999 stay available together. MoP (mop_world) has no
+-- gate either (24995 0, 24999 no addon row); not followed, Wowhead and both TDBs agree.
+-- The rest of the Coleman chain is already blizzlike and is not touched (25003 open, 25004/25029 after 25003, 25005 after both).
+-- 24999's own PrevQuestID 24994 (both TDBs) is not added: no Wowhead source for it.
+-- Overwrites Legion's quest_template_addon NextQuestID 0 -> 25031 and ExclusiveGroup 0 -> -24995 of 24995 and 24999.
+UPDATE `quest_template_addon` SET `NextQuestID` = 25031, `ExclusiveGroup` = -24995 WHERE `ID` IN (24995, 24999);
