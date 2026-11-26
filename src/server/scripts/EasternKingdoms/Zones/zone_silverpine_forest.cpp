@@ -52,6 +52,435 @@ static std::list<Creature*> GetOwnedCreatures(Unit* owner, uint32 entry, float r
 }
 
 /*######
+## Forsaken High Command: The Warchief Cometh (26965)
+######*/
+
+enum TheWarchiefCometh
+{
+    QUEST_THE_WARCHIEF_COMETH                   = 26965,
+
+    NPC_SYLVANAS_COMETH                         = 44365,
+    NPC_AGATHA_COMETH                           = 44608,
+    NPC_FALLEN_HUMAN_MALE_COMETH                = 44592,
+    NPC_FALLEN_HUMAN_FEMALE_COMETH              = 44593,
+    NPC_PORTAL_FROM_ORGRIMMAR                   = 44630,
+    NPC_GARROSH_HELLSCREAM_COMETH               = 44629,
+    NPC_HIGH_WARLORD_CROMUSH_COMETH             = 44640,
+    NPC_HELLSCREAMS_ELITE_COMETH                = 44636,
+
+    SPELL_AIR_REVENANT_ENTRANCE                 = 55761,
+    SPELL_SIMPLE_TELEPORT                       = 12980,
+
+    // Legion's own SmartAI rows on Agatha (data 2 2 -> action list 4460800: she flies over the fallen humans, casts Raise
+    // Forsaken and they get up as Forsaken troopers via data 3 3) and on the fallen humans (data 4 4: despawn, to respawn
+    // lying dead again)
+    DATA_AGATHA_RAISE_FORSAKEN                  = 2,
+    DATA_FALLEN_HUMAN_DESPAWN                   = 4,
+
+    EVENT_COMETH_SUMMON_PORTALS                 = 1,
+    EVENT_COMETH_SUMMON_GARROSH                 = 2,
+    EVENT_COMETH_AGATHA_RAISE                   = 3,
+    // The scene steps follow each other from EVENT_COMETH_STEP up to EVENT_COMETH_STEP + 27
+    EVENT_COMETH_STEP                           = 10,
+
+    TALK_SYLVANAS_COMETH_0                      = 0,
+    TALK_SYLVANAS_COMETH_1                      = 1,
+    TALK_SYLVANAS_COMETH_2                      = 2,
+    TALK_SYLVANAS_COMETH_3                      = 3,
+    TALK_SYLVANAS_COMETH_4                      = 4,
+    TALK_SYLVANAS_COMETH_5                      = 5,
+    TALK_SYLVANAS_COMETH_6                      = 6,
+    TALK_SYLVANAS_COMETH_7                      = 7,
+    TALK_SYLVANAS_COMETH_8                      = 8,
+    TALK_SYLVANAS_COMETH_9                      = 9,
+    TALK_SYLVANAS_COMETH_10                     = 10,
+    TALK_GARROSH_COMETH_0                       = 0,
+    TALK_GARROSH_COMETH_1                       = 1,
+    TALK_GARROSH_COMETH_2                       = 2,
+    TALK_GARROSH_COMETH_3                       = 3,
+    TALK_GARROSH_COMETH_4                       = 4,
+    TALK_GARROSH_COMETH_5                       = 5,
+    TALK_GARROSH_COMETH_6                       = 6,
+    TALK_GARROSH_COMETH_7                       = 7,
+    TALK_GARROSH_COMETH_8                       = 8,
+    TALK_CROMUSH_COMETH_0                       = 0,
+    TALK_CROMUSH_COMETH_1                       = 1,
+
+    POINT_GARROSH_JUMP                          = 1,
+    POINT_GARROSH_LEAVE                         = 2,
+
+    ANIMKIT_COMETH_GENERAL                      = 609,
+    ANIMKIT_SYLVANAS_COMETH_1                   = 595,
+    ANIMKIT_SYLVANAS_COMETH_2                   = 606,
+    ANIMKIT_GARROSH_COMETH_1                    = 662,
+    ANIMKIT_GARROSH_COMETH_2                    = 595
+};
+
+uint32 const WarchiefComethSummonDuration       = 5 * MINUTE * IN_MILLISECONDS;
+float const WarchiefComethCreditRange           = 40.0f;
+
+Position const OrgrimmarPortalPos[3] =
+{
+    { 1358.62f, 1054.72f, 53.1200f, 0.0f },
+    { 1393.27f, 1021.20f, 53.2225f, 0.0f },
+    { 1404.71f, 1063.73f, 60.5617f, 0.0f }
+};
+
+Position const HellscreamElitePos[16] =
+{
+    { 1387.90f, 1029.71f, 53.21853f, 2.827433f },
+    { 1389.79f, 1024.51f, 53.20833f, 2.827433f },
+    { 1388.05f, 1026.91f, 53.20833f, 2.827433f },
+    { 1388.16f, 1020.88f, 53.25523f, 2.827433f },
+    { 1385.79f, 1025.99f, 53.22593f, 2.827433f },
+    { 1386.69f, 1023.26f, 53.24393f, 2.827433f },
+    { 1384.33f, 1022.04f, 53.28123f, 2.827433f },
+    { 1391.10f, 1027.73f, 53.20483f, 2.827433f },
+
+    { 1359.10f, 1046.55f, 52.97053f, 5.253441f },
+    { 1360.89f, 1051.81f, 53.19793f, 5.253441f },
+    { 1360.75f, 1048.84f, 53.12893f, 5.253441f },
+    { 1364.43f, 1053.62f, 53.29343f, 5.253441f },
+    { 1363.08f, 1048.15f, 53.22223f, 5.253441f },
+    { 1364.08f, 1050.84f, 53.29163f, 5.253441f },
+    { 1366.69f, 1050.31f, 53.34203f, 5.253441f },
+    { 1357.85f, 1050.12f, 52.99823f, 5.253441f }
+};
+
+Position const GarroshComethPos                 = { 1402.45f, 1061.62f, 60.56173f, 3.926991f };
+Position const GarroshComethJumpPos             = { 1378.65f, 1044.23f, 53.8389f, 5.51524f };
+// The end of his sniffed walk out (MoP waypoint_data 446290), beside the western portal
+Position const GarroshComethLeavePos            = { 1365.23f, 1058.61f, 53.0524f };
+Position const CromushComethPos                 = { 1404.71f, 1063.73f, 60.5617f, 2.827433f };
+
+// 44615 - Grand Executor Mortuus
+// Accepting The Warchief Cometh plays the scene: portals from Orgrimmar open, Garrosh and his elites come through, he argues with
+// Sylvanas while Agatha raises the fallen humans, and at his last line everyone nearby on the quest gets its credit. Talking to him
+// again while the quest is incomplete plays it again (for a player who accepted it while it ran, or walked away). Ported from MoP
+// (npc_silverpine_grand_executor_mortuus, after TrinityCore); Agatha's raise stays Legion's own SmartAI (data 2 2 on her). Unlike
+// MoP every step goes on when one of its actors is gone, so the credit always comes.
+struct npc_silverpine_grand_executor_mortuus : public ScriptedAI
+{
+    npc_silverpine_grand_executor_mortuus(Creature* creature) : ScriptedAI(creature), _summons(me), _eventInProgress(false) { }
+
+    void sQuestAccept(Player* /*player*/, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_THE_WARCHIEF_COMETH)
+            StartScene();
+    }
+
+    // Also fires when the player opens his quest window (QuestHandler calls sGossipHello there too)
+    void sGossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_THE_WARCHIEF_COMETH) == QUEST_STATUS_INCOMPLETE)
+            StartScene();
+    }
+
+    void Reset() override
+    {
+        EndScene();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        _summons.Summon(summon);
+        summon->SetReactState(REACT_PASSIVE);
+
+        switch (summon->GetEntry())
+        {
+            case NPC_PORTAL_FROM_ORGRIMMAR:
+                summon->CastSpell(summon, SPELL_AIR_REVENANT_ENTRANCE, false);
+                break;
+            case NPC_GARROSH_HELLSCREAM_COMETH:
+                _garroshGUID = summon->GetGUID();
+                summon->CastSpell(summon, SPELL_SIMPLE_TELEPORT, false);
+                break;
+            case NPC_HELLSCREAMS_ELITE_COMETH:
+                summon->CastSpell(summon, SPELL_SIMPLE_TELEPORT, false);
+                break;
+            case NPC_HIGH_WARLORD_CROMUSH_COMETH:
+                // The scene's Cromush offers nothing (44640 is also the camp's Cromush, quest giver of 28089); his own SmartAI
+                // (just summoned) walks him down to his post (waypoints 45612)
+                _cromushGUID = summon->GetGUID();
+                summon->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER | UNIT_NPC_FLAG_GOSSIP);
+                break;
+            default:
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_eventInProgress)
+            return;
+
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            Creature* sylvanas = ObjectAccessor::GetCreature(*me, _sylvanasGUID);
+            Creature* agatha = ObjectAccessor::GetCreature(*me, _agathaGUID);
+            Creature* garrosh = ObjectAccessor::GetCreature(*me, _garroshGUID);
+            Creature* cromush = ObjectAccessor::GetCreature(*me, _cromushGUID);
+
+            switch (eventId)
+            {
+                case EVENT_COMETH_SUMMON_PORTALS:
+                    for (Position const& pos : OrgrimmarPortalPos)
+                        me->SummonCreature(NPC_PORTAL_FROM_ORGRIMMAR, pos, TEMPSUMMON_TIMED_DESPAWN, WarchiefComethSummonDuration);
+                    break;
+                case EVENT_COMETH_SUMMON_GARROSH:
+                    for (Position const& pos : HellscreamElitePos)
+                        me->SummonCreature(NPC_HELLSCREAMS_ELITE_COMETH, pos, TEMPSUMMON_TIMED_DESPAWN, WarchiefComethSummonDuration);
+                    me->SummonCreature(NPC_GARROSH_HELLSCREAM_COMETH, GarroshComethPos, TEMPSUMMON_TIMED_DESPAWN, WarchiefComethSummonDuration);
+                    me->SummonCreature(NPC_HIGH_WARLORD_CROMUSH_COMETH, CromushComethPos, TEMPSUMMON_TIMED_DESPAWN, WarchiefComethSummonDuration);
+                    break;
+                case EVENT_COMETH_STEP:
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_0);
+                    NextStep(eventId, 4500);
+                    break;
+                case EVENT_COMETH_STEP + 1:
+                    if (sylvanas)
+                        sylvanas->SetFacingTo(0.808979f);
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_1);
+                    NextStep(eventId, 3500);
+                    break;
+                case EVENT_COMETH_STEP + 2:
+                    if (garrosh)
+                        garrosh->GetMotionMaster()->MoveJump(GarroshComethJumpPos, 15.595897f, 15.595897f, POINT_GARROSH_JUMP);
+                    NextStep(eventId, 2500);
+                    break;
+                case EVENT_COMETH_STEP + 3:
+                    if (sylvanas)
+                        sylvanas->SetFacingTo(3.924652f);
+                    NextStep(eventId, 1000);
+                    break;
+                case EVENT_COMETH_STEP + 4:
+                    if (garrosh)
+                    {
+                        if (sylvanas)
+                            garrosh->SetFacingToObject(sylvanas);
+                        garrosh->PlayOneShotAnimKit(ANIMKIT_GARROSH_COMETH_1);
+                    }
+                    Say(garrosh, TALK_GARROSH_COMETH_0);
+                    NextStep(eventId, 12000);
+                    break;
+                case EVENT_COMETH_STEP + 5:
+                    if (garrosh)
+                        garrosh->SetFacingTo(3.9444442f);
+                    Say(garrosh, TALK_GARROSH_COMETH_1);
+                    NextStep(eventId, 7000);
+                    break;
+                case EVENT_COMETH_STEP + 6:
+                    if (sylvanas)
+                        sylvanas->SetFacingTo(2.4260077f);
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_2);
+                    NextStep(eventId, 5000);
+                    break;
+                case EVENT_COMETH_STEP + 7:
+                    if (sylvanas)
+                    {
+                        sylvanas->SetFacingTo(3.7350047f);
+                        sylvanas->PlayOneShotAnimKit(ANIMKIT_SYLVANAS_COMETH_1);
+                    }
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_3);
+                    NextStep(eventId, 16000);
+                    break;
+                case EVENT_COMETH_STEP + 8:
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_4);
+                    NextStep(eventId, 4000);
+                    break;
+                case EVENT_COMETH_STEP + 9:
+                    Say(garrosh, TALK_GARROSH_COMETH_2);
+                    NextStep(eventId, 3000);
+                    break;
+                case EVENT_COMETH_STEP + 10:
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_5);
+                    NextStep(eventId, 6000);
+                    break;
+                case EVENT_COMETH_STEP + 11:
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_6);
+                    NextStep(eventId, 6000);
+                    break;
+                case EVENT_COMETH_STEP + 12:
+                    if (sylvanas)
+                        sylvanas->PlayOneShotAnimKit(ANIMKIT_SYLVANAS_COMETH_2);
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_7);
+                    NextStep(eventId, 9000);
+                    break;
+                case EVENT_COMETH_STEP + 13:
+                    // "Agatha, show the Warchief!"
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_8);
+                    _events.ScheduleEvent(EVENT_COMETH_AGATHA_RAISE, 3000);
+                    break;
+                case EVENT_COMETH_AGATHA_RAISE:
+                    if (agatha && agatha->IsAIEnabled)
+                        agatha->AI()->SetData(DATA_AGATHA_RAISE_FORSAKEN, DATA_AGATHA_RAISE_FORSAKEN);
+                    // Her action list takes about 15 s until the raised humans have turned into Forsaken
+                    _events.ScheduleEvent(EVENT_COMETH_STEP + 14, 17000);
+                    break;
+                case EVENT_COMETH_STEP + 14:
+                    // "ABBERATION!"
+                    Say(cromush, TALK_CROMUSH_COMETH_0);
+                    NextStep(eventId, 3500);
+                    break;
+                case EVENT_COMETH_STEP + 15:
+                    if (garrosh)
+                        garrosh->PlayOneShotAnimKit(ANIMKIT_COMETH_GENERAL);
+                    Say(garrosh, TALK_GARROSH_COMETH_3);
+                    NextStep(eventId, 13000);
+                    break;
+                case EVENT_COMETH_STEP + 16:
+                    if (sylvanas)
+                        sylvanas->PlayOneShotAnimKit(ANIMKIT_COMETH_GENERAL);
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_9);
+                    NextStep(eventId, 10000);
+                    break;
+                case EVENT_COMETH_STEP + 17:
+                    Say(garrosh, TALK_GARROSH_COMETH_4);
+                    NextStep(eventId, 6000);
+                    break;
+                case EVENT_COMETH_STEP + 18:
+                    Say(garrosh, TALK_GARROSH_COMETH_5);
+                    NextStep(eventId, 6000);
+                    break;
+                case EVENT_COMETH_STEP + 19:
+                    Say(sylvanas, TALK_SYLVANAS_COMETH_10);
+                    NextStep(eventId, 5000);
+                    break;
+                case EVENT_COMETH_STEP + 20:
+                    if (garrosh)
+                        garrosh->SetFacingTo(5.51524f);
+                    Say(garrosh, TALK_GARROSH_COMETH_6);
+                    NextStep(eventId, 4500);
+                    break;
+                case EVENT_COMETH_STEP + 21:
+                    if (garrosh && cromush)
+                        garrosh->SetFacingToObject(cromush);
+                    NextStep(eventId, 500);
+                    break;
+                case EVENT_COMETH_STEP + 22:
+                    if (garrosh)
+                        garrosh->PlayOneShotAnimKit(ANIMKIT_GARROSH_COMETH_2);
+                    Say(garrosh, TALK_GARROSH_COMETH_7);
+                    NextStep(eventId, 14000);
+                    break;
+                case EVENT_COMETH_STEP + 23:
+                    Say(cromush, TALK_CROMUSH_COMETH_1);
+                    if (cromush && garrosh)
+                        cromush->SetFacingToObject(garrosh);
+                    NextStep(eventId, 2500);
+                    break;
+                case EVENT_COMETH_STEP + 24:
+                    if (garrosh)
+                    {
+                        garrosh->SetFacingTo(5.6199603f);
+                        garrosh->PlayOneShotAnimKit(ANIMKIT_GARROSH_COMETH_2);
+                    }
+                    Say(garrosh, TALK_GARROSH_COMETH_8);
+                    NextStep(eventId, 8500);
+                    break;
+                case EVENT_COMETH_STEP + 25:
+                    // MoP: Garrosh casts Welcome to Silverpine Credit (83384, kill credit 44629 to the area); given directly here
+                    CreditPlayersNearby();
+                    if (garrosh)
+                    {
+                        garrosh->SetWalk(true);
+                        garrosh->GetMotionMaster()->MovePoint(POINT_GARROSH_LEAVE, GarroshComethLeavePos);
+                    }
+                    // The raised Forsaken go; the fallen humans come back lying dead (their own SmartAI, data 4 4)
+                    if (sylvanas)
+                    {
+                        for (uint32 entry : { NPC_FALLEN_HUMAN_MALE_COMETH, NPC_FALLEN_HUMAN_FEMALE_COMETH })
+                        {
+                            std::list<Creature*> fallenHumans;
+                            sylvanas->GetCreatureListWithEntryInGrid(fallenHumans, entry, 30.0f);
+                            for (Creature* fallenHuman : fallenHumans)
+                                if (fallenHuman->IsAIEnabled)
+                                    fallenHuman->AI()->SetData(DATA_FALLEN_HUMAN_DESPAWN, DATA_FALLEN_HUMAN_DESPAWN);
+                        }
+                    }
+                    NextStep(eventId, 9000);
+                    break;
+                case EVENT_COMETH_STEP + 26:
+                    for (ObjectGuid const& summonGUID : _summons)
+                        if (Creature* summon = ObjectAccessor::GetCreature(*me, summonGUID))
+                            if (summon->GetEntry() != NPC_PORTAL_FROM_ORGRIMMAR)
+                                summon->CastSpell(summon, SPELL_SIMPLE_TELEPORT, false);
+                    NextStep(eventId, 500);
+                    break;
+                case EVENT_COMETH_STEP + 27:
+                    EndScene();
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    void StartScene()
+    {
+        if (_eventInProgress)
+            return;
+
+        // Sylvanas and Agatha are in phase mask 0x3, Mortuus in 0x1: they share 0x1, so he finds them
+        Creature* sylvanas = me->FindNearestCreature(NPC_SYLVANAS_COMETH, 30.0f);
+        Creature* agatha = me->FindNearestCreature(NPC_AGATHA_COMETH, 50.0f);
+        if (!sylvanas)
+            return;
+
+        _eventInProgress = true;
+        _sylvanasGUID = sylvanas->GetGUID();
+        _agathaGUID = agatha ? agatha->GetGUID() : ObjectGuid::Empty;
+
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_COMETH_STEP, 1000);
+        _events.ScheduleEvent(EVENT_COMETH_SUMMON_PORTALS, 4000);
+        _events.ScheduleEvent(EVENT_COMETH_SUMMON_GARROSH, 7500);
+    }
+
+    void EndScene()
+    {
+        _events.Reset();
+        _summons.DespawnAll();
+        _garroshGUID.Clear();
+        _cromushGUID.Clear();
+        _sylvanasGUID.Clear();
+        _agathaGUID.Clear();
+        _eventInProgress = false;
+    }
+
+    void NextStep(uint32 eventId, uint32 delay)
+    {
+        _events.ScheduleEvent(eventId + 1, delay);
+    }
+
+    static void Say(Creature* speaker, uint8 group)
+    {
+        if (speaker && speaker->IsAIEnabled)
+            speaker->AI()->Talk(group);
+    }
+
+    void CreditPlayersNearby()
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, WarchiefComethCreditRange);
+        for (Player* player : players)
+            if (player->IsAlive() && player->GetQuestStatus(QUEST_THE_WARCHIEF_COMETH) == QUEST_STATUS_INCOMPLETE)
+                player->KilledMonsterCredit(NPC_GARROSH_HELLSCREAM_COMETH);
+    }
+
+    EventMap _events;
+    SummonList _summons;
+    ObjectGuid _sylvanasGUID;
+    ObjectGuid _agathaGUID;
+    ObjectGuid _garroshGUID;
+    ObjectGuid _cromushGUID;
+    bool _eventInProgress;
+};
+
+/*######
 ## Forsaken High Command: Iterating Upon Success (26998)
 ######*/
 
@@ -2509,8 +2938,8 @@ enum ToForsakenForwardCommand
 Position const ForwardCommandSepulcherPos = { 505.193f, 1574.03f, 132.098f };
 
 // 44365 - Lady Sylvanas Windrunner (Forsaken High Command and the Sepulcher)
-// Legion's own SmartAI rows play The Warchief Cometh through her (Grand Executor Mortuus sets her data): this AI derives from SmartAI
-// and passes every hook on to those rows first (the template keeps AIName SmartAI, which SmartScript::IsSmart checks).
+// The Warchief Cometh is played by Grand Executor Mortuus' script, which only makes her talk and turn. This AI derives from SmartAI
+// and passes every hook on to her SmartAI rows first (the template keeps AIName SmartAI, which SmartScript::IsSmart checks).
 // At Forsaken High Command she takes the player to the Sepulcher on accepting Lordaeron, and again when spoken to while the ride
 // is unfinished (the player left the horse, died or logged out). At the Sepulcher her option (menu 11823, shown while To Forsaken
 // Forward Command is in the log) calls Arthura, Flight of the Val'kyr. Rise, Forsaken's Agatha comes from Bond of the Val'kyr's
@@ -2814,6 +3243,7 @@ private:
 void AddSC_silverpine_forest()
 {
     // Forsaken High Command
+    RegisterCreatureAI(npc_silverpine_grand_executor_mortuus);
     RegisterCreatureAI(npc_silverpine_forsaken_bat);
     RegisterSpellScript(spell_silverpine_go_home);
 
