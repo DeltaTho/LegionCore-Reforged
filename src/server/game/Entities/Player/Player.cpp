@@ -100,6 +100,7 @@
 #include "ScenePackets.h"
 #include "ScriptsData.h"
 #include "SkillDiscovery.h"
+#include "SmartScriptMgr.h"
 #include "SocialMgr.h"
 #include "SpectatorAddon.h"
 #include "Spell.h"
@@ -18306,7 +18307,7 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
     }
 }
 
-void Player::SendPreparedGossip(WorldObject* source)
+void Player::SendPreparedGossip(WorldObject* source, bool singleQuestShortcut /*= true*/)
 {
     if (!source)
         return;
@@ -18316,7 +18317,7 @@ void Player::SendPreparedGossip(WorldObject* source)
         // only use quest menu with one quest, otherwise use gossip menu
         if (PlayerTalkClass->GetGossipMenu().Empty() && PlayerTalkClass->GetQuestMenu().GetMenuItemCount() == 1)
         {
-            SendPreparedQuest(source);
+            SendPreparedQuest(source, singleQuestShortcut);
             return;
         }
     }
@@ -18686,14 +18687,18 @@ void Player::PrepareQuestMenu(ObjectGuid guid)
     }
 }
 
-void Player::SendPreparedQuest(WorldObject* source)
+void Player::SendPreparedQuest(WorldObject* source, bool singleQuestShortcut /*= true*/)
 {
     QuestMenu& questMenu = PlayerTalkClass->GetQuestMenu();
     if (questMenu.Empty())
         return;
 
+    // The single-quest shortcut below opens the lone quest's page at once: it accepts an auto-accept quest, and a completed
+    // quest (or a turn-in quest) whose objectives need no items goes straight to its reward page. When the menu comes back on
+    // its own after a reward (SendQuestGiverMenuAfterReward, singleQuestShortcut false) neither may happen without a click, so
+    // the quest is sent as a one-line quest list; picking it there works as before (HandleQuestGiverQueryQuest).
     // single element case
-    if (questMenu.GetMenuItemCount() == 1)
+    if (singleQuestShortcut && questMenu.GetMenuItemCount() == 1)
     {
         QuestMenuItem const& qmi0 = questMenu.GetItem(0);
         uint32 questId = qmi0.QuestId;
@@ -18741,6 +18746,126 @@ void Player::SendPreparedQuest(WorldObject* source)
     }
 
     PlayerTalkClass->SendQuestGiverQuestList(BroadcastTextID, source->GetGUID());
+}
+
+// The prepared menu has a gossip option, or a quest the player can take or hand in. A quest still in progress alone does not
+// count: its progress page is no offer, and a click on the giver remains the way to see it.
+bool Player::PreparedMenuOffersSomething()
+{
+    if (!PlayerTalkClass->GetGossipMenu().Empty())
+        return true;
+
+    QuestMenu& questMenu = PlayerTalkClass->GetQuestMenu();
+    for (uint8 i = 0; i < questMenu.GetMenuItemCount(); ++i)
+        if (GetQuestStatus(questMenu.GetItem(i).QuestId) != QUEST_STATUS_INCOMPLETE)
+            return true;
+
+    return false;
+}
+
+// The giver's own SmartAI handles gossip hello (event 64). Looked up as SmartScript::GetScript does: the spawn's guid rows,
+// else the entry rows.
+static bool HasSmartGossipHello(WorldObject const* source, std::string const& aiName, uint64 dbGuid, SmartScriptType type)
+{
+    if (aiName != "SmartAI" && aiName != "SmartGameObjectAI")
+        return false;
+
+    SmartAIEventList events;
+    if (dbGuid)
+        events = sSmartScriptMgr->GetScript(-static_cast<int64>(dbGuid), type);
+    if (events.empty())
+        events = sSmartScriptMgr->GetScript(static_cast<int64>(source->GetEntry()), type);
+
+    for (SmartScriptHolder const& e : events)
+        if (e.GetEventType() == SMART_EVENT_GOSSIP_HELLO)
+            return true;
+
+    return false;
+}
+
+// After "Complete Quest" the window goes back to the giver's dialogue when it still has anything to offer: quests this player
+// can take or hand in, or gossip options. That is the menu a fresh click on the giver would show, sent through the same script
+// and DB path as that click. With nothing to offer the window stays closed (QuestGiverQuestComplete, sent without its
+// LaunchGossip/LaunchQuest bits, already closed it). Only called from HandleQuestGiverChooseReward, and only when neither a
+// follow-up quest nor a reward script sent anything to the window, so scripted rewards and RewardQuest's other callers never
+// get here. The reopened menu never accepts a quest or jumps to a quest page by itself: SendPreparedGossip/SendPreparedQuest
+// run without the single-quest shortcut, so one remaining quest comes back as a one-line quest list.
+void Player::SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest const* rewardedQuest)
+{
+    // "Gossip on Quest Completion - Suppress Gossip": Blizzard flagged these turn-ins to end without the giver's dialogue,
+    // mostly because a scene or phase change follows.
+    if (rewardedQuest->FlagsEx & QUEST_FLAGS_EX_SUPPRESS_GOSSIP_COMPLETE)
+        return;
+
+    // still there and usable: a reward hook may have despawned it or taken its flags
+    Creature* creature = nullptr;
+    GameObject* go = nullptr;
+    WorldObject* source = nullptr;
+    uint32 menuId = 0;
+    bool scripted = false;  // a C++ script or the SmartAI may build the menu itself, which the DB probe below cannot see
+    if (questGiverGuid.IsAnyTypeCreature())
+    {
+        creature = GetNPCIfCanInteractWith(questGiverGuid, UNIT_NPC_FLAG_NONE);
+        if (creature)
+        {
+            source = creature;
+            menuId = creature->GetCreatureTemplate()->GossipMenuId;
+            scripted = creature->GetScriptId() != 0
+                || HasSmartGossipHello(creature, creature->GetAIName(), creature->GetDBTableGUIDLow(), SMART_SCRIPT_TYPE_CREATURE);
+        }
+    }
+    else if (questGiverGuid.IsGameObject())
+    {
+        go = GetGameObjectIfCanInteractWith(questGiverGuid, GAMEOBJECT_TYPE_QUESTGIVER);
+        if (go && sConditionMgr->IsPlayerMeetingCondition(this, go->GetGOInfo()->questgiver.conditionID1))
+        {
+            source = go;
+            menuId = go->GetGOInfo()->questgiver.gossipID;
+            scripted = go->GetScriptId() != 0;
+        }
+    }
+
+    if (!source)
+        return;
+
+    // A reward spell may have phased the giver out or hidden it: no dialogue from a copy the client is about to remove. The
+    // interact checks above test neither. (The phase update for the quest itself runs 100 ms later, see RewardQuest.)
+    if (!InSamePhase(source) || !canSeeOrDetect(source))
+        return;
+
+    // Anything to offer in its DB menu with quests, as the click below builds it?
+    bool gossipNpc = creature && creature->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+    PrepareGossipMenu(source, menuId, true);
+    bool offers = PreparedMenuOffersSomething()
+        // a quest flagged to relaunch the gossip on completion reopens it even when only the text is left
+        || (gossipNpc && rewardedQuest->HasFlag(QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE));
+    PlayerTalkClass->ClearMenus();
+    if (!offers && !scripted)
+        return;
+
+    // What a click does: a creature gets HandleGossipHelloOpcode (gossip NPC) or HandleQuestGiverHello (quest-only NPC), which
+    // both run these steps; a quest object CMSG_GAME_OBJ_USE (GameObject::Use, GAMEOBJECT_TYPE_QUESTGIVER). Scripts decide for
+    // themselves; the DB menu only goes out when it offers something.
+    uint32 windowPackets = PlayerTalkClass->GetWindowPacketCount();
+    if (creature)
+    {
+        if (!sScriptMgr->OnGossipHello(this, creature) && offers)
+        {
+            PrepareGossipMenu(creature, menuId, true);
+            SendPreparedGossip(creature, false);
+        }
+
+        creature->AI()->sGossipHello(this);
+    }
+    else if (!sScriptMgr->OnGossipHello(this, go) && !go->AI()->GossipUse(this) && offers)
+    {
+        PrepareGossipMenu(go, menuId, true);
+        SendPreparedGossip(go, false);
+    }
+
+    // A scripted giver whose hello showed nothing: the window stays closed, and the client's gossip state is told so.
+    if (PlayerTalkClass->GetWindowPacketCount() == windowPackets)
+        PlayerTalkClass->SendCloseGossip();
 }
 
 bool Player::IsActiveQuest(uint32 quest_id) const
@@ -21739,21 +21864,20 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP, Object* questGiver, 
     packet.NumSkillUpsReward = quest->RewardSkillPoints;
     packet.HideChatMessage = hideChatMessage;
 
+    // What the quest window does next is decided on the server, so the three window bits stay 0 and the client just closes it:
+    // - LaunchGossip / LaunchQuest make the client send CMSG_GOSSIP_HELLO / CMSG_QUEST_GIVER_HELLO. They were set for every
+    //   gossip or quest giver, so the answer to that hello arrived after the follow-up quest's details (sent by the reward
+    //   handler) and replaced them with the giver's menu, or opened the lone follow-up a second time; it also drew the menu over
+    //   any window a reward script opened, and reopened a giver with nothing left as a bare text page.
+    // - UseQuestReward keeps the window for a follow-up quest, but the reward handler only knows after the reward scripts
+    //   whether one is sent (an OnQuestReward script returning true skips it), and a window kept for details that never come
+    //   hangs on the spent reward page. Closed, the follow-up's details simply open it again.
+    // The reward handler then sends the follow-up quest, or the giver's dialogue when it still offers something
+    // (Player::SendQuestGiverMenuAfterReward, which also honours QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE and
+    // QUEST_FLAGS_EX_SUPPRESS_GOSSIP_COMPLETE), or nothing.
     if (questGiver && questGiver->IsCreature())
-    {
         if (auto giver = questGiver->ToCreature())
-        {
-            if (giver->isGossip())
-                packet.LaunchGossip = true;
-            else if (giver->isQuestGiver())
-                packet.LaunchQuest = true;
-            else if (quest->NextQuestIdChain && !quest->HasFlag(QUEST_FLAGS_AUTOCOMPLETE))
-                if (Quest const* rewardQuest = sQuestDataStore->GetQuestTemplate(quest->NextQuestIdChain))
-                    packet.UseQuestReward = CanTakeQuest(rewardQuest, false);
-
             giver->AI()->OnQuestReward(this, quest);
-        }
-    }
 
     SendDirectMessage(packet.Write());
     

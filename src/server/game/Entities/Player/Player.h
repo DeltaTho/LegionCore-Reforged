@@ -1930,7 +1930,8 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         /*********************************************************/
 
         void PrepareGossipMenu(WorldObject* source, uint32 menuId = 0, bool showQuests = false);
-        void SendPreparedGossip(WorldObject* source);
+        // singleQuestShortcut false: a lone quest is listed instead of opened, accepted or handed in (see SendPreparedQuest)
+        void SendPreparedGossip(WorldObject* source, bool singleQuestShortcut = true);
         void OnGossipSelect(WorldObject* source, uint32 gossipListId, uint32 menuId);
 
         uint32 GetGossipTextId(uint32 menuId, WorldObject* source);
@@ -1950,7 +1951,9 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
 
         void PrepareAreaQuest(uint32 area);
         void PrepareQuestMenu(ObjectGuid guid);
-        void SendPreparedQuest(WorldObject* source);
+        void SendPreparedQuest(WorldObject* source, bool singleQuestShortcut = true);
+        void SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest const* rewardedQuest);
+        bool PreparedMenuOffersSomething();
         bool IsActiveQuest(uint32 quest_id) const;
         Quest const* GetNextQuest(ObjectGuid guid, Quest const* quest);
         bool CanSeeStartQuest(Quest const* quest);

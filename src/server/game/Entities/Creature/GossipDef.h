@@ -218,5 +218,15 @@ public:
     void SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGUID, bool autoLaunched, bool displayPopup, bool isArea = false, uint32 questStartItemId = 0, bool resent = false) const;
     void SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUID, bool autoLaunched, bool resent = false) const;
     void SendQuestGiverRequestItems(Quest const* quest, ObjectGuid npcGUID, bool canComplete, bool autoLaunched) const;
+
+    // Counts the packets that open, change or close the player's gossip/quest window (gossip menu, gossip complete, quest
+    // list, details, request items, offer reward). The quest reward handler compares it before and after RewardQuest and the
+    // reward hooks to tell whether a follow-up quest or a reward script already decided what the window shows. Windows opened
+    // outside PlayerMenu (vendor, taxi, trainer, bank, adventure map, cinematic, QuestGiverInvalidQuest) are not counted: a
+    // reward hook that opens one should also call SendCloseGossip, or the giver's menu is sent after it.
+    uint32 GetWindowPacketCount() const { return _windowPacketCount; }
+
+private:
+    mutable uint32 _windowPacketCount = 0;
 };
 #endif

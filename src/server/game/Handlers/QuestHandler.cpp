@@ -474,6 +474,9 @@ void WorldSession::HandleQuestGiverChooseReward(WorldPackets::Quest::QuestGiverC
 
     if (_player->CanRewardQuest(quest, packet.ItemChoiceID, true))
     {
+        ObjectGuid const giverGuid = object->GetGUID();
+        uint32 const windowPackets = _player->PlayerTalkClass->GetWindowPacketCount();
+
         _player->RewardQuest(quest, packet.ItemChoiceID, object, true);
 
         switch (object->GetTypeId())
@@ -534,6 +537,14 @@ void WorldSession::HandleQuestGiverChooseReward(WorldPackets::Quest::QuestGiverC
 
         // AutoTake system
         _player->PrepareAreaQuest(_player->GetCurrentAreaID());
+
+        // The window after "Complete Quest": a follow-up quest is shown (sent above), else the giver's dialogue comes back if
+        // it has anything left to offer, else it stays closed (QuestGiverQuestComplete closed it, see SendQuestReward). Any
+        // window packet sent since the reward began means the follow-up quest went out or a reward hook (OnQuestReward script,
+        // SmartAI REWARD_QUEST, quest end script, an area quest) opened or closed the window itself: that wins and nothing is
+        // sent over it. Not for the quest-log hand-in (the giver is the player).
+        if (giverGuid != _player->GetGUID() && _player->PlayerTalkClass->GetWindowPacketCount() == windowPackets)
+            _player->SendQuestGiverMenuAfterReward(giverGuid, quest);
     }
     else 
         _player->PlayerTalkClass->SendQuestGiverOfferReward(quest, packet.QuestGiverGUID, true);

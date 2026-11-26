@@ -373,13 +373,19 @@ void PlayerMenu::SendGossipMenu(uint32 titleTextId, ObjectGuid objectGUID) const
     packet.GossipText.resize(count);
 
     if (Player* player = _session->GetPlayer())
+    {
+        ++_windowPacketCount;
         player->SendDirectMessage(packet.Write());
+    }
 }
 
 void PlayerMenu::SendCloseGossip() const
 {
     if (Player* player = _session->GetPlayer())
+    {
+        ++_windowPacketCount;
         player->SendDirectMessage(WorldPackets::NPC::GossipComplete().Write());
+    }
 }
 
 void PlayerMenu::SendPointOfInterest(uint32 poiId) const
@@ -484,6 +490,7 @@ void PlayerMenu::SendQuestGiverQuestList(uint32 BroadcastTextID, ObjectGuid npcG
         }
     }
 
+    ++_windowPacketCount;
     player->SendDirectMessage(questList.Write());
 }
 
@@ -570,6 +577,7 @@ void PlayerMenu::SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGU
         packet.Objectives[i].Type = objs[i].Type;
     }
 
+    ++_windowPacketCount;
     _session->SendPacket(packet.Write());
 
     player->SendDirectMessage(packet.Write());
@@ -812,6 +820,7 @@ void PlayerMenu::SendQuestGiverOfferReward(Quest const* quest, ObjectGuid npcGUI
     packet.PortraitTurnInText = portraitTurnInText;
     packet.PortraitTurnInName = portraitTurnInName;
     packet.QuestPackageID = quest->GetClientPackageID();
+    ++_windowPacketCount;
     player->SendDirectMessage(packet.Write());
 
     // as for the quest details: reward items the client does not know yet are drawn blank until the window is sent again
@@ -920,7 +929,10 @@ void PlayerMenu::SendQuestGiverRequestItems(Quest const* quest, ObjectGuid npcGU
     packet.CompletionText = requestItemsText;
 
     if (Player* player = _session->GetPlayer())
+    {
+        ++_windowPacketCount;
         player->SendDirectMessage(packet.Write());
+    }
 }
 
 uint8 QuestMenu::GetMenuItemCount() const
