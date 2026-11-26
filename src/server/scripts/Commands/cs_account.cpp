@@ -235,12 +235,9 @@ public:
         if (!accountName || !password)
             return false;
 
-        if (!strchr(accountName, '@'))
-        {
-            handler->SendSysMessage(LANG_ACCOUNT_INVALID_BNET_NAME);
-            handler->SetSentErrorMessage(true);
-            return false;
-        }
+        // Plain names (NAME) and e-mail style names (NAME@A.B) are both accepted: the Battle.net login form
+        // sends whatever the player typed, upper-cased, and matches it against account.username as is.
+        // Length and upper-casing are enforced by AccountMgr::CreateAccount.
 
         AccountOpResult result = AccountMgr::CreateAccount(std::string(accountName), std::string(password));
         switch (result)
