@@ -27950,7 +27950,13 @@ void Unit::SetHealthScal(uint64 val, Unit* victim, uint32 spellId)
 
     uint64 healthMax = scaleStat->healthMax * GetModifierValue(UNIT_MOD_HEALTH, TOTAL_PCT) * creature->GetPersonalHealthMod();
 
-    SetHealth(CalculatePct(GetMaxHealth(), 100.f * val / healthMax), spellId);
+    // the scaled pool can be larger than the unit's own (a level 5 mob scaled up to a level 10 player): the few points
+    // left of the scaled pool must not truncate to 0, or the unit stays alive with 0 health - dead to the client, still fighting
+    uint64 health = CalculatePct(GetMaxHealth(), 100.f * val / healthMax);
+    if (val && !health)
+        health = 1;
+
+    SetHealth(health, spellId);
 }
 
 float Unit::getScaleForTarget(int32 delta) const
