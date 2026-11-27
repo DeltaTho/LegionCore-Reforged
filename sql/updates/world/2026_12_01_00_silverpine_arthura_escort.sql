@@ -24,3 +24,6 @@ INSERT INTO `conditions` (`SourceTypeOrReferenceId`, `SourceGroup`, `SourceEntry
 (22, 5, 45312, 0, 1, 28, 0, 27406, 0, 0, 0, 0, '', 'Belmont - Arthura escort again while A Man Named Godfrey is complete'),
 (22, 5, 45312, 0, 2, 9, 0, 27423, 0, 0, 0, 0, '', 'Belmont - Arthura escort again while Resistance is Futile is in progress'),
 (22, 5, 45312, 0, 3, 28, 0, 27423, 0, 0, 0, 0, '', 'Belmont - Arthura escort again while Resistance is Futile is complete');
+-- Review follow-up: cast Summon Belmont on accept triggered too (as rows 1, 3 and 4), so accepting in combat cannot give
+-- an Arthura without Belmont.
+UPDATE `smart_scripts` SET `action_param2` = 2 WHERE `entryorguid` = 45312 AND `source_type` = 0 AND `id` = 0 AND `action_type` = 85 AND `action_param1` = 84944;
