@@ -31,6 +31,7 @@
 #include "QuestData.h"
 #include "CombatAI.h"
 #include "ObjectMgr.h"
+#include "Packets/SpellPackets.h"
 
 // A personal summon of the player (or an actor of the player's scene) of an entry, alive and in reach. Lookups from the
 // player's side find only the player's own: group members can see each other's actors standing on the same spots. (Grid
@@ -532,6 +533,14 @@ enum TheGreatEscape
     EVENT_GREAT_ESCAPE_LAND                     = 9,
     EVENT_GREAT_ESCAPE_CREDIT                   = 10,
     EVENT_GREAT_ESCAPE_LEAVE                    = 11,
+    EVENT_GREAT_ESCAPE_VOLLEY                   = 12,
+    EVENT_GREAT_ESCAPE_HANG_ON                  = 13,
+
+    NPC_WORGEN_BATTLEMAGE_GREAT_ESCAPE          = 45537,
+    // Fireball (85083): Fire, 90 yd range, missile speed 24; in the DB2 among the spells of The Great Escape (85073-85091)
+    SPELL_GREAT_ESCAPE_FIREBALL                 = 85083,
+    SPELL_VISUAL_GREAT_ESCAPE_FIREBALL          = 67,       // SpellXSpellVisual of 85083
+    GREAT_ESCAPE_VOLLEY_CASTERS                 = 3,
 
     TALK_ARTHURA_WHAT_ABOUT_YOU                 = 0,
     TALK_ARTHURA_FAREWELL                       = 1,
@@ -580,6 +589,10 @@ G3D::Vector3 const GreatEscapeTempestsReachPath[] =
 Position const GreatEscapeLandingPos = { -188.5f, 1263.0f, 48.3f };
 
 float const GreatEscapeFlightSpeedRate = 2.5f;
+
+// The Worgen Battlemages (45537) on the cliff above Tempest's Reach (388308-388310, -2070 963 69, facing the beach)
+float const GreatEscapeVolleyRange = 120.0f;
+float const GreatEscapeFireballSpeed = 24.0f;
 
 // The player's escorts since A Man Named Godfrey: guardians that follow and fight beside the player
 static void DismissGodfreyEscort(Player* player, uint32 entry, uint32 summonSpell)
@@ -904,8 +917,10 @@ struct npc_silverpine_belmont_great_escape : public ScriptedAI
 
 // 45555 - Arthura
 // Summoned with the player on her (the ride aura, 85074, also gives the Gilneas Act II phase 275) and Lord Godfrey's corpse in her
-// other hand. Belmont sees them off (broadcast_text 45701-45707), she flies them over the Greymane Wall to the Forsaken Front,
-// where the player is credited and set down beside Sylvanas, and she leaves.
+// other hand. Belmont sees them off (broadcast_text 45701-45707) and stays behind on the shore; climbing out of the bay she is shot
+// at by the Worgen Battlemages on the cliff ("Oh my... hang on tight!"; warcraft.wiki.gg: "As you fly up from the shore, a group of
+// worgen cast Frostbolts on you!"), she flies them over the Greymane Wall to the Forsaken Front, where the player is credited and
+// set down beside Sylvanas, and she leaves.
 struct npc_silverpine_arthura_great_escape : public VehicleAI
 {
     npc_silverpine_arthura_great_escape(Creature* creature) : VehicleAI(creature), _groundZ(GreatEscapeLandingPos.GetPositionZ()),
@@ -1016,10 +1031,26 @@ struct npc_silverpine_arthura_great_escape : public VehicleAI
                     next = 3000;
                     break;
                 case EVENT_GREAT_ESCAPE_TAKE_OFF:
-                    Talk(TALK_ARTHURA_HANG_ON, player->GetGUID());
                     // The escort stays behind (Belmont: "I'll probably make it back to the Forsaken Front before you")
                     DismissBelmontEscort(player);
                     TakeOff();
+                    // Climbing from the shore she is shot at by the worgen on the cliff, and "Oh my... hang on tight!" answers
+                    // the first fireball; elsewhere there is nobody to shoot and she says it as she takes off
+                    if (me->GetExactDist2d(GreatEscapeTempestsReachPos.GetPositionX(), GreatEscapeTempestsReachPos.GetPositionY()) < 100.0f
+                        && !FindBattlemages().empty())
+                    {
+                        _events.ScheduleEvent(EVENT_GREAT_ESCAPE_VOLLEY, 1500);
+                        _events.ScheduleEvent(EVENT_GREAT_ESCAPE_HANG_ON, 3500);
+                        _events.ScheduleEvent(EVENT_GREAT_ESCAPE_VOLLEY, 4500);
+                    }
+                    else
+                        Talk(TALK_ARTHURA_HANG_ON, player->GetGUID());
+                    break;
+                case EVENT_GREAT_ESCAPE_VOLLEY:
+                    Volley(player);
+                    break;
+                case EVENT_GREAT_ESCAPE_HANG_ON:
+                    Talk(TALK_ARTHURA_HANG_ON, player->GetGUID());
                     break;
                 case EVENT_GREAT_ESCAPE_LAND:
                 {
@@ -1095,6 +1126,43 @@ private:
         {
             belmont->SetFacingToObject(me);
             sCreatureTextMgr->SendChat(belmont, textId, player->GetGUID());
+        }
+    }
+
+    // The battlemages on the cliff that can shoot: alive and not fighting someone else
+    std::vector<Creature*> FindBattlemages()
+    {
+        std::list<Creature*> found;
+        me->GetCreatureListWithEntryInGrid(found, NPC_WORGEN_BATTLEMAGE_GREAT_ESCAPE, GreatEscapeVolleyRange);
+
+        std::vector<Creature*> casters;
+        for (Creature* mage : found)
+            if (mage->IsAlive() && !mage->isInCombat() && !mage->isSummon())
+                casters.push_back(mage);
+
+        std::sort(casters.begin(), casters.end(), [this](Creature* a, Creature* b) { return me->GetExactDist(a) < me->GetExactDist(b); });
+        if (casters.size() > GREAT_ESCAPE_VOLLEY_CASTERS)
+            casters.resize(GREAT_ESCAPE_VOLLEY_CASTERS);
+        return casters;
+    }
+
+    // Ours: the shots are the fireball's visual, flown from the battlemage to Arthura and shown to her rider only. A real cast
+    // would put the world spawns into combat with her (and need her immunity off), and its damage could take her down with the
+    // player on board; the sources only say the worgen shoot and she flies on.
+    void Volley(Player* player)
+    {
+        for (Creature* mage : FindBattlemages())
+        {
+            if (!mage->isMoving())
+                mage->SetFacingToObject(me);
+            mage->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST);
+
+            WorldPackets::Spells::PlaySpellVisual visual;
+            visual.Source = mage->GetGUID();
+            visual.Target = me->GetGUID();
+            visual.SpellVisualID = SPELL_VISUAL_GREAT_ESCAPE_FIREBALL;
+            visual.TravelSpeed = GreatEscapeFireballSpeed;
+            player->SendDirectMessage(visual.Write());
         }
     }
 
