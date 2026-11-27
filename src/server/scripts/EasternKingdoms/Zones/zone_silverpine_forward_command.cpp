@@ -284,12 +284,21 @@ Position const ForwardCommandLandingPos = { -922.0f, 1630.0f, 68.5f };
 
 float const ForwardCommandFlightSpeedRate = 2.5f;
 
+// At the end the val'kyr hangs this far above the ground and does not touch down. The player hangs below her arms (seat 8501:
+// her attachment 4, the player's attachment 12, pitched), so with her feet on the ground he was partly under the terrain when
+// the seat's jump exit (7.3.5 VehicleSeat 8501: exit anims 37/38/39, gravity 19.29) started.
+float const ForwardCommandHoverClearance = 3.0f;
+// The exit puts the player this far above the ground, so the client lands him with gravity instead of placing him exactly at the
+// terrain height
+float const ForwardCommandSetDownClearance = 0.5f;
+
 // 45318 - Arthura
 // Summoned by Flight of the Val'kyr with the player on her (its ride aura, 84691, also gives the Gilneas Act I phase 274). She
 // flies the player to Forsaken Forward Command, sets them down and leaves; the quest ends at Belmont there.
 struct npc_silverpine_arthura_forward_command : public VehicleAI
 {
-    npc_silverpine_arthura_forward_command(Creature* creature) : VehicleAI(creature), _boardTries(0), _started(false), _arrived(false) { }
+    npc_silverpine_arthura_forward_command(Creature* creature) : VehicleAI(creature), _groundZ(ForwardCommandLandingPos.GetPositionZ()),
+        _boardTries(0), _started(false), _arrived(false), _settingDown(false) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -365,18 +374,33 @@ struct npc_silverpine_arthura_forward_command : public VehicleAI
                     break;
                 case EVENT_FORWARD_COMMAND_LAND:
                 {
-                    Position landing = ForwardCommandLandingPos;
-                    float ground = me->GetMap()->GetHeight(landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ() + 10.0f);
+                    // She comes down to hover over the landing spot: a flying spline (no ground animation tier), and with her feet
+                    // off the ground Creature::UpdateMovementFlags keeps her flying
+                    float ground = me->GetMap()->GetHeight(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
+                        ForwardCommandLandingPos.GetPositionZ() + 10.0f);
                     if (ground > INVALID_HEIGHT)
-                        landing.m_positionZ = ground;
-                    me->GetMotionMaster()->MoveLand(POINT_FORWARD_COMMAND_LANDING, landing);
+                        _groundZ = ground;
+                    Position hover = ForwardCommandLandingPos;
+                    hover.m_positionZ = _groundZ + ForwardCommandHoverClearance;
+                    me->GetMotionMaster()->MoveSmoothFlyPath(POINT_FORWARD_COMMAND_LANDING, hover);
                     break;
                 }
                 case EVENT_FORWARD_COMMAND_SET_DOWN:
-                    // Getting off despawns the val'kyr (a vehicle minion leaves with its owner, Unit::_ExitVehicle)
+                    // Getting off despawns the val'kyr (a vehicle minion leaves with its owner, Unit::_ExitVehicle); the exit spot
+                    // comes from CalcExitVehiclePos
                     _arrived = true;
                     if (player->GetVehicleBase() == me)
+                    {
+                        // A seated rider sends no movement, so his last fall height is still the Sepulcher's (z 129), 60 yd up
+                        player->SetFallInformation(0, _groundZ);
+                        _settingDown = true;
                         player->ExitVehicle();
+                        _settingDown = false;
+                        // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; he is set down on the ground
+                        player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+                        SetDownCheck(player, 1500);
+                        SetDownCheck(player, 4000);
+                    }
                     _events.ScheduleEvent(EVENT_FORWARD_COMMAND_LEAVE, 2000);
                     break;
                 case EVENT_FORWARD_COMMAND_LEAVE:
@@ -403,6 +427,40 @@ private:
         me->GetMotionMaster()->MoveSmoothFlyPath(POINT_FORWARD_COMMAND_FLIGHT, path.data(), path.size());
     }
 
+    // Unit::_ExitVehicle asks here for every exit. At Forward Command the player steps off onto the landing spot, a little above
+    // the ground (not at her feet's height); an exit on the way (logout, death, a teleport) is left as it was: at her position.
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        if (!_settingDown)
+            return;
+
+        pos.Relocate(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
+            _groundZ + ForwardCommandSetDownClearance, me->GetOrientation());
+    }
+
+    // The val'kyr despawns 200 ms after the player gets off (Unit::_ExitVehicle), while the client still plays the seat's jump
+    // exit. A client that drops the player through the terrain anyway sends his fall, so the server sees him sink under the
+    // landing spot: he is put back on it. Run from the player, as she is gone by then.
+    void SetDownCheck(Player* player, uint32 delay)
+    {
+        ObjectGuid const playerGuid = player->GetGUID();
+        float const groundZ = _groundZ;
+        player->AddDelayedEvent(delay, [player, playerGuid, groundZ]() -> void
+        {
+            if (!player->IsInWorld() || player->GetGUID() != playerGuid || !player->IsAlive() || player->GetVehicle()
+                || player->IsBeingTeleported() || player->isInFlight())
+                return;
+
+            if (player->GetPositionZ() >= groundZ - 2.0f
+                || player->GetExactDist2d(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY()) > 15.0f)
+                return;
+
+            player->SetFallInformation(0, groundZ);
+            player->NearTeleportTo(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
+                groundZ + ForwardCommandSetDownClearance, player->GetOrientation());
+        });
+    }
+
     // A player still on board is set down first
     void Leave()
     {
@@ -419,9 +477,11 @@ private:
 
     EventMap _events;
     ObjectGuid _playerGUID;
+    float _groundZ;
     uint32 _boardTries;
     bool _started;
     bool _arrived;
+    bool _settingDown;
 };
 
 /*######
