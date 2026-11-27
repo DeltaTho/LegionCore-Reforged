@@ -17,10 +17,13 @@
  */
 
 #include <algorithm>
+#include <filesystem>
+#include <map>
 #include <mutex>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 #include "Config.h"
+#include "Log.h"
 
 namespace bpt = boost::property_tree;
 
@@ -28,8 +31,84 @@ namespace
 {
     std::string _filename;
     std::vector<std::string> _args;
+    std::vector<std::string> _additionalFiles;
+    std::vector<std::string> _moduleConfigDirs;
     boost::property_tree::ptree _config;
     std::mutex _configLock;
+
+    bool LoadFile(std::string const& file, bpt::ptree& fullTree, std::string& error)
+    {
+        try
+        {
+            read_ini(file, fullTree);
+        }
+        catch (bpt::ini_parser::ini_parser_error const& e)
+        {
+            if (e.line() == 0)
+                error = e.message() + " (" + e.filename() + ")";
+            else
+                error = e.message() + " (" + e.filename() + ":" + std::to_string(e.line()) + ")";
+            return false;
+        }
+
+        return true;
+    }
+
+    // Additional files: the keys of every [section] (the section name does not matter) and keys written before any section
+    void MergeFile(bpt::ptree& config, bpt::ptree const& fullTree)
+    {
+        for (bpt::ptree::value_type const& entry : fullTree)
+        {
+            if (entry.second.empty())
+            {
+                if (!entry.second.data().empty())
+                    config.put_child(bpt::ptree::path_type(entry.first, '/'), entry.second);
+                continue;
+            }
+
+            for (bpt::ptree::value_type const& child : entry.second)
+                config.put_child(bpt::ptree::path_type(child.first, '/'), child.second);
+        }
+    }
+
+    // <name>.conf.dist first (defaults), then <name>.conf (overrides), ordered by name. dist without conf -> defaultsOnly
+    std::vector<std::string> CollectModuleConfigFiles(std::string const& dir, std::vector<std::string>* defaultsOnly)
+    {
+        namespace fs = std::filesystem;
+        std::vector<std::string> files;
+
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec))
+            return files;
+
+        std::map<std::string, std::pair<bool, bool>> configs; // <name>.conf -> (has .dist, has .conf)
+        for (fs::directory_iterator itr(dir, ec), end; !ec && itr != end; itr.increment(ec))
+        {
+            if (!itr->is_regular_file(ec))
+                continue;
+
+            std::string name = itr->path().filename().string();
+            std::string const dist = ".conf.dist";
+            std::string const conf = ".conf";
+            if (name.size() > dist.size() && name.compare(name.size() - dist.size(), dist.size(), dist) == 0)
+                configs[name.substr(0, name.size() - 5)].first = true;
+            else if (name.size() > conf.size() && name.compare(name.size() - conf.size(), conf.size(), conf) == 0)
+                configs[name].second = true;
+        }
+
+        fs::path const base(dir);
+        for (auto const& [name, has] : configs)
+        {
+            if (has.first)
+                files.push_back((base / (name + ".dist")).generic_string());
+            if (has.second)
+                files.push_back((base / name).generic_string());
+            else if (defaultsOnly)
+                defaultsOnly->push_back(name);
+        }
+
+        return files;
+    }
 }
 
 bool ConfigMgr::LoadInitial(std::string file, std::vector<std::string> args, std::string& error)
@@ -38,31 +117,62 @@ bool ConfigMgr::LoadInitial(std::string file, std::vector<std::string> args, std
 
     _filename = std::move(file);
     _args = std::move(args);
+    _additionalFiles.clear();
+    _moduleConfigDirs.clear();
 
-    try
+    bpt::ptree fullTree;
+    if (!LoadFile(_filename, fullTree, error))
+        return false;
+
+    if (fullTree.empty())
     {
-        bpt::ptree fullTree;
-        read_ini(_filename, fullTree);
-
-        if (fullTree.empty())
-        {
-            error = "empty file (" + _filename + ")";
-            return false;
-        }
-
-        // Since we're using only one section per config file, we skip the section and have direct property access
-        _config = fullTree.begin()->second;
-    }
-    catch (bpt::ini_parser::ini_parser_error const& e)
-    {
-        if (e.line() == 0)
-            error = e.message() + " (" + e.filename() + ")";
-        else
-            error = e.message() + " (" + e.filename() + ":" + std::to_string(e.line()) + ")";
+        error = "empty file (" + _filename + ")";
         return false;
     }
 
+    // Since we're using only one section per config file, we skip the section and have direct property access
+    _config = fullTree.begin()->second;
+
     return true;
+}
+
+bool ConfigMgr::LoadAdditionalFile(std::string file, bool keepOnReload, std::string& error)
+{
+    bpt::ptree fullTree;
+    if (!LoadFile(file, fullTree, error))
+        return false;
+
+    std::lock_guard<std::mutex> lock(_configLock);
+
+    MergeFile(_config, fullTree);
+
+    if (keepOnReload)
+        _additionalFiles.push_back(std::move(file));
+
+    return true;
+}
+
+void ConfigMgr::LoadModuleConfigDir(std::string const& dir)
+{
+    std::vector<std::string> defaultsOnly;
+    std::vector<std::string> files = CollectModuleConfigFiles(dir, &defaultsOnly);
+
+    {
+        std::lock_guard<std::mutex> lock(_configLock);
+        _moduleConfigDirs.push_back(dir);
+    }
+
+    for (std::string const& file : files)
+    {
+        std::string error;
+        if (LoadAdditionalFile(file, false, error))
+            TC_LOG_INFO("server.loading", "Loaded module config %s", file.c_str());
+        else
+            TC_LOG_ERROR("server.loading", "Error in module config file: %s", error.c_str());
+    }
+
+    for (std::string const& name : defaultsOnly)
+        TC_LOG_INFO("server.loading", "Module config %s not found in %s, using the defaults from %s.dist", name.c_str(), dir.c_str(), name.c_str());
 }
 
 ConfigMgr* ConfigMgr::instance()
@@ -71,9 +181,50 @@ ConfigMgr* ConfigMgr::instance()
     return &instance;
 }
 
+// Builds the whole tree first (main file, additional files, module config dirs) and swaps it in only when every file
+// loaded, so a broken file leaves the running configuration untouched.
 bool ConfigMgr::Reload(std::string& error)
 {
-    return LoadInitial(_filename, std::move(_args), error);
+    std::string filename;
+    std::vector<std::string> additionalFiles;
+    std::vector<std::string> moduleConfigDirs;
+    {
+        std::lock_guard<std::mutex> lock(_configLock);
+        filename = _filename;
+        additionalFiles = _additionalFiles;
+        moduleConfigDirs = _moduleConfigDirs;
+    }
+
+    bpt::ptree fullTree;
+    if (!LoadFile(filename, fullTree, error))
+        return false;
+
+    if (fullTree.empty())
+    {
+        error = "empty file (" + filename + ")";
+        return false;
+    }
+
+    bpt::ptree config = fullTree.begin()->second;
+
+    for (std::string const& dir : moduleConfigDirs)
+    {
+        std::vector<std::string> files = CollectModuleConfigFiles(dir, nullptr);
+        additionalFiles.insert(additionalFiles.end(), files.begin(), files.end());
+    }
+
+    for (std::string const& file : additionalFiles)
+    {
+        bpt::ptree additionalTree;
+        if (!LoadFile(file, additionalTree, error))
+            return false;
+
+        MergeFile(config, additionalTree);
+    }
+
+    std::lock_guard<std::mutex> lock(_configLock);
+    _config = std::move(config);
+    return true;
 }
 
 std::string ConfigMgr::GetStringDefault(std::string const& name, const std::string& def)

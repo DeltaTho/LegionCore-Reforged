@@ -175,6 +175,11 @@ extern int main(int argc, char **argv)
     }
     );
 
+#ifdef TRINITY_WITH_MODULES
+    // Module configs: <directory of worldserver.conf>/modules/*.conf.dist, then *.conf
+    sConfigMgr->LoadModuleConfigDir((fs::absolute(configFile).parent_path() / "modules").generic_string());
+#endif
+
     OpenSSLCrypto::threadsSetup(boost::dll::program_location().remove_filename());
 
     std::shared_ptr<void> opensslHandle(nullptr, [](void*) { OpenSSLCrypto::threadsCleanup(); });

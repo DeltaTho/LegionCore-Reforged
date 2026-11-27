@@ -16,6 +16,7 @@
 #                                    become underscores: mod-foo-bar -> Addmod_foo_barScripts()
 #   modules/<name>/<name>.cmake      optional, included after the target exists (AzerothCore style)
 #   modules/<name>/CMakeLists.txt    optional, included the same way
+#   modules/<name>/conf/*.conf.dist  copied to <worldserver dir>/modules/ with each worldserver build, and installed
 #
 # Directories whose name starts with "_" or "." are skipped (e.g. _disabled).
 # The generated ModulesLoader.cpp defines AddModulesScripts() and lives in the build directory.
@@ -29,6 +30,7 @@ list(SORT MODULES_CANDIDATES)
 set(MODULES_LIST "")
 set(MODULES_SOURCES "")
 set(MODULES_INCLUDES "")
+set(MODULES_CONFIGS "")
 set(TRINITY_MODULES_FORWARD_DECL "")
 set(TRINITY_MODULES_INVOKE "")
 
@@ -53,6 +55,8 @@ foreach(MODULE_PATH ${MODULES_CANDIDATES})
   endif()
 
   list(APPEND MODULES_LIST ${MODULE_NAME})
+  file(GLOB MODULE_CONFIGS CONFIGURE_DEPENDS "${MODULE_PATH}/conf/*.conf.dist")
+  list(APPEND MODULES_CONFIGS ${MODULE_CONFIGS})
   list(APPEND MODULES_SOURCES ${MODULE_SOURCES})
 
   string(REPLACE "-" "_" MODULE_LOADER_NAME "${MODULE_NAME}")
@@ -112,6 +116,27 @@ endforeach()
 if(TARGET worldserver)
   target_link_libraries(worldserver PRIVATE modules)
   target_compile_definitions(worldserver PRIVATE TRINITY_WITH_MODULES)
+
+  # Module config defaults go to modules/ next to the worldserver (and worldserver.conf.dist); a .conf is never written.
+  if(MODULES_CONFIGS)
+    # A custom target: add_custom_command(TARGET worldserver) only works in the directory that created worldserver, and
+    # $<TARGET_FILE_DIR:worldserver> here would make a dependency cycle. Windows: bin/<config> (platform/win/settings.cmake).
+    set(MODULES_CONFIGS_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    if(NOT MODULES_CONFIGS_DIR)
+      set(MODULES_CONFIGS_DIR "${CMAKE_BINARY_DIR}/bin")
+    endif()
+    add_custom_target(modules_configs
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${MODULES_CONFIGS_DIR}/modules"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MODULES_CONFIGS} "${MODULES_CONFIGS_DIR}/modules/"
+      COMMENT "Copying module config defaults (*.conf.dist)")
+    set_target_properties(modules_configs PROPERTIES FOLDER "server")
+    add_dependencies(worldserver modules_configs)
+    if(UNIX)
+      install(FILES ${MODULES_CONFIGS} DESTINATION "${CONF_DIR}/modules")
+    elseif(WIN32)
+      install(FILES ${MODULES_CONFIGS} DESTINATION "${CMAKE_INSTALL_PREFIX}/modules")
+    endif()
+  endif()
 endif()
 
 message("")

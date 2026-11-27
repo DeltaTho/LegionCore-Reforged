@@ -36,6 +36,14 @@ public:
     /// Method used only for loading main configuration files (bnetserver.conf and worldserver.conf)
     bool LoadInitial(std::string file, std::vector<std::string> args, std::string& error);
 
+    /// Merges the keys of another ini file into the loaded configuration (same key: the later file wins).
+    /// keepOnReload: Reload() reads the file again after the main file.
+    bool LoadAdditionalFile(std::string file, bool keepOnReload, std::string& error);
+
+    /// Module configs: for every <name>.conf.dist in dir, loads it (defaults) and then <name>.conf if present (overrides);
+    /// a <name>.conf without .dist loads too. A missing dir is silent. Logs what it loaded. Reload() scans dir again.
+    void LoadModuleConfigDir(std::string const& dir);
+
     static ConfigMgr* instance();
 
     bool Reload(std::string& error);
