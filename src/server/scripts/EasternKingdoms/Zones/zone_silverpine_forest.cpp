@@ -1539,9 +1539,11 @@ enum LostInTheDarkness
 
 // 44941 - Webbed Victim
 // Cutting a victim free during Lost in the Darkness frees an Orc Sea Dog half of the time; otherwise there is a foe in the web, or
-// nothing. The spells are cast just before the killing blow, since they cannot target the dead web. In 7.3.5 the empty-web spell
-// plays its web-burst visual at its caster's destination (effect 1), so the web casts that one on itself with the player as the
-// original caster; cast by the player, the burst played beside the web, where the player stood.
+// nothing. The roll is made just before the killing blow. The Sea Dog spell (83927) is instant and summons at the web, so the
+// player casts it then. The empty-web spell (83919) has a missile speed, so it always hits on a later tick; aimed at a web that was
+// alive when cast, its hit was dropped once the web had died. The web casts it on itself from JustDied instead (it is castable while
+// dead and can target the dead), with the player as the original caster. Cast by the web, its 7.3.5 web-burst visual, which plays
+// at the caster's destination (effect 1), also lands on the web rather than where the player stands.
 struct npc_silverpine_webbed_victim : public ScriptedAI
 {
     npc_silverpine_webbed_victim(Creature* creature) : ScriptedAI(creature), _freed(false) { }
@@ -1549,6 +1551,7 @@ struct npc_silverpine_webbed_victim : public ScriptedAI
     void Reset() override
     {
         _freed = false;
+        _playerGUID.Clear();
         me->SetReactState(REACT_PASSIVE);
     }
 
@@ -1565,20 +1568,27 @@ struct npc_silverpine_webbed_victim : public ScriptedAI
             if (roll_chance_i(50))
                 player->CastSpell(me, SPELL_FREE_WEBBED_VICTIM, true);
             else
-                me->CastSpell(me, SPELL_FREE_WEBBED_VICTIM_RANDOM, true, nullptr, nullptr, player->GetGUID());
+                _playerGUID = player->GetGUID();
         }
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (!_playerGUID.IsEmpty())
+            me->CastSpell(me, SPELL_FREE_WEBBED_VICTIM_RANDOM, true, nullptr, nullptr, _playerGUID);
     }
 
     void UpdateAI(uint32 /*diff*/) override { }
 
 private:
     bool _freed;
+    ObjectGuid _playerGUID;
 };
 
 // 83919 - Free Webbed Victim
 // A Bloodfang Scavenger, a Rabid Worg or a Giant Rabid Bear comes out of the web and attacks, or nothing does. 7.3.5 added a
-// second dummy effect on the caster's destination: only effect 0 is handled. The web casts it on itself for the player (the
-// original caster), who summons the foe it attacks.
+// second dummy effect on the caster's destination: only effect 0 is handled. The dead web casts it on itself for the player (the
+// original caster), who summons the foe at the web and is attacked by it.
 class spell_silverpine_free_webbed_victim_random : public SpellScript
 {
     PrepareSpellScript(spell_silverpine_free_webbed_victim_random);
