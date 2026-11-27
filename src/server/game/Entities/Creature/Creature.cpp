@@ -3618,6 +3618,12 @@ void Creature::AddCreatureSpellCooldown(uint32 spellid)
     if(spellInfo->CalcCastTime() || spellInfo->Power.PowerType < MAX_POWERS)
         baseCD = 0;
 
+    // A vehicle steered by a player casts from the player's vehicle bar, where the client applies the spell's own DB2
+    // cooldown and GCD only. The 6 s anti-spam delay above would make the server refuse (SPELL_FAILED_NOT_READY) casts the
+    // client shows as ready (Horde Cannon 45263, Rocket Blast 84575: 1 s GCD, no cooldown).
+    if (IsVehicle() && GetCharmerGUID().IsPlayer())
+        baseCD = 0;
+
     uint32 cooldown = spellInfo->GetRecoveryTime();
 
     if (Player* modOwner = GetSpellModOwner())
