@@ -31,6 +31,7 @@
 #include "QuestData.h"
 #include "CombatAI.h"
 #include "ObjectMgr.h"
+#include "Packets/ChatPackets.h"
 #include "Packets/SpellPackets.h"
 
 // A personal summon of the player (or an actor of the player's scene) of an entry, alive and in reach. Lookups from the
@@ -1137,7 +1138,7 @@ private:
 
         std::vector<Creature*> casters;
         for (Creature* mage : found)
-            if (mage->IsAlive() && !mage->isInCombat() && !mage->isSummon())
+            if (mage->IsAlive() && !mage->isInCombat() && !mage->IsInEvadeMode() && !mage->getVictim() && !mage->isSummon())
                 casters.push_back(mage);
 
         std::sort(casters.begin(), casters.end(), [this](Creature* a, Creature* b) { return me->GetExactDist(a) < me->GetExactDist(b); });
@@ -1148,14 +1149,19 @@ private:
 
     // Ours: the shots are the fireball's visual, flown from the battlemage to Arthura and shown to her rider only. A real cast
     // would put the world spawns into combat with her (and need her immunity off), and its damage could take her down with the
-    // player on board; the sources only say the worgen shoot and she flies on.
+    // player on board; the sources only say the worgen shoot and she flies on. The wiki's "Frostbolts" is deliberately not
+    // followed: the 45537 are fire mages (Wowhead: Fireball, Molten Armor) and Fireball 85083 sits among the escape's DB2 spells
+    // (85073-85091). The cast emote is also sent to the rider only, so nobody else sees the mages casting at nothing.
     void Volley(Player* player)
     {
         for (Creature* mage : FindBattlemages())
         {
             if (!mage->isMoving())
                 mage->SetFacingToObject(me);
-            mage->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST);
+            WorldPackets::Chat::Emote emote;
+            emote.Guid = mage->GetGUID();
+            emote.EmoteID = EMOTE_ONESHOT_SPELL_CAST;
+            player->SendDirectMessage(emote.Write());
 
             WorldPackets::Spells::PlaySpellVisual visual;
             visual.Source = mage->GetGUID();
