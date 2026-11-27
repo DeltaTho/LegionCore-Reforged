@@ -52,6 +52,9 @@
 #include "RASession.h"
 #include "RealmList.h"
 #include "ScriptLoader.h"
+#ifdef TRINITY_WITH_MODULES
+#include "ModulesLoader.h"
+#endif
 #include "ScriptMgr.h"
 #include "ScriptReloadMgr.h"
 #include "TCSoap.h"
@@ -240,7 +243,11 @@ extern int main(int argc, char **argv)
     LoadRealmInfo();
 
     // Initialize the World
+#ifdef TRINITY_WITH_MODULES
+    sScriptMgr->SetScriptLoader([]() { AddScripts(); AddModulesScripts(); });
+#else
     sScriptMgr->SetScriptLoader(AddScripts);
+#endif
     std::shared_ptr<void> sScriptMgrHandle(nullptr, [](void*)
     {
         sScriptMgr->Unload();

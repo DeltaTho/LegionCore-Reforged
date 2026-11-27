@@ -76,3 +76,8 @@ add_subdirectory(dep)
 
 # add core sources
 add_subdirectory(src)
+
+# add modules (modules/*, each its own repository)
+if(MODULES)
+  add_subdirectory(modules)
+endif()

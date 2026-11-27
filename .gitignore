@@ -23,3 +23,10 @@ cmake-build-*/
 .vs
 *.user
 .cache/
+
+# modules/: each module is its own repository; only the core-owned files are tracked
+/modules/*
+!/modules/CMakeLists.txt
+!/modules/ModulesLoader.cpp.in.cmake
+!/modules/ModulesLoader.h
+!/modules/README.md
