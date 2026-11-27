@@ -242,9 +242,15 @@ bool DBUpdater<T>::Update(DatabaseWorkerPool<T>& pool)
         return false;
     }
 
+    // Module SQL lives in modules/<module>/sql/<name>, with the folder names of sql/updates/<name>
+    std::string const tableName = DBUpdater<T>::GetTableName();
+    std::string const moduleSqlDirName = tableName == "Auth" ? "auth" : tableName == "Character" ? "characters" :
+        tableName == "World" ? "world" : tableName == "Hotfixes" ? "hotfixes" : "";
+
     UpdateFetcher updateFetcher(sourceDirectory, [&](std::string const& query) { DBUpdater<T>::Apply(pool, query); },
         [&](Path const& file) { DBUpdater<T>::ApplyFile(pool, file); },
-            [&](std::string const& query) -> QueryResult { return DBUpdater<T>::Retrieve(pool, query); });
+            [&](std::string const& query) -> QueryResult { return DBUpdater<T>::Retrieve(pool, query); },
+                moduleSqlDirName);
 
     UpdateResult result;
     try

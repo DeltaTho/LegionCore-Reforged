@@ -55,7 +55,8 @@ public:
     UpdateFetcher(Path const& updateDirectory,
         std::function<void(std::string const&)> const& apply,
         std::function<void(Path const& path)> const& applyFile,
-        std::function<QueryResult(std::string const&)> const& retrieve);
+        std::function<QueryResult(std::string const&)> const& retrieve,
+        std::string const& moduleSqlDirName = "");
     ~UpdateFetcher();
 
     UpdateResult Update(bool const redundancyChecks, bool const allowRehash,
@@ -122,6 +123,7 @@ private:
         State const state, uint32 const depth) const;
 
     DirectoryStorage ReceiveIncludedDirectories() const;
+    DirectoryStorage ReceiveModuleDirectories() const;
     AppliedFileStorage ReceiveAppliedFiles() const;
 
     std::string ReadSQLUpdate(Path const& file) const;
@@ -139,6 +141,9 @@ private:
     std::function<void(std::string const&)> const _apply;
     std::function<void(Path const& path)> const _applyFile;
     std::function<QueryResult(std::string const&)> const _retrieve;
+
+    // <source dir>/modules/<module>/sql/<_moduleSqlDirName>; empty: no module SQL for this database
+    std::string const _moduleSqlDirName;
 };
 
 #endif // UpdateFetcher_h__

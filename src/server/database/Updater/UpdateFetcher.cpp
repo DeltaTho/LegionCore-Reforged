@@ -24,6 +24,7 @@
 #include "SHA1.h"
 #include <boost/filesystem/directory.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -40,9 +41,10 @@ struct UpdateFetcher::DirectoryEntry
 UpdateFetcher::UpdateFetcher(Path const& sourceDirectory,
     std::function<void(std::string const&)> const& apply,
     std::function<void(Path const& path)> const& applyFile,
-    std::function<QueryResult(std::string const&)> const& retrieve) :
+    std::function<QueryResult(std::string const&)> const& retrieve,
+    std::string const& moduleSqlDirName) :
         _sourceDirectory(std::make_unique<Path>(sourceDirectory)), _apply(apply), _applyFile(applyFile),
-        _retrieve(retrieve)
+        _retrieve(retrieve), _moduleSqlDirName(moduleSqlDirName)
 {
 }
 
@@ -54,6 +56,9 @@ UpdateFetcher::LocaleFileStorage UpdateFetcher::GetFileList() const
 {
     LocaleFileStorage files;
     DirectoryStorage directories = ReceiveIncludedDirectories();
+    for (auto const& entry : ReceiveModuleDirectories())
+        directories.push_back(entry);
+
     for (auto const& entry : directories)
         FillFileListRecursively(entry.path, files, entry.state, 1);
 
@@ -123,6 +128,43 @@ UpdateFetcher::DirectoryStorage UpdateFetcher::ReceiveIncludedDirectories() cons
         TC_LOG_TRACE("sql.updates", "Added applied file \"%s\" from remote.", p.filename().generic_string().c_str());
 
     } while (result->NextRow());
+
+    return directories;
+}
+
+// Module SQL (modules/<module>/sql/<db>), applied like a RELEASED updates_include directory. Kept in memory only: no
+// updates_include rows, so a removed module simply stops applying. Module directories starting with '_' or '.' are
+// skipped, as in modules/CMakeLists.txt. A missing modules/ or sql/<db> directory is silent.
+UpdateFetcher::DirectoryStorage UpdateFetcher::ReceiveModuleDirectories() const
+{
+    DirectoryStorage directories;
+    if (_moduleSqlDirName.empty())
+        return directories;
+
+    boost::system::error_code ec;
+    Path const modulesDir = *_sourceDirectory / "modules";
+    if (!is_directory(modulesDir, ec))
+        return directories;
+
+    std::vector<Path> moduleDirs;
+    for (directory_iterator itr(modulesDir, ec), end; !ec && itr != end; itr.increment(ec))
+    {
+        std::string const name = itr->path().filename().string();
+        if (name.empty() || name[0] == '_' || name[0] == '.')
+            continue;
+
+        Path const sqlDir = itr->path() / "sql" / _moduleSqlDirName;
+        boost::system::error_code dirEc;
+        if (is_directory(sqlDir, dirEc))
+            moduleDirs.push_back(sqlDir);
+    }
+
+    std::sort(moduleDirs.begin(), moduleDirs.end());
+    for (Path const& dir : moduleDirs)
+    {
+        TC_LOG_INFO("sql.updates", ">> Including module SQL directory \"%s\".", dir.generic_string().c_str());
+        directories.push_back(DirectoryEntry(dir, RELEASED));
+    }
 
     return directories;
 }
