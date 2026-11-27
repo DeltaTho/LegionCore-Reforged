@@ -284,13 +284,34 @@ Position const ForwardCommandLandingPos = { -922.0f, 1630.0f, 68.5f };
 
 float const ForwardCommandFlightSpeedRate = 2.5f;
 
-// At the end the val'kyr hangs this far above the ground and does not touch down. The player hangs below her arms (seat 8501:
-// her attachment 4, the player's attachment 12, pitched), so with her feet on the ground he was partly under the terrain when
-// the seat's jump exit (7.3.5 VehicleSeat 8501: exit anims 37/38/39, gravity 19.29) started.
-float const ForwardCommandHoverClearance = 3.0f;
+// The val'kyr flights' set-down (To Forsaken Forward Command, The Great Escape). At the end the val'kyr hangs this far above the
+// ground and does not touch down. The player hangs below her arms (7.3.5 VehicleSeat 8501 and 8562: her attachment 4, the
+// player's attachment 12, pitched), so with her feet on the ground he was partly under the terrain when the seat's jump exit
+// (exit anims 37/38/39, gravity 19.29) started.
+float const ValkyrHoverClearance = 3.0f;
 // The exit puts the player this far above the ground, so the client lands him with gravity instead of placing him exactly at the
 // terrain height
-float const ForwardCommandSetDownClearance = 0.5f;
+float const ValkyrSetDownClearance = 0.5f;
+
+// The val'kyr despawns 200 ms after the player gets off (Unit::_ExitVehicle), while the client still plays the seat's jump exit.
+// A client that drops the player through the terrain anyway sends his fall, so the server sees him sink under the landing spot:
+// he is put back on it. Run from the player, as she is gone by then; a player who walked off is left alone.
+static void CheckValkyrSetDown(Player* player, uint32 delay, float x, float y, float groundZ)
+{
+    ObjectGuid const playerGuid = player->GetGUID();
+    player->AddDelayedEvent(delay, [player, playerGuid, x, y, groundZ]() -> void
+    {
+        if (!player->IsInWorld() || player->GetGUID() != playerGuid || !player->IsAlive() || player->GetVehicle()
+            || player->IsBeingTeleported() || player->isInFlight())
+            return;
+
+        if (player->GetPositionZ() >= groundZ - 2.0f || player->GetExactDist2d(x, y) > 15.0f)
+            return;
+
+        player->SetFallInformation(0, groundZ);
+        player->NearTeleportTo(x, y, groundZ + ValkyrSetDownClearance, player->GetOrientation());
+    });
+}
 
 // 45318 - Arthura
 // Summoned by Flight of the Val'kyr with the player on her (its ride aura, 84691, also gives the Gilneas Act I phase 274). She
@@ -381,7 +402,7 @@ struct npc_silverpine_arthura_forward_command : public VehicleAI
                     if (ground > INVALID_HEIGHT)
                         _groundZ = ground;
                     Position hover = ForwardCommandLandingPos;
-                    hover.m_positionZ = _groundZ + ForwardCommandHoverClearance;
+                    hover.m_positionZ = _groundZ + ValkyrHoverClearance;
                     me->GetMotionMaster()->MoveSmoothFlyPath(POINT_FORWARD_COMMAND_LANDING, hover);
                     break;
                 }
@@ -398,8 +419,8 @@ struct npc_silverpine_arthura_forward_command : public VehicleAI
                         _settingDown = false;
                         // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; he is set down on the ground
                         player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
-                        SetDownCheck(player, 1500);
-                        SetDownCheck(player, 4000);
+                        for (uint32 delay : { 1500, 4000 })
+                            CheckValkyrSetDown(player, delay, ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(), _groundZ);
                     }
                     _events.ScheduleEvent(EVENT_FORWARD_COMMAND_LEAVE, 2000);
                     break;
@@ -435,30 +456,7 @@ private:
             return;
 
         pos.Relocate(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
-            _groundZ + ForwardCommandSetDownClearance, me->GetOrientation());
-    }
-
-    // The val'kyr despawns 200 ms after the player gets off (Unit::_ExitVehicle), while the client still plays the seat's jump
-    // exit. A client that drops the player through the terrain anyway sends his fall, so the server sees him sink under the
-    // landing spot: he is put back on it. Run from the player, as she is gone by then.
-    void SetDownCheck(Player* player, uint32 delay)
-    {
-        ObjectGuid const playerGuid = player->GetGUID();
-        float const groundZ = _groundZ;
-        player->AddDelayedEvent(delay, [player, playerGuid, groundZ]() -> void
-        {
-            if (!player->IsInWorld() || player->GetGUID() != playerGuid || !player->IsAlive() || player->GetVehicle()
-                || player->IsBeingTeleported() || player->isInFlight())
-                return;
-
-            if (player->GetPositionZ() >= groundZ - 2.0f
-                || player->GetExactDist2d(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY()) > 15.0f)
-                return;
-
-            player->SetFallInformation(0, groundZ);
-            player->NearTeleportTo(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
-                groundZ + ForwardCommandSetDownClearance, player->GetOrientation());
-        });
+            _groundZ + ValkyrSetDownClearance, me->GetOrientation());
     }
 
     // A player still on board is set down first
@@ -555,7 +553,9 @@ G3D::Vector3 const GreatEscapeTempestsReachPath[] =
     { -1000.0f, 1580.0f, 165.0f }
 };
 
-Position const GreatEscapeLandingPos = { -188.5f, 1263.0f, 45.0f };
+// z is only the fallback for a failed height lookup: the terrain there is 48.3 (ClientData maps; the navmesh has 49.2), the
+// former 45.0 was under it
+Position const GreatEscapeLandingPos = { -188.5f, 1263.0f, 48.3f };
 
 float const GreatEscapeFlightSpeedRate = 2.5f;
 
@@ -664,7 +664,8 @@ struct npc_silverpine_belmont_great_escape : public ScriptedAI
 // where the player is credited and set down beside Sylvanas, and she leaves.
 struct npc_silverpine_arthura_great_escape : public VehicleAI
 {
-    npc_silverpine_arthura_great_escape(Creature* creature) : VehicleAI(creature), _boardTries(0), _started(false), _arrived(false) { }
+    npc_silverpine_arthura_great_escape(Creature* creature) : VehicleAI(creature), _groundZ(GreatEscapeLandingPos.GetPositionZ()),
+        _boardTries(0), _started(false), _arrived(false), _settingDown(false) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -778,11 +779,15 @@ struct npc_silverpine_arthura_great_escape : public VehicleAI
                     break;
                 case EVENT_GREAT_ESCAPE_LAND:
                 {
-                    Position landing = GreatEscapeLandingPos;
-                    float ground = me->GetMap()->GetHeight(landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ() + 10.0f);
+                    // She comes down to hover over the landing spot: a flying spline (no ground animation tier), and with her feet
+                    // off the ground Creature::UpdateMovementFlags keeps her flying
+                    float ground = me->GetMap()->GetHeight(GreatEscapeLandingPos.GetPositionX(), GreatEscapeLandingPos.GetPositionY(),
+                        GreatEscapeLandingPos.GetPositionZ() + 10.0f);
                     if (ground > INVALID_HEIGHT)
-                        landing.m_positionZ = ground;
-                    me->GetMotionMaster()->MoveLand(POINT_GREAT_ESCAPE_LANDING, landing);
+                        _groundZ = ground;
+                    Position hover = GreatEscapeLandingPos;
+                    hover.m_positionZ = _groundZ + ValkyrHoverClearance;
+                    me->GetMotionMaster()->MoveSmoothFlyPath(POINT_GREAT_ESCAPE_LANDING, hover);
                     break;
                 }
                 case EVENT_GREAT_ESCAPE_CREDIT:
@@ -795,7 +800,18 @@ struct npc_silverpine_arthura_great_escape : public VehicleAI
                     if (Creature* corpse = ObjectAccessor::GetCreature(*me, _corpseGUID))
                         corpse->DespawnOrUnsummon();
                     if (player->GetVehicleBase() == me)
+                    {
+                        // A seated rider sends no movement, so his last fall height is still where he boarded (Tempest's Reach or
+                        // Forward Command); the exit spot comes from CalcExitVehiclePos
+                        player->SetFallInformation(0, _groundZ);
+                        _settingDown = true;
                         player->ExitVehicle();
+                        _settingDown = false;
+                        // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; he is set down on the ground
+                        player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+                        for (uint32 delay : { 1500, 4000 })
+                            CheckValkyrSetDown(player, delay, GreatEscapeLandingPos.GetPositionX(), GreatEscapeLandingPos.GetPositionY(), _groundZ);
+                    }
                     _events.ScheduleEvent(EVENT_GREAT_ESCAPE_LEAVE, 2000);
                     break;
                 case EVENT_GREAT_ESCAPE_LEAVE:
@@ -847,6 +863,17 @@ private:
         me->GetMotionMaster()->MoveSmoothFlyPath(POINT_GREAT_ESCAPE_FLIGHT, path.data(), path.size());
     }
 
+    // Unit::_ExitVehicle asks here for every exit. At the Forsaken Front the player steps off onto the landing spot beside
+    // Sylvanas, a little above the ground; an exit on the way (logout, death, a teleport) is left as it was: at her position.
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        if (!_settingDown)
+            return;
+
+        pos.Relocate(GreatEscapeLandingPos.GetPositionX(), GreatEscapeLandingPos.GetPositionY(), _groundZ + ValkyrSetDownClearance,
+            me->GetOrientation());
+    }
+
     // Godfrey's corpse leaves with her; a player still on board is set down first
     void Leave()
     {
@@ -866,9 +893,11 @@ private:
     EventMap _events;
     ObjectGuid _playerGUID;
     ObjectGuid _corpseGUID;
+    float _groundZ;
     uint32 _boardTries;
     bool _started;
     bool _arrived;
+    bool _settingDown;
 };
 
 /*######
