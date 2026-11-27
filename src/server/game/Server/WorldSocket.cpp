@@ -1108,7 +1108,7 @@ void WorldSocket::HandleEnableEncryptionAck()
     }
     else
     {
-        _authCrypt.Init(&_sessionKey, _encryptSeed.AsByteArray().get(), _decryptSeed.AsByteArray().get());
+        _authCrypt.Init(&_sessionKey, _encryptSeed.AsByteArray(16).get(), _decryptSeed.AsByteArray(16).get());
         TC_LOG_INFO("network.opcode", "WorldSocket::HandleEnableEncryptionAck: instance socket queued for linking");
         sWorld->AddInstanceSocket(shared_from_this(), _key);
     }

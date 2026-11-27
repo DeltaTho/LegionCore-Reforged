@@ -20,7 +20,9 @@
 #include "Cryptography/HmacHash.h"
 #include "Cryptography/BigNumber.h"
 
+#include <algorithm>
 #include <cstring>
+#include <memory>
 
 WorldPacketCrypt::WorldPacketCrypt() : PacketCrypt(SHA_DIGEST_LENGTH)
 {
@@ -35,11 +37,20 @@ void WorldPacketCrypt::Init(BigNumber* K)
 
 void WorldPacketCrypt::Init(BigNumber* k, uint8 const* serverKey, uint8 const* clientKey)
 {
+    // The client keys the cipher with all 40 bytes of the session key. GetNumBytes() alone
+    // drops trailing zero bytes (the BigNumber's high end), which breaks about 1 login in 256.
+    int32 keyLength = std::max<int32>(40, k->GetNumBytes());
+    std::unique_ptr<uint8[]> keyBytes = k->AsByteArray(keyLength);
+
     HmacSha1 serverEncryptHmac(SEED_KEY_SIZE, (uint8*)serverKey);
-    uint8 *encryptHash = serverEncryptHmac.ComputeHash(k);
+    serverEncryptHmac.UpdateData(keyBytes.get(), keyLength);
+    serverEncryptHmac.Finalize();
+    uint8 *encryptHash = serverEncryptHmac.GetDigest();
 
     HmacSha1 clientDecryptHmac(SEED_KEY_SIZE, (uint8*)clientKey);
-    uint8 *decryptHash = clientDecryptHmac.ComputeHash(k);
+    clientDecryptHmac.UpdateData(keyBytes.get(), keyLength);
+    clientDecryptHmac.Finalize();
+    uint8 *decryptHash = clientDecryptHmac.GetDigest();
 
     _clientDecrypt.Init(decryptHash);
     _serverEncrypt.Init(encryptHash);
