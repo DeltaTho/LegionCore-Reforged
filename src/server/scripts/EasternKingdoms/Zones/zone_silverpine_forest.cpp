@@ -2629,6 +2629,10 @@ public:
 };
 
 Position const CameraFrontyardPos = { 980.7f, 689.14f, 76.9f };
+// The camera's facing in the frontyard. The scene's seat (CameraModeID 41) looks at a fixed angle from the vehicle's facing, so this
+// sets the view. Arriving from No Escape's start the camera faced along its path, 1.6302 (NoEscapeStartPos -> CameraFrontyardPos,
+// varying if the player had moved); playtested a little too far left, so 5 degrees less (lower = view turns right).
+float const CameraFrontyardOrientation = 1.5430f;
 
 enum FenrisKeepCamera
 {
@@ -2801,6 +2805,8 @@ struct npc_silverpine_fenris_keep_camera : public VehicleAI
             switch (eventId)
             {
                 case EVENT_SCENE_FENRIS_CHANGE_SEAT:
+                    // Turned before the scene's seat takes the view, so the turn is not seen
+                    me->SetFacingTo(CameraFrontyardOrientation);
                     player->ChangeSeat(SEAT_FENRIS_CAMERA_FORCE, false);
                     next = 2000;
                     break;
