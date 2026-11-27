@@ -29,6 +29,8 @@
 #include "DB2Stores.h"
 #include "GossipDef.h"
 #include "QuestData.h"
+#include "CombatAI.h"
+#include "ObjectMgr.h"
 
 // A personal summon of the player (or an actor of the player's scene) of an entry, alive and in reach. Lookups from the
 // player's side find only the player's own: group members can see each other's actors standing on the same spots. (Grid
@@ -675,6 +677,203 @@ class spell_silverpine_summon_belmont_escort : public SpellScript
     {
         OnCheckCast += SpellCheckCastFn(spell_silverpine_summon_belmont_escort::CheckCast);
     }
+};
+
+enum GodfreyEscortAbilities
+{
+    // Wowhead Cataclysm and MoP Classic, Abilities tabs (no sniffed spell1-8 or SmartAI in TDB 4.4.2 / 12.1.0)
+    SPELL_ESCORT_FAN_OF_KNIVES                  = 79851,
+    SPELL_ESCORT_BACKSTAB                       = 79862,
+    SPELL_ESCORT_SHADOWSTEP                     = 79864,
+    SPELL_ESCORT_DOOMHOWL                       = 84992,
+    SPELL_ESCORT_UNHOLY_DARKNESS                = 84013,
+    SPELL_ESCORT_UNHOLY_SMITE                   = 84014,
+
+    EVENT_ESCORT_SHADOWSTEP                     = 1,
+    EVENT_ESCORT_BACKSTAB,
+    EVENT_ESCORT_FAN_OF_KNIVES,
+    EVENT_ESCORT_DOOMHOWL,
+    EVENT_ESCORT_UNHOLY_SMITE,
+    EVENT_ESCORT_UNHOLY_DARKNESS
+};
+
+// 45474 - Deathstalker Commander Belmont, 45473 - Arthura (Summon Belmont 84944 / Summon Arthura 84941)
+// The player's escorts in A Man Named Godfrey and Resistance is Futile: player guardians that follow and fight beside the player
+// (AnyPetAI) against the elite worgen of the Ruins of Gilneas.
+// - Stats: a guardian is set to its owner's level with 1x class health and a weapon of level x 0.75-1.25 (Guardian::
+//   InitStatsForLevel ignores creature_template_wdb.HpMulti), so the val'kyr (HpMulti 30, TDB HealthModifier 30) and Belmont (15)
+//   had the health of a normal mob and hit for a fraction of one. They get a creature's stats at their level instead, as
+//   Creature::SelectLevel would give them: NpcTotalHp x HpMulti, NpcDamageByClass x 1-1.5 (DamageModifier 1, TDB).
+// - Abilities: Belmont Shadowstep / Backstab / Fan of Knives, Arthura Doomhowl (12 yd stun that takes the enemies' threat) /
+//   Unholy Smite / Unholy Darkness (heal on the player, herself or Belmont). AnyPetAI casts nothing for a melee guardian.
+//   The spells' energy and mana costs are ignored: a guardian runs on mana from InitStatsForLevel.
+struct npc_silverpine_godfrey_escort : public AnyPetAI
+{
+    explicit npc_silverpine_godfrey_escort(Creature* creature) : AnyPetAI(creature), _statsLevel(0), _engaged(false) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!me->IsAlive())
+            return;
+
+        // InitStatsForLevel runs on summoning and again when the owner's level changes
+        if (me->getLevel() != _statsLevel)
+            ApplyCreatureStats();
+
+        AnyPetAI::UpdateAI(diff);
+
+        if (!me->getVictim() || !me->isInCombat())
+        {
+            if (_engaged)
+            {
+                _events.Reset();
+                _engaged = false;
+            }
+            return;
+        }
+
+        if (!_engaged)
+        {
+            _engaged = true;
+            ScheduleAbilities();
+        }
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING) || me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED))
+            return;
+
+        Unit* victim = me->getVictim();
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_ESCORT_SHADOWSTEP:
+                if (me->GetDistance(victim) > 8.0f && me->IsWithinDistInMap(victim, 40.0f))
+                {
+                    Cast(victim, SPELL_ESCORT_SHADOWSTEP);
+                    _events.ScheduleEvent(EVENT_ESCORT_SHADOWSTEP, 30000);
+                    _events.RescheduleEvent(EVENT_ESCORT_BACKSTAB, 500);
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_SHADOWSTEP, 1000);
+                break;
+            case EVENT_ESCORT_BACKSTAB:
+                if (me->IsWithinMeleeRange(victim))
+                {
+                    Cast(victim, SPELL_ESCORT_BACKSTAB);
+                    _events.ScheduleEvent(EVENT_ESCORT_BACKSTAB, urand(6000, 9000));
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_BACKSTAB, 1000);
+                break;
+            case EVENT_ESCORT_FAN_OF_KNIVES:
+                if (me->IsWithinDistInMap(victim, 8.0f))
+                {
+                    Cast(me, SPELL_ESCORT_FAN_OF_KNIVES);
+                    _events.ScheduleEvent(EVENT_ESCORT_FAN_OF_KNIVES, urand(10000, 14000));
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_FAN_OF_KNIVES, 1000);
+                break;
+            case EVENT_ESCORT_DOOMHOWL:
+                if (me->IsWithinDistInMap(victim, 10.0f))
+                {
+                    Cast(me, SPELL_ESCORT_DOOMHOWL);
+                    _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, urand(20000, 25000));
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, 1000);
+                break;
+            case EVENT_ESCORT_UNHOLY_SMITE:
+                if (me->IsWithinDistInMap(victim, 40.0f) && me->IsWithinLOSInMap(victim))
+                {
+                    Cast(victim, SPELL_ESCORT_UNHOLY_SMITE);
+                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, urand(5000, 7000));
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, 1000);
+                break;
+            case EVENT_ESCORT_UNHOLY_DARKNESS:
+                if (Unit* target = SelectHealTarget())
+                {
+                    Cast(target, SPELL_ESCORT_UNHOLY_DARKNESS);
+                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, urand(8000, 10000));
+                }
+                else
+                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, 1000);
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    void ApplyCreatureStats()
+    {
+        CreatureTemplate const* cinfo = me->GetCreatureTemplate();
+        CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(me->getLevel(), cinfo->unit_class);
+        if (!stats)
+            return;
+
+        float healthPct = _statsLevel ? me->GetHealthPct() : 100.0f;
+        uint32 health = uint32(stats->GenerateHealth(cinfo));
+        me->SetCreateHealth(health);
+        me->SetMaxHealth(health);
+        me->SetHealth(std::max<uint64>(1, uint64(health * healthPct / 100.0f)));
+
+        float damage = stats->GenerateBaseDamage(cinfo);
+        me->SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, damage);
+        me->SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, damage * 1.5f);
+        me->UpdateDamagePhysical(BASE_ATTACK);
+
+        _statsLevel = me->getLevel();
+    }
+
+    void ScheduleAbilities()
+    {
+        _events.Reset();
+        if (me->GetEntry() == NPC_BELMONT_ESCORT)
+        {
+            _events.ScheduleEvent(EVENT_ESCORT_SHADOWSTEP, 500);
+            _events.ScheduleEvent(EVENT_ESCORT_BACKSTAB, urand(3000, 5000));
+            _events.ScheduleEvent(EVENT_ESCORT_FAN_OF_KNIVES, urand(6000, 8000));
+        }
+        else
+        {
+            _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, urand(1500, 3000));
+            _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, urand(2000, 4000));
+            _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, 2000);
+        }
+    }
+
+    void Cast(Unit* target, uint32 spellId)
+    {
+        me->CastSpell(target, spellId, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
+    }
+
+    // The most wounded of the player, Arthura and the player's Belmont, under 60% health
+    Unit* SelectHealTarget()
+    {
+        std::vector<Unit*> candidates = { me };
+        if (Unit* owner = me->GetOwner())
+        {
+            candidates.push_back(owner);
+            if (Player* player = owner->ToPlayer())
+                if (Creature* belmont = FindPersonalSummonOf(player, NPC_BELMONT_ESCORT, 40.0f))
+                    candidates.push_back(belmont);
+        }
+
+        Unit* target = nullptr;
+        for (Unit* unit : candidates)
+            if (unit->IsAlive() && unit->GetHealthPct() < 60.0f && me->IsWithinDistInMap(unit, 40.0f) && me->IsWithinLOSInMap(unit)
+                && (!target || unit->GetHealthPct() < target->GetHealthPct()))
+                target = unit;
+        return target;
+    }
+
+    uint8 _statsLevel;
+    bool _engaged;
+    EventMap _events;
 };
 
 // 45557 - Deathstalker Commander Belmont (Summon Belmont 85079, the player's own)
@@ -1510,6 +1709,7 @@ void AddSC_silverpine_forward_command()
     RegisterCreatureAI(npc_silverpine_arthura_forward_command);
     RegisterSpellScript(spell_silverpine_the_great_escape_initialize);
     RegisterSpellScript(spell_silverpine_summon_belmont_escort);
+    RegisterCreatureAI(npc_silverpine_godfrey_escort);
     RegisterCreatureAI(npc_silverpine_belmont_great_escape);
     RegisterCreatureAI(npc_silverpine_arthura_great_escape);
     RegisterSpellAndAuraScriptPair(spell_silverpine_summon_forsaken_front_actors, spell_silverpine_summon_forsaken_front_actors_aura);
