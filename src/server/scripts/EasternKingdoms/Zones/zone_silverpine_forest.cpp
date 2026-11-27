@@ -31,6 +31,8 @@
 #include "SpellAuraEffects.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "MoveSplineInit.h"
+#include <limits>
 
 // The player's own summon of an entry around them. A nearest-creature search also finds group members' personal summons,
 // which play the same scene at the same spot.
@@ -2949,10 +2951,7 @@ enum Lordaeron
     EVENT_LORDAERON_TALK                        = 3,
     EVENT_LORDAERON_TALK_DONE                   = 4,
     EVENT_LORDAERON_FINISH                      = 5,
-    EVENT_LORDAERON_BOARD                       = 6,
-
-    // Point ids of the ride are this plus the index in the route
-    POINT_LORDAERON_ROUTE                       = 100
+    EVENT_LORDAERON_BOARD                       = 6
 };
 
 // Where Summon Sylvanas + Horse brings them (spell_target_position): beside Sylvanas at Forsaken High Command
@@ -3007,8 +3006,9 @@ G3D::Vector3 const LordaeronRoute[] =
     {  546.57f, 1461.51f, 108.17f }, {  541.70f, 1467.30f, 110.51f }, {  536.84f, 1473.10f, 113.00f }, {  531.98f, 1478.89f, 115.57f },
     {  527.11f, 1484.68f, 118.15f }, {  522.25f, 1490.48f, 120.63f }, {  517.38f, 1496.27f, 122.94f }, {  512.68f, 1501.41f, 124.76f },
     {  507.97f, 1506.55f, 126.26f }, {  503.27f, 1511.69f, 127.43f }, {  498.56f, 1516.83f, 128.69f }, {  493.86f, 1521.97f, 130.50f },
-    {  496.09f, 1529.18f, 129.73f }, {  498.32f, 1536.38f, 129.37f }, {  500.54f, 1543.59f, 129.37f }, {  502.77f, 1550.79f, 129.29f },
-    {  505.00f, 1558.00f, 129.15f }
+    {  496.09f, 1529.18f, 129.73f }, {  498.32f, 1536.38f, 129.37f }, {  500.54f, 1543.59f, 129.37f },
+    // the end, 7 yards short of the Sylvanas who stands at the Sepulcher (the flight path's last node, 505 1558, is past her)
+    {  501.50f, 1547.00f, 129.35f }
 };
 size_t const LordaeronRouteSize = sizeof(LordaeronRoute) / sizeof(LordaeronRoute[0]);
 
@@ -3103,7 +3103,7 @@ private:
 struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
 {
     npc_silverpine_sylvanas_windrunner_lordaeron(Creature* creature) : ScriptedAI(creature), _textId(0), _boardTries(0), _restarts(0),
-        _restartTimer(0), _started(false), _arrived(false), _talkDone(false), _finished(false) { }
+        _restartTimer(0), _restartPoint(0), _started(false), _arrived(false), _talkDone(false), _finished(false) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -3135,7 +3135,11 @@ struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
         _events.Update(diff);
 
         if (_started && !_arrived)
+        {
             UpdateRoute(horse, diff);
+            if (_finished)
+                return;
+        }
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
@@ -3204,7 +3208,9 @@ private:
         }
     }
 
-    // Sends the unit from where it is along the route from the given point on, as one smooth spline with no pathfinding
+    // Sends the unit from where it is along the route from the given point on, as one smooth spline with no pathfinding. The path is
+    // sent uncompressed: a compressed one gives the client each middle point as a packed offset from the middle of the path (at most
+    // 256 yards across, 128 up or down), and this route is 870 yards long, so the rider would see the horse on a scrambled path.
     static bool RideOn(Unit* unit, G3D::Vector3 const* route, size_t from)
     {
         std::vector<G3D::Vector3> path;
@@ -3217,8 +3223,12 @@ private:
         if (path.size() < 2)
             return false;
 
-        unit->GetMotionMaster()->MoveSmoothPath(POINT_LORDAERON_ROUTE, path.data(), path.size(), false);
-        return true;
+        Movement::MoveSplineInit init(*unit);
+        init.MovebyPath(path);
+        init.SetSmooth();
+        init.SetUncompressed();
+        init.SetWalk(false);
+        return init.Launch() > 0;
     }
 
     // The point after the one of the route nearest to the unit
@@ -3278,7 +3288,8 @@ private:
     }
 
     // Checked once a second. A spline that stopped short of the end (anything that stops a creature) is started again from the next
-    // point on; when the horse's spline is over at the end of the route, or could not be started again ten times, they have arrived.
+    // point on; when the horse's spline is over at the end of the route, they have arrived. If it was started again ten times without
+    // getting any further, the ride ends without the credit, as when the player gets off: Sylvanas at High Command starts it again.
     void UpdateRoute(Creature* horse, uint32 diff)
     {
         if (_restartTimer > diff)
@@ -3291,10 +3302,23 @@ private:
         if (horse->movespline->Finalized())
         {
             G3D::Vector3 const& end = LordaeronRoute[LordaeronRouteSize - 1];
-            if (horse->GetExactDist2d(end.x, end.y) < 3.0f || ++_restarts > 10 || !RideOn(horse, LordaeronRoute, NextRoutePoint(horse, LordaeronRoute)))
+            if (horse->GetExactDist2d(end.x, end.y) < 3.0f)
             {
                 _arrived = true;
                 TryFinish();
+                return;
+            }
+
+            size_t const next = NextRoutePoint(horse, LordaeronRoute);
+            if (next > _restartPoint)
+            {
+                _restartPoint = next;
+                _restarts = 0;
+            }
+
+            if (++_restarts > 10 || !RideOn(horse, LordaeronRoute, next))
+            {
+                EndRide(ObjectAccessor::GetPlayer(*me, _playerGUID), horse, false);
                 return;
             }
         }
@@ -3340,6 +3364,7 @@ private:
     uint32 _boardTries;
     uint32 _restarts;
     uint32 _restartTimer;
+    size_t _restartPoint;
     bool _started;
     bool _arrived;
     bool _talkDone;
