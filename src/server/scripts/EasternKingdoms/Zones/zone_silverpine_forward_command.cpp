@@ -27,6 +27,8 @@
 #include "TemporarySummon.h"
 #include "CreatureTextMgr.h"
 #include "DB2Stores.h"
+#include "GossipDef.h"
+#include "QuestData.h"
 
 // A personal summon of the player (or an actor of the player's scene) of an entry, alive and in reach. Lookups from the
 // player's side find only the player's own: group members can see each other's actors standing on the same spots. (Grid
@@ -1448,6 +1450,42 @@ struct npc_silverpine_sylvanas_forsaken_front : public ScriptedAI
     }
 };
 
+enum ResistanceIsFutile
+{
+    QUEST_RESISTANCE_IS_FUTILE                  = 27423,
+};
+
+// 6256 - Emberstone Village, around Deathstalker Commander Belmont (radius 30)
+// Resistance is Futile comes over the F.C.D. "when walking a few steps outside the area where you accept A Man Named Godfrey"
+// (warcraft.wiki.gg). Belmont stands inside this trigger, so a player who hands in Fall Back! and takes A Man Named Godfrey is
+// already in it and never enters it: offer the quest on leaving it as well as on entering. Leaving is reported from wherever
+// the player ended up (teleport, hearth), so it only counts a few steps outside the sphere. 6257-6259 further west keep their
+// SmartAI offers. CanTakeQuest keeps the prerequisite (Fall Back! rewarded) and stops once the quest is taken or done.
+class at_silverpine_emberstone_resistance_is_futile : public AreaTriggerScript
+{
+public:
+    at_silverpine_emberstone_resistance_is_futile() : AreaTriggerScript("at_silverpine_emberstone_resistance_is_futile") { }
+
+    bool OnTrigger(Player* player, AreaTriggerEntry const* trigger, bool enter) override
+    {
+        if (!player->IsAlive() || player->isInFlight() || player->GetVehicle())
+            return true;
+
+        if (!enter && (player->GetMapId() != trigger->ContinentID
+            || player->GetExactDist(trigger->Pos.X, trigger->Pos.Y, trigger->Pos.Z) > trigger->Radius + 15.0f))
+            return true;
+
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_RESISTANCE_IS_FUTILE);
+        if (!quest || !player->CanTakeQuest(quest, false))
+            return true;
+
+        // As SMART_ACTION_OFFER_QUEST does from an area trigger: the player is his own quest giver
+        player->SetPopupQuestId(quest->GetQuestId());
+        player->PlayerTalkClass->SendQuestGiverQuestDetails(quest, player->GetGUID(), true, false);
+        return true;
+    }
+};
+
 void AddSC_silverpine_forward_command()
 {
     RegisterCreatureAI(npc_silverpine_gilneas_camera);
@@ -1462,4 +1500,5 @@ void AddSC_silverpine_forward_command()
     RegisterCreatureAI(npc_silverpine_sylvanas_rise_godfrey);
     RegisterCreatureAI(npc_silverpine_forsaken_front_actor);
     RegisterCreatureAI(npc_silverpine_sylvanas_forsaken_front);
+    new at_silverpine_emberstone_resistance_is_futile();
 }
