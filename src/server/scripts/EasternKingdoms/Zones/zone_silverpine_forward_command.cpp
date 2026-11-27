@@ -512,8 +512,10 @@ enum TheGreatEscape
     NPC_GODFREY_CORPSE_GREAT_ESCAPE             = 45556,
     NPC_BELMONT_GREAT_ESCAPE                    = 45557,
     NPC_BELMONT_ESCORT                          = 45474,
+    NPC_ARTHURA_ESCORT                          = 45473,
 
     SPELL_SUMMON_BELMONT_ESCORT                 = 84944,
+    SPELL_SUMMON_ARTHURA_ESCORT                 = 84941,
     SPELL_FLIGHT_OF_THE_VALKYR                  = 85073,
     SPELL_FLIGHT_OF_THE_VALKYR_RIDE             = 85074,
 
@@ -577,15 +579,27 @@ Position const GreatEscapeLandingPos = { -188.5f, 1263.0f, 48.3f };
 
 float const GreatEscapeFlightSpeedRate = 2.5f;
 
-// The escort Belmont (45474, Summon Belmont 84944, a guardian that follows the player since A Man Named Godfrey) stays behind
-static void DismissBelmontEscort(Player* player)
+// The player's escorts since A Man Named Godfrey: guardians that follow and fight beside the player
+static void DismissGodfreyEscort(Player* player, uint32 entry, uint32 summonSpell)
 {
     std::list<Creature*> escorts;
-    player->GetCreatureListWithEntryInGrid(escorts, NPC_BELMONT_ESCORT, 200.0f);
+    player->GetCreatureListWithEntryInGrid(escorts, entry, 200.0f);
     for (Creature* escort : escorts)
         if (escort->isSummon() && escort->ToTempSummon()->GetSummonerGUID() == player->GetGUID())
             escort->DespawnOrUnsummon();
-    player->RemoveAurasDueToSpell(SPELL_SUMMON_BELMONT_ESCORT);
+    player->RemoveAurasDueToSpell(summonSpell);
+}
+
+// The escort Belmont (45474, Summon Belmont 84944) stays behind
+static void DismissBelmontEscort(Player* player)
+{
+    DismissGodfreyEscort(player, NPC_BELMONT_ESCORT, SPELL_SUMMON_BELMONT_ESCORT);
+}
+
+// The escort Arthura (45473, Summon Arthura 84941) gives way to the Arthura of the flight (45555), who carries the player
+static void DismissArthuraEscort(Player* player)
+{
+    DismissGodfreyEscort(player, NPC_ARTHURA_ESCORT, SPELL_SUMMON_ARTHURA_ESCORT);
 }
 
 // 89225 - The Great Escape Initialize
@@ -608,6 +622,8 @@ class spell_silverpine_the_great_escape_initialize : public SpellScript
 
         if (FindPersonalSummonOf(player, NPC_ARTHURA_GREAT_ESCAPE, 200.0f))
             return;
+
+        DismissArthuraEscort(player);
 
         if (player->GetExactDist2d(GreatEscapeTempestsReachPos.GetPositionX(), GreatEscapeTempestsReachPos.GetPositionY()) <= GreatEscapeTempestsReachRange)
         {
@@ -639,17 +655,18 @@ class spell_silverpine_the_great_escape_initialize : public SpellScript
     }
 };
 
-// 84944 - Summon Belmont (A Man Named Godfrey)
-// One escort per player: Belmont 45312's SmartAI casts it on accepting the quest and again when a player who lost the escort
-// (relog, death) talks to him; Legion does not unsummon an earlier summon of the same slot (TempSummon::InitStats).
+// 84944 - Summon Belmont, 84941 - Summon Arthura (A Man Named Godfrey)
+// One escort of each per player: Belmont 45312's SmartAI casts both on accepting the quest and again when a player who lost
+// them (relog, death) talks to him; Legion does not unsummon an earlier summon of the same slot (TempSummon::InitStats).
 class spell_silverpine_summon_belmont_escort : public SpellScript
 {
     PrepareSpellScript(spell_silverpine_summon_belmont_escort);
 
     SpellCastResult CheckCast()
     {
+        uint32 entry = GetSpellInfo()->Id == SPELL_SUMMON_ARTHURA_ESCORT ? NPC_ARTHURA_ESCORT : NPC_BELMONT_ESCORT;
         if (Player* player = GetCaster()->ToPlayer())
-            if (FindPersonalSummonOf(player, NPC_BELMONT_ESCORT, 200.0f))
+            if (FindPersonalSummonOf(player, entry, 200.0f))
                 return SPELL_FAILED_DONT_REPORT;
         return SPELL_CAST_OK;
     }
