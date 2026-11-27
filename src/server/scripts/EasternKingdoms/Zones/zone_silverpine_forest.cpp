@@ -24,6 +24,7 @@
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
 #include "CombatAI.h"
+#include "MoveSpline.h"
 #include "Player.h"
 #include "QuestData.h"
 #include "SpellScript.h"
@@ -2957,29 +2958,59 @@ enum Lordaeron
 // Where Summon Sylvanas + Horse brings them (spell_target_position): beside Sylvanas at Forsaken High Command
 Position const LordaeronStartPos = { 1381.35f, 1040.73f, 54.4004f };
 
-// The ride to the Sepulcher. Nothing was sniffed: the nodes follow the flight path from Forsaken High Command to the Sepulcher (TaxiPath
-// 2436) at its flight height, and the ground height under them is taken when the ride starts
-Position const LordaeronRoute[] =
+// The ride to the Sepulcher, ridden as one smooth spline through these points with no pathfinding, so the navmesh has no say in it.
+// Nothing of the ride was sniffed. From the road below Forsaken High Command to the turn for the Sepulcher the points follow the
+// road and its bridge over the ravine as a sniffed road patrol walks it (TDB 4.4.2 path 3578480); the way out of High Command and
+// the way up the hill are the nodes of the flight path between them (TaxiPath 2436), which runs along the Sepulcher guards. The
+// points are every 8 yards with the terrain height under them (ClientData maps), except on the bridge deck, which is not terrain:
+// there they rise evenly from one end of the bridge to the other, as the patrol's heights do (the deck is at z 55-57, the ravine
+// floor 30 yards below).
+// Before: steps every 30 yards along the straight flight line, each a pathed MovePoint to the ground height under it. The steps
+// were off the road, so the horse wandered from one side to the other and every step was a new up and down path; at the bridge
+// the flight line runs 10 yards north of the deck, so its step there was on the ravine floor and the horse went down and back up.
+G3D::Vector3 const LordaeronRoute[] =
 {
-    { 1364.59f, 1018.76f,  63.5146f },
-    { 1339.20f, 1014.64f,  65.9663f },
-    { 1322.84f, 1013.92f,  67.7506f },
-    { 1305.81f, 1031.70f,  69.7352f },
-    { 1278.24f, 1066.53f,  72.4136f },
-    { 1199.84f, 1156.39f,  72.4136f },
-    { 1097.92f, 1229.40f,  71.4961f },
-    {  994.83f, 1303.97f,  61.7403f },
-    {  898.08f, 1349.14f,  78.4122f },
-    {  844.41f, 1370.97f,  81.4349f },
-    {  796.46f, 1357.22f,  81.4349f },
-    {  739.80f, 1358.21f,  83.0237f },
-    {  649.94f, 1359.79f,  97.9831f },
-    {  594.89f, 1391.85f, 117.8470f },
-    {  556.30f, 1449.92f, 122.5310f },
-    {  517.38f, 1496.27f, 134.1770f },
-    {  493.86f, 1521.97f, 137.7760f },
-    {  505.00f, 1558.00f, 135.0000f }
+    { 1364.59f, 1018.76f,  52.59f }, { 1358.24f, 1017.73f,  52.24f }, { 1351.89f, 1016.70f,  52.60f }, { 1345.55f, 1015.67f,  53.85f },
+    { 1339.20f, 1014.64f,  54.61f }, { 1332.72f, 1015.43f,  54.60f }, { 1326.23f, 1016.23f,  54.60f }, { 1322.52f, 1022.49f,  54.60f },
+    { 1318.81f, 1028.74f,  54.60f }, { 1315.10f, 1035.00f,  54.60f }, { 1311.38f, 1041.26f,  54.60f }, { 1307.67f, 1047.52f,  54.60f },
+    { 1303.96f, 1053.78f,  54.47f }, { 1300.25f, 1060.03f,  54.26f }, { 1296.54f, 1066.29f,  54.07f }, { 1291.53f, 1072.23f,  53.66f },
+    { 1286.52f, 1078.18f,  53.29f }, { 1281.51f, 1084.12f,  52.94f }, { 1276.50f, 1090.07f,  52.39f }, { 1271.49f, 1096.01f,  51.89f },
+    { 1265.76f, 1100.97f,  51.44f }, { 1260.03f, 1105.93f,  51.42f }, { 1254.29f, 1110.89f,  51.42f }, { 1248.56f, 1115.85f,  51.08f },
+    { 1242.83f, 1120.81f,  50.48f }, { 1237.31f, 1124.86f,  50.48f }, { 1231.78f, 1128.90f,  50.48f }, { 1226.26f, 1132.95f,  50.48f },
+    { 1220.73f, 1136.99f,  50.48f }, { 1215.21f, 1141.04f,  50.48f }, { 1209.18f, 1145.35f,  49.81f }, { 1203.15f, 1149.67f,  49.56f },
+    { 1197.12f, 1153.98f,  49.40f }, { 1191.10f, 1158.29f,  49.21f }, { 1185.07f, 1162.61f,  49.05f }, { 1179.04f, 1166.92f,  48.89f },
+    { 1173.04f, 1170.61f,  48.69f }, { 1167.05f, 1174.29f,  48.56f }, { 1161.05f, 1177.98f,  48.40f }, { 1155.05f, 1181.67f,  48.37f },
+    { 1149.06f, 1185.35f,  48.19f }, { 1143.06f, 1189.04f,  47.94f }, { 1136.65f, 1193.29f,  47.68f }, { 1130.25f, 1197.53f,  47.38f },
+    { 1123.84f, 1201.78f,  47.12f }, { 1117.43f, 1206.03f,  46.82f }, { 1111.03f, 1210.27f,  46.55f }, { 1104.62f, 1214.52f,  46.39f },
+    { 1099.55f, 1219.35f,  46.36f }, { 1094.48f, 1224.18f,  46.33f }, { 1089.40f, 1229.02f,  46.31f }, { 1084.33f, 1233.85f,  46.28f },
+    { 1079.26f, 1238.68f,  46.25f }, { 1074.01f, 1244.08f,  46.21f }, { 1068.75f, 1249.49f,  46.18f }, { 1063.49f, 1254.89f,  46.14f },
+    { 1058.24f, 1260.29f,  46.11f }, { 1052.83f, 1264.87f,  46.08f }, { 1047.42f, 1269.45f,  46.05f }, { 1042.02f, 1274.03f,  46.03f },
+    { 1036.61f, 1278.61f,  46.01f }, { 1031.20f, 1283.19f,  45.99f }, { 1025.71f, 1286.72f,  45.97f }, { 1020.21f, 1290.24f,  45.95f },
+    { 1014.72f, 1293.77f,  45.93f }, { 1009.22f, 1297.29f,  45.90f }, { 1003.73f, 1300.82f,  45.88f }, {  997.72f, 1304.61f,  45.85f },
+    {  991.70f, 1308.40f,  45.80f }, {  985.68f, 1312.19f,  45.74f }, {  979.67f, 1315.98f,  45.70f }, {  973.65f, 1319.77f,  45.75f },
+    {  967.91f, 1323.30f,  45.87f }, {  962.16f, 1326.84f,  46.03f }, {  956.42f, 1330.37f,  46.19f }, {  950.67f, 1333.91f,  46.28f },
+    {  944.92f, 1337.44f,  46.46f }, {  938.89f, 1340.10f,  46.78f }, {  932.85f, 1342.76f,  47.18f }, {  926.81f, 1345.41f,  47.40f },
+    {  920.77f, 1348.07f,  47.86f }, {  914.74f, 1350.73f,  48.23f }, {  907.12f, 1352.91f,  48.62f }, {  899.50f, 1355.10f,  49.22f },
+    {  891.88f, 1357.29f,  50.26f }, {  884.26f, 1359.47f,  51.58f }, {  876.91f, 1359.80f,  52.74f }, {  869.56f, 1360.14f,  53.98f },
+    {  862.21f, 1360.47f,  55.06f }, {  854.71f, 1360.46f,  55.35f }, {  847.21f, 1360.45f,  55.65f }, {  839.72f, 1360.45f,  55.94f },
+    {  832.22f, 1360.44f,  56.24f }, {  824.72f, 1360.43f,  56.53f }, {  817.23f, 1360.42f,  56.83f }, {  810.12f, 1360.65f,  58.31f },
+    {  803.02f, 1360.88f,  59.63f }, {  795.91f, 1361.10f,  60.80f }, {  788.81f, 1361.33f,  62.12f }, {  781.71f, 1361.56f,  63.36f },
+    {  775.39f, 1361.95f,  64.52f }, {  769.06f, 1362.34f,  65.79f }, {  762.74f, 1362.73f,  67.08f }, {  756.42f, 1363.12f,  68.19f },
+    {  748.91f, 1361.28f,  69.35f }, {  741.40f, 1359.44f,  70.44f }, {  733.88f, 1357.60f,  71.51f }, {  726.37f, 1355.76f,  72.64f },
+    {  718.73f, 1356.16f,  73.85f }, {  711.09f, 1356.57f,  74.87f }, {  703.44f, 1356.97f,  75.21f }, {  695.80f, 1357.37f,  74.80f },
+    {  688.16f, 1357.78f,  75.63f }, {  680.51f, 1358.18f,  77.70f }, {  672.87f, 1358.58f,  78.89f }, {  665.23f, 1358.98f,  79.66f },
+    {  657.58f, 1359.39f,  81.65f }, {  649.94f, 1359.79f,  83.48f }, {  643.06f, 1363.80f,  85.29f }, {  636.18f, 1367.80f,  86.16f },
+    {  629.30f, 1371.81f,  86.84f }, {  622.41f, 1375.82f,  87.99f }, {  615.53f, 1379.83f,  89.03f }, {  608.65f, 1383.84f,  89.85f },
+    {  601.77f, 1387.84f,  90.48f }, {  594.89f, 1391.85f,  91.25f }, {  590.60f, 1398.30f,  92.44f }, {  586.31f, 1404.75f,  93.76f },
+    {  582.03f, 1411.21f,  95.17f }, {  577.74f, 1417.66f,  96.56f }, {  573.45f, 1424.11f,  97.89f }, {  569.16f, 1430.56f,  99.20f },
+    {  564.88f, 1437.02f, 100.68f }, {  560.59f, 1443.47f, 102.31f }, {  556.30f, 1449.92f, 104.15f }, {  551.43f, 1455.71f, 106.04f },
+    {  546.57f, 1461.51f, 108.17f }, {  541.70f, 1467.30f, 110.51f }, {  536.84f, 1473.10f, 113.00f }, {  531.98f, 1478.89f, 115.57f },
+    {  527.11f, 1484.68f, 118.15f }, {  522.25f, 1490.48f, 120.63f }, {  517.38f, 1496.27f, 122.94f }, {  512.68f, 1501.41f, 124.76f },
+    {  507.97f, 1506.55f, 126.26f }, {  503.27f, 1511.69f, 127.43f }, {  498.56f, 1516.83f, 128.69f }, {  493.86f, 1521.97f, 130.50f },
+    {  496.09f, 1529.18f, 129.73f }, {  498.32f, 1536.38f, 129.37f }, {  500.54f, 1543.59f, 129.37f }, {  502.77f, 1550.79f, 129.29f },
+    {  505.00f, 1558.00f, 129.15f }
 };
+size_t const LordaeronRouteSize = sizeof(LordaeronRoute) / sizeof(LordaeronRoute[0]);
 
 // How long each of Sylvanas' 22 lines lasts before the next one
 uint32 const LordaeronTextDelays[] =
@@ -2988,11 +3019,10 @@ uint32 const LordaeronTextDelays[] =
 };
 uint32 const LordaeronTextCount = sizeof(LordaeronTextDelays) / sizeof(LordaeronTextDelays[0]);
 
-float const LordaeronMaxStep            = 30.0f;
-// The horse goes on to the next step this close to the current one, so that it never stops on the way
-float const LordaeronStepLead           = 8.0f;
-float const WarhorseLordaeronSpeedRate  = 1.0f;
-float const SylvanasLordaeronSpeedRate  = 1.1f;
+// Sylvanas rides this far to the left of the horse, on a route of her own beside its route (the bridge deck is 10 yards wide)
+float const LordaeronSideOffset         = 2.5f;
+// About 1150 yards at 6.3 yards a second: the horse arrives a little before Sylvanas has told the whole story (193 seconds)
+float const WarhorseLordaeronSpeedRate  = 0.9f;
 
 enum ToForsakenForwardCommand
 {
@@ -3072,8 +3102,8 @@ private:
 // the player is credited and set down. The horse leads, as the player's camera is on it.
 struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
 {
-    npc_silverpine_sylvanas_windrunner_lordaeron(Creature* creature) : ScriptedAI(creature), _routePoint(0), _textId(0), _boardTries(0),
-        _started(false), _arrived(false), _talkDone(false), _finished(false) { }
+    npc_silverpine_sylvanas_windrunner_lordaeron(Creature* creature) : ScriptedAI(creature), _textId(0), _boardTries(0), _restarts(0),
+        _restartTimer(0), _started(false), _arrived(false), _talkDone(false), _finished(false) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -3083,9 +3113,7 @@ struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->SetWalk(false);
-        me->SetSpeed(MOVE_RUN, SylvanasLordaeronSpeedRate);
 
-        BuildRoute();
         _events.ScheduleEvent(EVENT_LORDAERON_WAIT_FOR_RIDER, 1000);
     }
 
@@ -3107,7 +3135,7 @@ struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
         _events.Update(diff);
 
         if (_started && !_arrived)
-            UpdateRoute(horse);
+            UpdateRoute(horse, diff);
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
@@ -3147,31 +3175,79 @@ struct npc_silverpine_sylvanas_windrunner_lordaeron : public ScriptedAI
     }
 
 private:
-    // Splits the route into short steps, so that each one finds a ground path, at the ground height under the flight path
-    void BuildRoute()
+    // Sylvanas' own route beside the horse's: each point LordaeronSideOffset to the left of the horse's one, at the ground height
+    // there, which is taken only when it is close to the horse's height (never the ravine floor under the bridge or its roof)
+    void BuildSideRoute()
     {
-        _route.clear();
-
-        Position from = me->GetPosition();
-        for (Position const& node : LordaeronRoute)
+        _sideRoute.clear();
+        _sideRoute.reserve(LordaeronRouteSize);
+        for (size_t i = 0; i < LordaeronRouteSize; ++i)
         {
-            float dist = from.GetExactDist2d(node.GetPositionX(), node.GetPositionY());
-            uint32 steps = std::max<uint32>(1, uint32(std::ceil(dist / LordaeronMaxStep)));
-            for (uint32 i = 1; i <= steps; ++i)
+            G3D::Vector3 const& prev = LordaeronRoute[i > 0 ? i - 1 : i];
+            G3D::Vector3 const& next = LordaeronRoute[i + 1 < LordaeronRouteSize ? i + 1 : i];
+            float const dx = next.x - prev.x;
+            float const dy = next.y - prev.y;
+            float const length = std::sqrt(dx * dx + dy * dy);
+
+            G3D::Vector3 point = LordaeronRoute[i];
+            if (length > 0.1f)
             {
-                float t = float(i) / float(steps);
-                float x = from.GetPositionX() + (node.GetPositionX() - from.GetPositionX()) * t;
-                float y = from.GetPositionY() + (node.GetPositionY() - from.GetPositionY()) * t;
-                float z = from.GetPositionZ() + (node.GetPositionZ() - from.GetPositionZ()) * t;
-
-                float ground = me->GetMap()->GetHeight(me->GetPhases(), x, y, z + 20.0f, true);
-                if (ground > INVALID_HEIGHT)
-                    z = ground;
-
-                _route.push_back(Position(x, y, z));
+                point.x -= dy / length * LordaeronSideOffset;
+                point.y += dx / length * LordaeronSideOffset;
             }
-            from = node;
+
+            float const ground = me->GetMap()->GetHeight(me->GetPhases(), point.x, point.y, point.z + 2.0f, true, 6.0f);
+            if (ground > INVALID_HEIGHT && std::fabs(ground - point.z) < 2.0f)
+                point.z = ground;
+
+            _sideRoute.push_back(point);
         }
+    }
+
+    // Sends the unit from where it is along the route from the given point on, as one smooth spline with no pathfinding
+    static bool RideOn(Unit* unit, G3D::Vector3 const* route, size_t from)
+    {
+        std::vector<G3D::Vector3> path;
+        path.reserve(LordaeronRouteSize - from + 1);
+        path.emplace_back(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ());     // the spline puts the current position here
+        for (size_t i = from; i < LordaeronRouteSize; ++i)
+            if ((route[i] - path.back()).length() >= 1.0f)      // a spline with a segment under 0.1 yards is refused
+                path.push_back(route[i]);
+
+        if (path.size() < 2)
+            return false;
+
+        unit->GetMotionMaster()->MoveSmoothPath(POINT_LORDAERON_ROUTE, path.data(), path.size(), false);
+        return true;
+    }
+
+    // The point after the one of the route nearest to the unit
+    static size_t NextRoutePoint(Unit const* unit, G3D::Vector3 const* route)
+    {
+        size_t nearest = 0;
+        float nearestDist = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < LordaeronRouteSize; ++i)
+        {
+            float const dist = unit->GetExactDist2d(route[i].x, route[i].y);
+            if (dist < nearestDist)
+            {
+                nearest = i;
+                nearestDist = dist;
+            }
+        }
+        return std::min(nearest + 1, LordaeronRouteSize - 1);
+    }
+
+    static float RouteLength(Unit const* unit, G3D::Vector3 const* route)
+    {
+        G3D::Vector3 last(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ());
+        float length = 0.0f;
+        for (size_t i = 0; i < LordaeronRouteSize; ++i)
+        {
+            length += (route[i] - last).length();
+            last = route[i];
+        }
+        return length;
     }
 
     void StartRide(Creature* horse)
@@ -3183,40 +3259,49 @@ private:
         if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
             player->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
 
+        BuildSideRoute();
+
         horse->SetWalk(false);
         horse->SetSpeed(MOVE_RUN, WarhorseLordaeronSpeedRate);
         horse->GetMotionMaster()->Clear();
-        MoveHorseTo(horse, 0);
+        RideOn(horse, LordaeronRoute, 0);
 
+        // She keeps level with the horse: her route is longer or shorter than its route by the turns, so her speed is scaled to match
+        float const horseLength = RouteLength(horse, LordaeronRoute);
+        float const sideLength = RouteLength(me, _sideRoute.data());
+        me->SetSpeed(MOVE_RUN, WarhorseLordaeronSpeedRate * (horseLength > 1.0f ? sideLength / horseLength : 1.0f));
         me->GetMotionMaster()->Clear();
-        me->GetMotionMaster()->MoveFollow(horse, 3.0f, float(M_PI / 2.0f));
+        RideOn(me, _sideRoute.data(), 0);
 
+        _restartTimer = 1000;
         _events.ScheduleEvent(EVENT_LORDAERON_TALK, 3000);
     }
 
-    // Each step is a pathed move of the horse, started before the previous one ends; one that ended early (no path) is started again
-    void UpdateRoute(Creature* horse)
+    // Checked once a second. A spline that stopped short of the end (anything that stops a creature) is started again from the next
+    // point on; when the horse's spline is over at the end of the route, or could not be started again ten times, they have arrived.
+    void UpdateRoute(Creature* horse, uint32 diff)
     {
-        bool const lastPoint = _routePoint + 1 >= _route.size();
-        float const dist = horse->GetExactDist2d(_route[_routePoint].GetPositionX(), _route[_routePoint].GetPositionY());
-        bool const moving = horse->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
-
-        if (lastPoint)
+        if (_restartTimer > diff)
         {
-            if (!moving)
+            _restartTimer -= diff;
+            return;
+        }
+        _restartTimer = 1000;
+
+        if (horse->movespline->Finalized())
+        {
+            G3D::Vector3 const& end = LordaeronRoute[LordaeronRouteSize - 1];
+            if (horse->GetExactDist2d(end.x, end.y) < 3.0f || ++_restarts > 10 || !RideOn(horse, LordaeronRoute, NextRoutePoint(horse, LordaeronRoute)))
             {
                 _arrived = true;
                 TryFinish();
+                return;
             }
         }
-        else if (dist < LordaeronStepLead || !moving)
-            MoveHorseTo(horse, _routePoint + 1);
-    }
 
-    void MoveHorseTo(Creature* horse, uint32 routePoint)
-    {
-        _routePoint = routePoint;
-        horse->GetMotionMaster()->MovePoint(POINT_LORDAERON_ROUTE + _routePoint, _route[_routePoint], true);
+        G3D::Vector3 const& sideEnd = _sideRoute.back();
+        if (me->movespline->Finalized() && me->GetExactDist2d(sideEnd.x, sideEnd.y) >= 3.0f)
+            RideOn(me, _sideRoute.data(), NextRoutePoint(me, _sideRoute.data()));
     }
 
     void TryFinish()
@@ -3250,10 +3335,11 @@ private:
     EventMap _events;
     ObjectGuid _playerGUID;
     ObjectGuid _horseGUID;
-    std::vector<Position> _route;
-    uint32 _routePoint;
+    std::vector<G3D::Vector3> _sideRoute;
     uint32 _textId;
     uint32 _boardTries;
+    uint32 _restarts;
+    uint32 _restartTimer;
     bool _started;
     bool _arrived;
     bool _talkDone;
