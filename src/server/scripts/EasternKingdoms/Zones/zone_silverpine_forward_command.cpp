@@ -716,11 +716,22 @@ struct npc_silverpine_godfrey_escort : public AnyPetAI
         if (!me->IsAlive())
             return;
 
-        // InitStatsForLevel runs on summoning and again when the owner's level changes
-        if (me->getLevel() != _statsLevel)
-            ApplyCreatureStats();
+        // Guardian::InitStatsForLevel runs only on summoning: nothing re-levels a guardian when its owner dings, so it is run
+        // again here, and the creature stats after it
+        if (Unit* owner = me->GetOwner())
+            if (owner->GetEffectiveLevel() && owner->GetEffectiveLevel() != me->getLevel() && me->isGuardian())
+            {
+                float healthPct = me->GetHealthPct();
+                static_cast<Guardian*>(me)->InitStatsForLevel(owner->GetEffectiveLevel());
+                ApplyCreatureStats(healthPct);
+            }
 
-        AnyPetAI::UpdateAI(diff);
+        if (me->getLevel() != _statsLevel)
+            ApplyCreatureStats(_statsLevel ? me->GetHealthPct() : 100.0f);
+
+        // AnyPetAI interrupts every cast while its victim is crowd controlled; Unholy Darkness heals and is kept going
+        if (!IsCastingHeal())
+            AnyPetAI::UpdateAI(diff);
 
         if (!me->getVictim() || !me->isInCombat())
         {
@@ -740,82 +751,71 @@ struct npc_silverpine_godfrey_escort : public AnyPetAI
 
         _events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING) || me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED))
+        // Silence and pacify make the cast fail, and it is tried again
+        if (me->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_CONTROLLED))
+            return;
+
+        uint32 eventId = _events.ExecuteEvent();
+        if (!eventId)
             return;
 
         Unit* victim = me->getVictim();
 
-        switch (_events.ExecuteEvent())
+        // No offensive cast on a target under crowd control (it would break it); the heal goes on
+        if (eventId != EVENT_ESCORT_UNHOLY_DARKNESS && victim->HasCrowdControlAura(me))
+        {
+            _events.ScheduleEvent(eventId, 500);
+            return;
+        }
+
+        // An ability waits for its cooldown only when the cast went off, and is tried again shortly otherwise
+        uint32 cooldown = 0;
+        switch (eventId)
         {
             case EVENT_ESCORT_SHADOWSTEP:
-                if (me->GetDistance(victim) > 8.0f && me->IsWithinDistInMap(victim, 40.0f))
+                if (me->GetDistance(victim) > 8.0f && me->IsWithinDistInMap(victim, 40.0f) && TryCast(victim, SPELL_ESCORT_SHADOWSTEP))
                 {
-                    Cast(victim, SPELL_ESCORT_SHADOWSTEP);
-                    _events.ScheduleEvent(EVENT_ESCORT_SHADOWSTEP, 30000);
+                    cooldown = 30000;
                     _events.RescheduleEvent(EVENT_ESCORT_BACKSTAB, 500);
                 }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_SHADOWSTEP, 1000);
                 break;
             case EVENT_ESCORT_BACKSTAB:
-                if (me->IsWithinMeleeRange(victim))
-                {
-                    Cast(victim, SPELL_ESCORT_BACKSTAB);
-                    _events.ScheduleEvent(EVENT_ESCORT_BACKSTAB, urand(6000, 9000));
-                }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_BACKSTAB, 1000);
+                if (me->IsWithinMeleeRange(victim) && TryCast(victim, SPELL_ESCORT_BACKSTAB))
+                    cooldown = urand(6000, 9000);
                 break;
             case EVENT_ESCORT_FAN_OF_KNIVES:
-                if (me->IsWithinDistInMap(victim, 8.0f))
-                {
-                    Cast(me, SPELL_ESCORT_FAN_OF_KNIVES);
-                    _events.ScheduleEvent(EVENT_ESCORT_FAN_OF_KNIVES, urand(10000, 14000));
-                }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_FAN_OF_KNIVES, 1000);
+                if (me->IsWithinDistInMap(victim, 8.0f) && TryCast(me, SPELL_ESCORT_FAN_OF_KNIVES))
+                    cooldown = urand(10000, 14000);
                 break;
             case EVENT_ESCORT_DOOMHOWL:
-                if (me->IsWithinDistInMap(victim, 10.0f))
-                {
-                    Cast(me, SPELL_ESCORT_DOOMHOWL);
-                    _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, urand(20000, 25000));
-                }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, 1000);
+                if (me->IsWithinDistInMap(victim, 10.0f) && TryCast(me, SPELL_ESCORT_DOOMHOWL))
+                    cooldown = urand(20000, 25000);
                 break;
             case EVENT_ESCORT_UNHOLY_SMITE:
-                if (me->IsWithinDistInMap(victim, 40.0f) && me->IsWithinLOSInMap(victim))
-                {
-                    Cast(victim, SPELL_ESCORT_UNHOLY_SMITE);
-                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, urand(5000, 7000));
-                }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, 1000);
+                if (me->IsWithinDistInMap(victim, 40.0f) && me->IsWithinLOSInMap(victim) && TryCast(victim, SPELL_ESCORT_UNHOLY_SMITE))
+                    cooldown = urand(5000, 7000);
                 break;
             case EVENT_ESCORT_UNHOLY_DARKNESS:
                 if (Unit* target = SelectHealTarget())
-                {
-                    Cast(target, SPELL_ESCORT_UNHOLY_DARKNESS);
-                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, urand(8000, 10000));
-                }
-                else
-                    _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, 1000);
+                    if (TryCast(target, SPELL_ESCORT_UNHOLY_DARKNESS))
+                        cooldown = urand(8000, 10000);
                 break;
             default:
-                break;
+                return;
         }
+
+        _events.ScheduleEvent(eventId, cooldown ? cooldown : 500);
     }
 
 private:
-    void ApplyCreatureStats()
+    // A creature's health and weapon at the guardian's level (Creature::SelectLevel)
+    void ApplyCreatureStats(float healthPct)
     {
         CreatureTemplate const* cinfo = me->GetCreatureTemplate();
         CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(me->getLevel(), cinfo->unit_class);
         if (!stats)
             return;
 
-        float healthPct = _statsLevel ? me->GetHealthPct() : 100.0f;
         uint32 health = uint32(stats->GenerateHealth(cinfo));
         me->SetCreateHealth(health);
         me->SetMaxHealth(health);
@@ -843,29 +843,38 @@ private:
             _events.ScheduleEvent(EVENT_ESCORT_DOOMHOWL, urand(1500, 3000));
             _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_SMITE, urand(2000, 4000));
             _events.ScheduleEvent(EVENT_ESCORT_UNHOLY_DARKNESS, 2000);
+
+            // The player's Belmont, looked up once per fight for the heal
+            _belmontGUID.Clear();
+            if (Unit* owner = me->GetOwner())
+                if (Player* player = owner->ToPlayer())
+                    if (Creature* belmont = FindPersonalSummonOf(player, NPC_BELMONT_ESCORT, 60.0f))
+                        _belmontGUID = belmont->GetGUID();
         }
     }
 
-    void Cast(Unit* target, uint32 spellId)
+    // Costs ignored (a guardian has mana, Belmont's spells cost energy); Doomhowl, Unholy Darkness and Fan of Knives share a GCD
+    bool TryCast(Unit* target, uint32 spellId)
     {
-        me->CastSpell(target, spellId, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
+        return me->CastSpell(target, spellId, TriggerCastFlags(TRIGGERED_IGNORE_POWER_AND_REAGENT_COST | TRIGGERED_IGNORE_GCD)) == SPELL_CAST_OK;
+    }
+
+    bool IsCastingHeal() const
+    {
+        Spell* spell = me->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return spell && spell->GetSpellInfo()->Id == SPELL_ESCORT_UNHOLY_DARKNESS;
     }
 
     // The most wounded of the player, Arthura and the player's Belmont, under 60% health
     Unit* SelectHealTarget()
     {
-        std::vector<Unit*> candidates = { me };
-        if (Unit* owner = me->GetOwner())
-        {
-            candidates.push_back(owner);
-            if (Player* player = owner->ToPlayer())
-                if (Creature* belmont = FindPersonalSummonOf(player, NPC_BELMONT_ESCORT, 40.0f))
-                    candidates.push_back(belmont);
-        }
+        Unit* candidates[3] = { me, me->GetOwner(), nullptr };
+        if (!_belmontGUID.IsEmpty())
+            candidates[2] = ObjectAccessor::GetCreature(*me, _belmontGUID);
 
         Unit* target = nullptr;
         for (Unit* unit : candidates)
-            if (unit->IsAlive() && unit->GetHealthPct() < 60.0f && me->IsWithinDistInMap(unit, 40.0f) && me->IsWithinLOSInMap(unit)
+            if (unit && unit->IsAlive() && unit->GetHealthPct() < 60.0f && me->IsWithinDistInMap(unit, 40.0f) && me->IsWithinLOSInMap(unit)
                 && (!target || unit->GetHealthPct() < target->GetHealthPct()))
                 target = unit;
         return target;
@@ -873,6 +882,7 @@ private:
 
     uint8 _statsLevel;
     bool _engaged;
+    ObjectGuid _belmontGUID;
     EventMap _events;
 };
 
