@@ -1538,7 +1538,9 @@ enum LostInTheDarkness
 
 // 44941 - Webbed Victim
 // Cutting a victim free during Lost in the Darkness frees an Orc Sea Dog half of the time; otherwise there is a foe in the web, or
-// nothing. The spells are cast just before the killing blow, since they cannot target the dead web.
+// nothing. The spells are cast just before the killing blow, since they cannot target the dead web. In 7.3.5 the empty-web spell
+// plays its web-burst visual at its caster's destination (effect 1), so the web casts that one on itself with the player as the
+// original caster; cast by the player, the burst played beside the web, where the player stood.
 struct npc_silverpine_webbed_victim : public ScriptedAI
 {
     npc_silverpine_webbed_victim(Creature* creature) : ScriptedAI(creature), _freed(false) { }
@@ -1558,7 +1560,12 @@ struct npc_silverpine_webbed_victim : public ScriptedAI
 
         Player* player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
         if (player && player->GetQuestStatus(QUEST_LOST_IN_THE_DARKNESS) == QUEST_STATUS_INCOMPLETE)
-            player->CastSpell(me, roll_chance_i(50) ? SPELL_FREE_WEBBED_VICTIM : SPELL_FREE_WEBBED_VICTIM_RANDOM, true);
+        {
+            if (roll_chance_i(50))
+                player->CastSpell(me, SPELL_FREE_WEBBED_VICTIM, true);
+            else
+                me->CastSpell(me, SPELL_FREE_WEBBED_VICTIM_RANDOM, true, nullptr, nullptr, player->GetGUID());
+        }
     }
 
     void UpdateAI(uint32 /*diff*/) override { }
@@ -1569,16 +1576,17 @@ private:
 
 // 83919 - Free Webbed Victim
 // A Bloodfang Scavenger, a Rabid Worg or a Giant Rabid Bear comes out of the web and attacks, or nothing does. 7.3.5 added a
-// second dummy effect on the caster's destination: only effect 0 is handled.
+// second dummy effect on the caster's destination: only effect 0 is handled. The web casts it on itself for the player (the
+// original caster), who summons the foe it attacks.
 class spell_silverpine_free_webbed_victim_random : public SpellScript
 {
     PrepareSpellScript(spell_silverpine_free_webbed_victim_random);
 
     void HandleDummy(SpellEffIndex /*effIndex*/)
     {
-        Unit* caster = GetCaster();
+        Unit* caster = GetOriginalCaster();
         Unit* web = GetHitUnit();
-        if (!web)
+        if (!caster || !web)
             return;
 
         static uint32 const foes[] = { NPC_BLOODFANG_SCAVENGER, NPC_RABID_WORG, NPC_GIANT_RABID_BEAR, 0 };
