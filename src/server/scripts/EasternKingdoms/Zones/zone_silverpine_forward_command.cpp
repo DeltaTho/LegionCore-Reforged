@@ -305,7 +305,13 @@ static void CheckValkyrSetDown(Player* player, uint32 delay, float x, float y, f
             || player->IsBeingTeleported() || player->isInFlight())
             return;
 
-        if (player->GetPositionZ() >= groundZ - 2.0f || player->GetExactDist2d(x, y) > 15.0f)
+        if (player->GetExactDist2d(x, y) > 15.0f)
+            return;
+
+        // Compare with the ground under the player, not the landing spot's, so walking downhill near the spot is not mistaken
+        // for falling through the floor
+        float const localGround = player->GetMap()->GetHeight(player->GetPositionX(), player->GetPositionY(), groundZ + 5.0f);
+        if (localGround <= INVALID_HEIGHT || player->GetPositionZ() >= localGround - 2.0f)
             return;
 
         player->SetFallInformation(0, groundZ);
