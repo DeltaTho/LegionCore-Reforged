@@ -31,3 +31,9 @@ INSERT INTO `smart_scripts` (`entryorguid`, `source_type`, `id`, `link`, `Diffic
 (4519600, 9, 9, 0, '', 0, 0, 100, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Orc Sea Dog - Action list - Set React Aggressive'),
 (4519600, 9, 10, 0, '', 0, 0, 100, 0, 0, 0, 0, 0, 0, 49, 0, 0, 0, 0, 0, 0, 11, 45255, 15, 0, 0, 0, 0, 0, 0, 'Orc Sea Dog - Action list - Attack Hillsbrad Worgen'),
 (4519600, 9, 11, 0, '', 0, 0, 100, 0, 40000, 40000, 0, 0, 0, 41, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Orc Sea Dog - Action list - Despawn');
+
+-- Review follow-up: the barrel only rouses a dog that still lies Mortally Wounded (84511). A roused dog that evaded had its
+-- spellhit cooldown reset and could be roused again for a second credit.
+DELETE FROM `conditions` WHERE `SourceTypeOrReferenceId` = 13 AND `SourceGroup` = 7 AND `SourceEntry` = 84514 AND `SourceId` = 0 AND `ElseGroup` = 0 AND `ConditionTypeOrReference` = 1 AND `ConditionValue1` = 84511;
+INSERT INTO `conditions` (`SourceTypeOrReferenceId`, `SourceGroup`, `SourceEntry`, `SourceId`, `ElseGroup`, `ConditionTypeOrReference`, `ConditionTarget`, `ConditionValue1`, `ConditionValue2`, `ConditionValue3`, `NegativeCondition`, `ErrorTextId`, `ScriptName`, `Comment`) VALUES
+(13, 7, 84514, 0, 0, 1, 0, 84511, 0, 0, 0, 0, '', 'Barrel of Explosive Ale - target Orc Sea Dog must still be Mortally Wounded');
