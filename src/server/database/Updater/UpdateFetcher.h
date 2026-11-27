@@ -117,10 +117,11 @@ private:
     typedef std::unordered_map<std::string, std::string> HashToFileNameStorage;
     typedef std::unordered_map<std::string, AppliedFileEntry> AppliedFileStorage;
     typedef std::vector<UpdateFetcher::DirectoryEntry> DirectoryStorage;
+    typedef std::unordered_map<std::string, std::string> ModuleFileStorage; // file name -> module
 
-    LocaleFileStorage GetFileList() const;
+    LocaleFileStorage GetFileList(ModuleFileStorage& moduleFiles) const;
     void FillFileListRecursively(Path const& path, LocaleFileStorage& storage,
-        State const state, uint32 const depth) const;
+        State const state, uint32 const depth, std::string const& module = "", ModuleFileStorage* moduleFiles = nullptr) const;
 
     DirectoryStorage ReceiveIncludedDirectories() const;
     DirectoryStorage ReceiveModuleDirectories() const;

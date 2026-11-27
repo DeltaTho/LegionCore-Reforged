@@ -32,11 +32,29 @@ using namespace boost::filesystem;
 
 struct UpdateFetcher::DirectoryEntry
 {
-    DirectoryEntry(Path const& path_, State state_) : path(path_), state(state_) { }
+    DirectoryEntry(Path const& path_, State state_, std::string const& module_ = "") : path(path_), state(state_), module(module_) { }
 
     Path const path;
     State const state;
+    std::string const module; // empty: core directory (updates_include)
 };
+
+namespace
+{
+    // Applied module files are recorded in `updates` as "modules/<module>/<file name>". Core names are bare file names
+    // and never contain '/', so the prefix tells them apart.
+    std::string const ModuleUpdatePrefix = "modules/";
+
+    std::string GetModuleUpdateName(std::string const& module, std::string const& fileName)
+    {
+        return ModuleUpdatePrefix + module + "/" + fileName;
+    }
+
+    bool IsModuleUpdateName(std::string const& name)
+    {
+        return name.compare(0, ModuleUpdatePrefix.size(), ModuleUpdatePrefix) == 0;
+    }
+}
 
 UpdateFetcher::UpdateFetcher(Path const& sourceDirectory,
     std::function<void(std::string const&)> const& apply,
@@ -52,20 +70,38 @@ UpdateFetcher::~UpdateFetcher()
 {
 }
 
-UpdateFetcher::LocaleFileStorage UpdateFetcher::GetFileList() const
+UpdateFetcher::LocaleFileStorage UpdateFetcher::GetFileList(ModuleFileStorage& moduleFiles) const
 {
     LocaleFileStorage files;
     DirectoryStorage directories = ReceiveIncludedDirectories();
-    for (auto const& entry : ReceiveModuleDirectories())
-        directories.push_back(entry);
-
     for (auto const& entry : directories)
         FillFileListRecursively(entry.path, files, entry.state, 1);
+
+    // A module directory that cannot be read is skipped as a whole (logged); a duplicate file name still aborts
+    for (auto const& entry : ReceiveModuleDirectories())
+    {
+        LocaleFileStorage moduleStorage = files;
+        ModuleFileStorage moduleStorageFiles = moduleFiles;
+        try
+        {
+            FillFileListRecursively(entry.path, moduleStorage, entry.state, 1, entry.module, &moduleStorageFiles);
+        }
+        catch (boost::system::system_error const& e)
+        {
+            TC_LOG_ERROR("sql.updates", "DBUpdater: Module SQL directory \"%s\" could not be read, skipped: %s",
+                entry.path.generic_string().c_str(), e.what());
+            continue;
+        }
+
+        files.swap(moduleStorage);
+        moduleFiles.swap(moduleStorageFiles);
+    }
 
     return files;
 }
 
-void UpdateFetcher::FillFileListRecursively(Path const& path, LocaleFileStorage& storage, State const state, uint32 const depth) const
+void UpdateFetcher::FillFileListRecursively(Path const& path, LocaleFileStorage& storage, State const state, uint32 const depth,
+    std::string const& module, ModuleFileStorage* moduleFiles) const
 {
     static uint32 const MAX_DEPTH = 10;
     static directory_iterator const end;
@@ -75,7 +111,7 @@ void UpdateFetcher::FillFileListRecursively(Path const& path, LocaleFileStorage&
         if (is_directory(itr->path()))
         {
             if (depth < MAX_DEPTH)
-                FillFileListRecursively(itr->path(), storage, state, depth + 1);
+                FillFileListRecursively(itr->path(), storage, state, depth + 1, module, moduleFiles);
         }
         else if (itr->path().extension() == ".sql")
         {
@@ -91,6 +127,20 @@ void UpdateFetcher::FillFileListRecursively(Path const& path, LocaleFileStorage&
                     "by their filenames, every name needs to be unique!", itr->path().generic_string().c_str());
 
                 throw UpdateException("Updating failed, see the log for details.");
+            }
+
+            if (moduleFiles)
+            {
+                std::string const updateName = GetModuleUpdateName(module, itr->path().filename().string());
+                if (updateName.size() > 200) // `updates`.`name` is varchar(200)
+                {
+                    TC_LOG_FATAL("sql.updates", "Module update name \"%s\" is longer than 200 characters, shorten the file name!",
+                        updateName.c_str());
+
+                    throw UpdateException("Updating failed, see the log for details.");
+                }
+
+                moduleFiles->emplace(itr->path().filename().string(), module);
             }
 
             storage.insert(entry);
@@ -132,9 +182,11 @@ UpdateFetcher::DirectoryStorage UpdateFetcher::ReceiveIncludedDirectories() cons
     return directories;
 }
 
-// Module SQL (modules/<module>/sql/<db>), applied like a RELEASED updates_include directory. Kept in memory only: no
-// updates_include rows, so a removed module simply stops applying. Module directories starting with '_' or '.' are
-// skipped, as in modules/CMakeLists.txt. A missing modules/ or sql/<db> directory is silent.
+// Module SQL (modules/<module>/sql/<db>), applied like a RELEASED updates_include directory, without updates_include rows.
+// Applied files are recorded as "modules/<module>/<file>" and are never treated as orphans (see Update), so a module that
+// is absent (removed, disabled, or another process with a different modules/ set) keeps its rows and does not run again
+// when it comes back. Module directories starting with '_' or '.' are skipped, as in modules/CMakeLists.txt. A missing
+// modules/ or sql/<db> directory is silent; one that cannot be read is logged and skipped.
 UpdateFetcher::DirectoryStorage UpdateFetcher::ReceiveModuleDirectories() const
 {
     DirectoryStorage directories;
@@ -146,24 +198,32 @@ UpdateFetcher::DirectoryStorage UpdateFetcher::ReceiveModuleDirectories() const
     if (!is_directory(modulesDir, ec))
         return directories;
 
-    std::vector<Path> moduleDirs;
+    std::vector<std::pair<std::string, Path>> moduleDirs;
     for (directory_iterator itr(modulesDir, ec), end; !ec && itr != end; itr.increment(ec))
     {
-        std::string const name = itr->path().filename().string();
-        if (name.empty() || name[0] == '_' || name[0] == '.')
-            continue;
+        try
+        {
+            std::string const name = itr->path().filename().string();
+            if (name.empty() || name[0] == '_' || name[0] == '.')
+                continue;
 
-        Path const sqlDir = itr->path() / "sql" / _moduleSqlDirName;
-        boost::system::error_code dirEc;
-        if (is_directory(sqlDir, dirEc))
-            moduleDirs.push_back(sqlDir);
+            Path const sqlDir = itr->path() / "sql" / _moduleSqlDirName;
+            boost::system::error_code dirEc;
+            if (is_directory(sqlDir, dirEc))
+                moduleDirs.emplace_back(name, sqlDir);
+        }
+        catch (boost::system::system_error const& e)
+        {
+            TC_LOG_ERROR("sql.updates", "DBUpdater: A module directory in \"%s\" could not be read, skipped: %s",
+                modulesDir.generic_string().c_str(), e.what());
+        }
     }
 
     std::sort(moduleDirs.begin(), moduleDirs.end());
-    for (Path const& dir : moduleDirs)
+    for (auto const& [module, dir] : moduleDirs)
     {
         TC_LOG_INFO("sql.updates", ">> Including module SQL directory \"%s\".", dir.generic_string().c_str());
-        directories.push_back(DirectoryEntry(dir, RELEASED));
+        directories.push_back(DirectoryEntry(dir, RELEASED, module));
     }
 
     return directories;
@@ -219,8 +279,17 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
                                    bool const archivedRedundancy,
                                    int32 const cleanDeadReferencesMaxCount) const
 {
-    LocaleFileStorage const available = GetFileList();
+    ModuleFileStorage moduleFiles;
+    LocaleFileStorage const available = GetFileList(moduleFiles);
     AppliedFileStorage applied = ReceiveAppliedFiles();
+
+    // The name a file is recorded under in `updates`: the file name, or "modules/<module>/<file name>" for module files
+    auto const getUpdateName = [&moduleFiles](Path const& file) -> std::string
+    {
+        std::string const fileName = file.filename().string();
+        auto const itr = moduleFiles.find(fileName);
+        return itr == moduleFiles.end() ? fileName : GetModuleUpdateName(itr->second, fileName);
+    };
 
     size_t countRecentUpdates = 0;
     size_t countArchivedUpdates = 0;
@@ -243,7 +312,8 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
     {
         TC_LOG_DEBUG("sql.updates", "Checking update \"%s\"...", availableQuery.first.filename().generic_string().c_str());
 
-        AppliedFileStorage::const_iterator iter = applied.find(availableQuery.first.filename().string());
+        std::string const updateName = getUpdateName(availableQuery.first);
+        AppliedFileStorage::const_iterator iter = applied.find(updateName);
         if (iter != applied.end())
         {
             // If redundancy is disabled, skip it, because the update is already applied.
@@ -273,13 +343,14 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
         {
             // Catch renames (different filename, but same hash)
             HashToFileNameStorage::const_iterator const hashIter = hashToName.find(hash);
-            if (hashIter != hashToName.end())
+            // Renames are only caught within the core or within modules, never across
+            if (hashIter != hashToName.end() && IsModuleUpdateName(hashIter->second) == IsModuleUpdateName(updateName))
             {
                 // Check if the original file was removed. If not, we've got a problem.
                 LocaleFileStorage::const_iterator localeIter;
                 // Push localeIter forward
                 for (localeIter = available.begin(); (localeIter != available.end()) &&
-                    (localeIter->first.filename().string() != hashIter->second); ++localeIter);
+                    (getUpdateName(localeIter->first) != hashIter->second); ++localeIter);
 
                 // Conflict!
                 if (localeIter != available.end())
@@ -293,9 +364,9 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
                 else
                 {
                     TC_LOG_INFO("sql.updates", ">> Renaming update \"%s\" to \"%s\" \'%s\'.",
-                        hashIter->second.c_str(), availableQuery.first.filename().string().c_str(), hash.substr(0, 7).c_str());
+                        hashIter->second.c_str(), updateName.c_str(), hash.substr(0, 7).c_str());
 
-                    RenameEntry(hashIter->second, availableQuery.first.filename().string());
+                    RenameEntry(hashIter->second, updateName);
                     applied.erase(hashIter->second);
                     continue;
                 }
@@ -331,7 +402,7 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
                     TC_LOG_DEBUG("sql.updates", ">> Updating the state of \"%s\" to \'%s\'...",
                         availableQuery.first.filename().string().c_str(), AppliedFileEntry::StateConvert(availableQuery.second).c_str());
 
-                    UpdateState(availableQuery.first.filename().string(), availableQuery.second);
+                    UpdateState(updateName, availableQuery.second);
                 }
 
                 TC_LOG_DEBUG("sql.updates", ">> Update is already applied and matches the hash \'%s\'.", hash.substr(0, 7).c_str());
@@ -342,7 +413,7 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
         }
 
         uint32 speed = 0;
-        AppliedFileEntry const file = { availableQuery.first.filename().string(), hash, availableQuery.second, 0 };
+        AppliedFileEntry const file = { updateName, hash, availableQuery.second, 0 };
 
         switch (mode)
         {
@@ -359,6 +430,19 @@ UpdateResult UpdateFetcher::Update(bool const redundancyChecks,
 
         if (mode == MODE_APPLY)
             ++importedUpdates;
+    }
+
+    // Applied module files are never orphans: their module may only be absent here (removed, disabled, or another process
+    // with a different modules/ set). Keeping the rows means it does not run again when it comes back.
+    for (auto itr = applied.begin(); itr != applied.end();)
+    {
+        if (IsModuleUpdateName(itr->first))
+        {
+            TC_LOG_DEBUG("sql.updates", ">> Module update '%s' is applied but not present now, kept.", itr->first.c_str());
+            itr = applied.erase(itr);
+        }
+        else
+            ++itr;
     }
 
     // Cleanup up orphaned entries (if enabled)
