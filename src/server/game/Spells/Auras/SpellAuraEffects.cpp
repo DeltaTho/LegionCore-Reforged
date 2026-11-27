@@ -9219,14 +9219,10 @@ void AuraEffect::HandleAnimReplacementSet(AuraApplication const* aurApp, uint8 m
     if (!(mode & AURA_EFFECT_HANDLE_REAL))
         return;
 
-    Unit* target = aurApp->GetTarget();
-    if (!target)
-        return;
-
-    uint16 animid = GetSpellInfo()->GetEffect(GetEffIndex(), m_diffMode)->MiscValue;
-
-    if (animid != 61)
-        target->SetAnimKitId(apply ? animid : 0);
+    // MiscValue is an AnimReplacementSet ID (AnimReplacement.db2), not an AnimKit ID. The client applies the
+    // replacement set itself from the aura, so the server has nothing to send. Sending the set ID as an AI AnimKit
+    // played an unrelated kit: Stalking (86237, set 65) became AnimKit 65 (anims 468/472, falling back to Death),
+    // so Bloodfang Stalkers lay dead-flat and slid when they moved.
 }
 
 void AuraEffect::HandleAllowUsingGameobjectsWhileMounted(AuraApplication const* aurApp, uint8 mode, bool apply) const
