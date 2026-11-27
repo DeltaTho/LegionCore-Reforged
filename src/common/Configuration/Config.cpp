@@ -71,7 +71,8 @@ namespace
         }
     }
 
-    // <name>.conf.dist first (defaults), then <name>.conf (overrides), ordered by name. dist without conf -> defaultsOnly
+    // <name>.conf.dist first (defaults), then <name>.conf (overrides), ordered by name. dist without conf -> defaultsOnly.
+    // An entry that cannot be read (e.g. a file name the code page cannot represent) is logged and skipped.
     std::vector<std::string> CollectModuleConfigFiles(std::string const& dir, std::vector<std::string>* defaultsOnly)
     {
         namespace fs = std::filesystem;
@@ -84,16 +85,24 @@ namespace
         std::map<std::string, std::pair<bool, bool>> configs; // <name>.conf -> (has .dist, has .conf)
         for (fs::directory_iterator itr(dir, ec), end; !ec && itr != end; itr.increment(ec))
         {
-            if (!itr->is_regular_file(ec))
-                continue;
+            try
+            {
+                std::error_code fileEc;
+                if (!itr->is_regular_file(fileEc))
+                    continue;
 
-            std::string name = itr->path().filename().string();
-            std::string const dist = ".conf.dist";
-            std::string const conf = ".conf";
-            if (name.size() > dist.size() && name.compare(name.size() - dist.size(), dist.size(), dist) == 0)
-                configs[name.substr(0, name.size() - 5)].first = true;
-            else if (name.size() > conf.size() && name.compare(name.size() - conf.size(), conf.size(), conf) == 0)
-                configs[name].second = true;
+                std::string name = itr->path().filename().string();
+                std::string const dist = ".conf.dist";
+                std::string const conf = ".conf";
+                if (name.size() > dist.size() && name.compare(name.size() - dist.size(), dist.size(), dist) == 0)
+                    configs[name.substr(0, name.size() - 5)].first = true;
+                else if (name.size() > conf.size() && name.compare(name.size() - conf.size(), conf.size(), conf) == 0)
+                    configs[name].second = true;
+            }
+            catch (std::exception const& e)
+            {
+                TC_LOG_ERROR("server.loading", "A file in module config directory %s could not be read, skipped: %s", dir.c_str(), e.what());
+            }
         }
 
         fs::path const base(dir);
@@ -181,8 +190,9 @@ ConfigMgr* ConfigMgr::instance()
     return &instance;
 }
 
-// Builds the whole tree first (main file, additional files, module config dirs) and swaps it in only when every file
-// loaded, so a broken file leaves the running configuration untouched.
+// Builds the whole tree first (main file, additional files, module config dirs) and swaps it in at the end. A broken main
+// or additional file fails the reload and leaves the running configuration untouched; a broken module config file is
+// logged and skipped, as at startup.
 bool ConfigMgr::Reload(std::string& error)
 {
     std::string filename;
@@ -207,12 +217,6 @@ bool ConfigMgr::Reload(std::string& error)
 
     bpt::ptree config = fullTree.begin()->second;
 
-    for (std::string const& dir : moduleConfigDirs)
-    {
-        std::vector<std::string> files = CollectModuleConfigFiles(dir, nullptr);
-        additionalFiles.insert(additionalFiles.end(), files.begin(), files.end());
-    }
-
     for (std::string const& file : additionalFiles)
     {
         bpt::ptree additionalTree;
@@ -220,6 +224,23 @@ bool ConfigMgr::Reload(std::string& error)
             return false;
 
         MergeFile(config, additionalTree);
+    }
+
+    // Module configs: a broken file is logged and skipped, as at startup, so it cannot block reloading everything else
+    for (std::string const& dir : moduleConfigDirs)
+    {
+        for (std::string const& file : CollectModuleConfigFiles(dir, nullptr))
+        {
+            bpt::ptree additionalTree;
+            std::string fileError;
+            if (!LoadFile(file, additionalTree, fileError))
+            {
+                TC_LOG_ERROR("server.loading", "Error in module config file: %s", fileError.c_str());
+                continue;
+            }
+
+            MergeFile(config, additionalTree);
+        }
     }
 
     std::lock_guard<std::mutex> lock(_configLock);
