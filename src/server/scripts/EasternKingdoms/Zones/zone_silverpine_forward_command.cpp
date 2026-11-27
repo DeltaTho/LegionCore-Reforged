@@ -285,12 +285,12 @@ Position const ForwardCommandLandingPos = { -922.0f, 1630.0f, 68.5f };
 float const ForwardCommandFlightSpeedRate = 2.5f;
 
 // The val'kyr flights' set-down (To Forsaken Forward Command, The Great Escape). At the end the val'kyr hangs this far above the
-// ground and does not touch down. The player hangs below her arms (7.3.5 VehicleSeat 8501 and 8562: her attachment 4, the
-// player's attachment 12, pitched), so with her feet on the ground he was partly under the terrain when the seat's jump exit
-// (exit anims 37/38/39, gravity 19.29) started.
-float const ValkyrHoverClearance = 3.0f;
-// The exit puts the player this far above the ground, so the client lands him with gravity instead of placing him exactly at the
-// terrain height
+// ground and does not touch down. The player hangs from her left elbow (7.3.5 VehicleSeat 8501 and 8562: her attachment 4, his
+// attachment 12, pitched); her model is 4.4 yd tall (CreatureDisplayInfo 33997 scale 0.7, CreatureModelData 3533 bounds z -0.19
+// to 6.25), so at 5 yd he hangs well clear of the ground.
+float const ValkyrHoverClearance = 5.0f;
+// The set-down teleport puts the player this far above the ground, so the client lands him with gravity instead of placing him
+// exactly at the terrain height
 float const ValkyrSetDownClearance = 0.5f;
 
 // The val'kyr despawns 200 ms after the player gets off (Unit::_ExitVehicle), while the client still plays the seat's jump exit.
@@ -420,9 +420,19 @@ struct npc_silverpine_arthura_forward_command : public VehicleAI
                     {
                         // A seated rider sends no movement, so his last fall height is still the Sepulcher's (z 129), 60 yd up
                         player->SetFallInformation(0, _groundZ);
+                        // Set down by a near teleport onto the landing spot: TeleportTo takes him off first (the exit spot,
+                        // CalcExitVehiclePos, is the same spot) and stops the exit spline, and the client is placed where the
+                        // teleport says. On the exit spline alone the client dropped him through the ground there.
                         _settingDown = true;
-                        player->ExitVehicle();
+                        player->NearTeleportTo(Position(ForwardCommandLandingPos.GetPositionX(), ForwardCommandLandingPos.GetPositionY(),
+                            _groundZ + ValkyrSetDownClearance, me->GetOrientation()));
                         _settingDown = false;
+                        if (player->GetVehicleBase() == me)     // the teleport was refused: the plain exit
+                        {
+                            _settingDown = true;
+                            player->ExitVehicle();
+                            _settingDown = false;
+                        }
                         // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; he is set down on the ground
                         player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
                         for (uint32 delay : { 1500, 4000 })
@@ -810,9 +820,19 @@ struct npc_silverpine_arthura_great_escape : public VehicleAI
                         // A seated rider sends no movement, so his last fall height is still where he boarded (Tempest's Reach or
                         // Forward Command); the exit spot comes from CalcExitVehiclePos
                         player->SetFallInformation(0, _groundZ);
+                        // Set down by a near teleport onto the landing spot: TeleportTo takes him off first (the exit spot,
+                        // CalcExitVehiclePos, is the same spot) and stops the exit spline, and the client is placed where the
+                        // teleport says. On the exit spline alone the client dropped him through the ground there.
                         _settingDown = true;
-                        player->ExitVehicle();
+                        player->NearTeleportTo(Position(GreatEscapeLandingPos.GetPositionX(), GreatEscapeLandingPos.GetPositionY(),
+                            _groundZ + ValkyrSetDownClearance, me->GetOrientation()));
                         _settingDown = false;
+                        if (player->GetVehicleBase() == me)     // the teleport was refused: the plain exit
+                        {
+                            _settingDown = true;
+                            player->ExitVehicle();
+                            _settingDown = false;
+                        }
                         // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; he is set down on the ground
                         player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
                         for (uint32 delay : { 1500, 4000 })
