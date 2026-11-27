@@ -25,6 +25,7 @@
 #include "SmartAI.h"
 #include "CombatAI.h"
 #include "Player.h"
+#include "QuestData.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
 #include "TemporarySummon.h"
@@ -1707,8 +1708,13 @@ enum SkitterwebMatriarch
     ANIMKIT_MATRIARCH_RESET                     = 0,
     ANIMKIT_MATRIARCH_INTERACT                  = 1,
     ANIMKIT_MATRIARCH_LURKING_ON_CEILING        = 865,
-    ANIMKIT_MATRIARCH_HANGING_BY_WEB            = 866
+    ANIMKIT_MATRIARCH_HANGING_BY_WEB            = 866,
+
+    // Lost in the Darkness (27093) and Deeper into Darkness (27094) are in ForsakenRearGuard above
+    QUEST_SKITTERWEB_MENACE                     = 27095
 };
+
+float const MatriarchQuestPushRange = 30.0f;
 
 // 44906 - Skitterweb Matriarch
 // Lurks on the ceiling of the Skittering Dark and drops down on whoever comes near; climbs back up when she gets home.
@@ -1762,6 +1768,10 @@ struct npc_silverpine_skitterweb_matriarch : public ScriptedAI
     // so she drops on whoever comes within her aggro radius by herself
     void MoveInLineOfSight(Unit* who) override
     {
+        if (Player* player = who->ToPlayer())
+            if (me->IsWithinDistInMap(player, MatriarchQuestPushRange))
+                TryPushDeeperIntoDarkness(player);
+
         if (!_onCeiling || me->isInCombat())
         {
             ScriptedAI::MoveInLineOfSight(who);
@@ -1842,6 +1852,29 @@ struct npc_silverpine_skitterweb_matriarch : public ScriptedAI
     }
 
 private:
+    // Retail pushes Deeper into Darkness (AUTO_ACCEPT) to whoever reaches the back of the cave while on Skitterweb Menace or
+    // Lost in the Darkness, without handing either in first (Wowhead comments 2010-11-24 and 2016-11-08: "As I got closer to the
+    // back of the cave where the Matriarch is, it popped up automatically ... without completing the other quests"). Its
+    // PrevQuestID 27095 (rewarded) only gates Warlord Torok's offer, so CanTakeQuest is not asked here. Added silently, as the
+    // radio quests in zone_burning_steppes_vigil.cpp: a quest-details window would be answered with the Matriarch as giver, and
+    // she does not start the quest. MoveInLineOfSight runs whether she is on the ceiling, fighting, or ignores the player for his
+    // level.
+    void TryPushDeeperIntoDarkness(Player* player)
+    {
+        if (player->GetQuestStatus(QUEST_DEEPER_INTO_DARKNESS) != QUEST_STATUS_NONE)
+            return;
+
+        if (player->GetQuestStatus(QUEST_SKITTERWEB_MENACE) == QUEST_STATUS_NONE
+            && player->GetQuestStatus(QUEST_LOST_IN_THE_DARKNESS) == QUEST_STATUS_NONE)
+            return;
+
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_DEEPER_INTO_DARKNESS);
+        if (!quest || !player->CanAddQuest(quest, false)) // no "log full" message: this runs on every step he takes
+            return;
+
+        player->AddQuestAndCheckCompletion(quest, nullptr);
+    }
+
     void SetOnCeiling()
     {
         _onCeiling = true;
