@@ -957,6 +957,7 @@ public:
                 result2.Result = 11;
                 result2.InstanceMapID = _player->GetMapId();
                 result2.DifficultyRecID = DIFFICULTY_MYTHIC_KEYSTONE;
+                WorldPacket const* result2Packet = result2.Write();
 
                 for (GroupReference* itr = group->GetFirstMember(); itr != NULL; itr = itr->next())
                 {
@@ -964,7 +965,7 @@ public:
                     {
                         player->SetDungeonDifficultyID(DIFFICULTY_MYTHIC_KEYSTONE);
                         player->SendDungeonDifficulty();
-                        player->SendDirectMessage(result2.Write());
+                        player->SendDirectMessage(result2Packet);
                         player->TeleportTo(player->GetMapId(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(), player->GetOrientation(), TELE_TO_SEAMLESS);
                     }
                 }

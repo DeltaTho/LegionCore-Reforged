@@ -232,13 +232,14 @@ void WorldSession::HandleStartChallengeMode(WorldPackets::ChallengeMode::StartCh
             result2.Result = AsUnderlyingType(ChangeDifficultyResult::DIFFICULTY_CHANGE_BY_PARTY_LEADER);
             result2.InstanceMapID = _player->GetMapId();
             result2.DifficultyRecID = DIFFICULTY_MYTHIC_KEYSTONE;
+            WorldPacket const* result2Packet = result2.Write();
 
             group->SetDungeonDifficultyID(DIFFICULTY_MYTHIC_KEYSTONE);
 
             for (Player* player : members)
             {
                 player->SetDungeonDifficultyID(DIFFICULTY_MYTHIC_KEYSTONE);
-                player->SendDirectMessage(result2.Write());
+                player->SendDirectMessage(result2Packet);
                 player->TeleportToChallenge(_player->GetMapId(), x, y, z, o);
                 player->CastSpell(player, ChallengersBurden, true);
             }
