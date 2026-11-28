@@ -4312,6 +4312,8 @@ void Guild::_SendBankContentUpdate(uint8 tabId, SlotIds slots) const
                 int32 const remaining = _GetMemberRemainingSlots(x.second->GetGUID(), tabId);
                 ObjectAccessor::WithPlayer(x.second->GetGUID(), [&packet, remaining](Player* player)
                 {
+                    // Write() appends: without the clear, the payloads already sent to earlier members would come first
+                    packet.Clear();
                     packet.WithdrawalsRemaining = remaining;
                     player->SendDirectMessage(packet.Write());
                 });
