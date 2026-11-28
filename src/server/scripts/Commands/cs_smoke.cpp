@@ -21,18 +21,20 @@ Category: commandscripts
 EndScriptData */
 
 /*
- * .smoke near <c|go> <entry> [radius]   every creature / gameobject of <entry> around the viewer, in ANY phase
- * .smoke guid <c|go> <spawn guid>       the live object of one `creature` / `gameobject` spawn row, in ANY phase
+ * .smoke near <c|go> <entry> [radius [tag]]   every creature / gameobject of <entry> around the viewer, in ANY phase
+ * .smoke guid <c|go> <spawn guid> [tag]       the live object of one `creature` / `gameobject` spawn row, in ANY phase
+ * <tag> (letters, digits, '_' or '-', at most 16) is echoed as tag= in the begin and end lines, so a reader can tie a
+ * reply to its request; without it tag=-.
  *
  * The viewer is the selected player, else the player typing the command. Nothing is changed: no grid is loaded
  * (NoCreate visits only), nothing is spawned, moved, phased or sent to anyone but the typing GM.
  *
  * Output: one CHAT_MSG_SYSTEM line per record, each `SMOKE <record> key=value key=value ...`, values without spaces,
  * lists comma separated, `-` for an empty list. Records:
- *   SMOKE begin  cmd= kind= entry=|spawn= radius= map= x= y= z= pmask= pids= gm=
+ *   SMOKE begin  cmd= kind= entry=|spawn= tag= radius= viewer= map= x= y= z= pmask= pids= gm=
  *   SMOKE spawn  (guid only) the spawn row: spawn= entry= map= x= y= z= pmask= pids=
- *   SMOKE obj    one per live object found (at most SMOKE_MAX_LISTED)
- *   SMOKE end    cmd= kind= total= alive= samephase= cansee= atclient= listed= [found= reason=]
+ *   SMOKE obj    one per live object found (at most SMOKE_MAX_LISTED), with hide= (see HideCause)
+ *   SMOKE end    cmd= kind= entry= [spawn=] tag= total= alive= samephase= cansee= atclient= listed= reason= [found=]
  * The `end` line always comes last; a reader waits for it. The format is documented in
  * contrib/headless-client/README.md ("Server-side visibility (.smoke)"); keep the two in step.
  */
@@ -45,6 +47,7 @@ EndScriptData */
 #include "CreatureAI.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "Group.h"
 #include "GridDefines.h"
 #include "Map.h"
 #include "ObjectMgr.h"
@@ -133,6 +136,75 @@ namespace
         uint32 total = 0, alive = 0, samephase = 0, cansee = 0, atclient = 0, listed = 0;
     };
 
+    // The first check of WorldObject::canSeeOrDetect (Object.cpp) that hides obj from the viewer, taken in the same
+    // order from what is readable outside the class. Only asked when canSeeOrDetect said no. "undetermined" when none
+    // of the readable checks explains it (a gameobject's last-user hide, GameObject::m_lastUser, is protected).
+    char const* HideCause(Player* viewer, WorldObject const* obj)
+    {
+        if (obj->MustBeVisibleOnlyForSomePlayers())
+        {
+            Group const* group = viewer->GetGroup();
+            if (!obj->IsInPersonnalVisibilityList(viewer->GetGUID()) && (!group || !obj->IsInPersonnalVisibilityList(group->GetGUID())))
+                return "personal";
+            if (viewer->IsSpectator())
+                return "spectator";
+        }
+        if (obj->ShouldHideFor(viewer->GetGUID()))
+            return "hidelist";
+        if (GameObject const* go = obj->ToGameObject())
+        {
+            if (go->IsPersonal())
+            {
+                uint8 diff = viewer->GetMap()->GetDifficultyID();
+                if (viewer->IsPlayerLootCooldown(go->GetEntry(), TYPE_GO, diff) || viewer->IsPlayerLootCooldown(go->GetGUIDLow(), TYPE_GUID, diff))
+                    return "lootcooldown";
+            }
+            if (GameObjectData const* d = go->GetGOData())
+                if (d->spawnMask == 256 && go->GetMap()->GetSpawnMode() == DIFFICULTY_HEROIC)
+                    return "challenge";
+        }
+        if (Creature const* c = obj->ToCreature())
+            if (c->IsAIEnabled && c->AI() && c->AI()->IsHiddenFor(viewer))
+                return "aihidden";
+        if (viewer->GetMap() != obj->GetMap() || !viewer->InSamePhase(obj))
+            return "phase";
+        if (Creature const* c = obj->ToCreature())
+            if (c->onVehicleAccessoryInit())
+                return "vehicleinit";
+        WorldObject const* viewpoint = viewer->GetViewpoint();
+        if (!viewpoint)
+            viewpoint = viewer;
+        if (!viewpoint->IsWithinDist(obj, viewer->GetSightRange(obj), false))
+            return "range";
+        int32 gmVis = obj->m_serverSideVisibility.GetValue(SERVERSIDE_VISIBILITY_GM);
+        if (gmVis && viewer->m_serverSideVisibilityDetect.GetValue(SERVERSIDE_VISIBILITY_GM) < gmVis)
+            return "gm";
+        if (!(obj->m_serverSideVisibility.GetValue(SERVERSIDE_VISIBILITY_GHOST) & viewer->m_serverSideVisibilityDetect.GetValue(SERVERSIDE_VISIBILITY_GHOST)))
+            return "ghost";
+        if (Creature const* c = obj->ToCreature())
+            if (!c->IsAlive() && !c->isDying())
+                return "dead";
+        if (GameObject const* go = obj->ToGameObject())
+            if (!go->isSpawned())
+                return "despawned";
+        uint64 inv = obj->m_invisibility.GetFlags();
+        uint64 det = viewer->m_invisibilityDetect.GetFlags();
+        if ((inv & det) != inv)
+            return "invisibility";
+        for (uint8 i = 0; i < TOTAL_INVISIBILITY_TYPES; ++i)
+            if ((inv & (SI64LIT(1) << i)) && viewer->m_invisibilityDetect.GetValue(InvisibilityType(i)) < obj->m_invisibility.GetValue(InvisibilityType(i)))
+                return "invisibility";
+        if (obj->ToUnit())
+        {
+            uint64 own = viewer->m_invisibility.GetFlags();
+            if ((own & obj->m_invisibilityDetect.GetFlags()) != own && (inv != 0 || !viewer->HasAuraType(SPELL_AURA_SEE_WHILE_INVISIBLE)))
+                return "viewerinvisible";
+        }
+        if (obj->m_stealth.GetFlags())
+            return "stealth";
+        return "undetermined";
+    }
+
     // The visibility facts of one object for the viewer. Every call below is const or a plain lookup.
     void AppendSeeFields(std::ostringstream& ss, Player* viewer, WorldObject const* obj, Counts& n, bool alive)
     {
@@ -142,7 +214,9 @@ namespace
         bool canSee = viewer->canSeeOrDetect(obj, false, true);
         bool atClient = viewer->HaveAtClient(obj);
         bool personal = obj->MustBeVisibleOnlyForSomePlayers();
-        bool personalOk = !personal || obj->IsInPersonnalVisibilityList(viewer->GetGUID());
+        Group const* group = viewer->GetGroup();
+        bool personalOk = !personal || obj->IsInPersonnalVisibilityList(viewer->GetGUID())
+            || (group && obj->IsInPersonnalVisibilityList(group->GetGUID()));
         bool hiddenFor = obj->ShouldHideFor(viewer->GetGUID());
 
         ss << " pmask=" << obj->GetPhaseMask() << " pids=" << IdList(obj->GetPhases())
@@ -155,7 +229,8 @@ namespace
            << " invis=" << Hex(obj->m_invisibility.GetFlags())
            << " invisdetect=" << Hex(viewer->m_invisibilityDetect.GetFlags())
            << " stealth=" << Hex(obj->m_stealth.GetFlags())
-           << " personal=" << personal << " personalok=" << personalOk << " hiddenfor=" << hiddenFor;
+           << " personal=" << personal << " personalok=" << personalOk << " hiddenfor=" << hiddenFor
+           << " hide=" << (canSee ? "none" : HideCause(viewer, obj));
 
         ++n.total;
         if (alive)
@@ -284,6 +359,20 @@ namespace
             return 0;
         return -1;
     }
+
+    // the request tag echoed in begin / end: letters, digits, '_' and '-', at most 16, else "-"
+    std::string ParseTag(char const* s)
+    {
+        if (!s || !*s)
+            return "-";
+        std::string t(s);
+        if (t.size() > 16)
+            return "-";
+        for (char ch : t)
+            if (!isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-')
+                return "-";
+        return t;
+    }
 }
 
 class smoke_commandscript : public CommandScript
@@ -321,6 +410,7 @@ public:
         char* kindStr = strtok((char*)args, " ");
         char* entryStr = strtok(nullptr, " ");
         char* radiusStr = strtok(nullptr, " ");
+        std::string tag = ParseTag(strtok(nullptr, " "));
 
         int kind = ParseKind(kindStr);
         uint32 entry = entryStr ? uint32(strtoul(entryStr, nullptr, 10)) : 0;
@@ -339,20 +429,28 @@ public:
         char const* kindName = kind ? "c" : "go";
         std::ostringstream begin;
         Fixed(begin);
-        begin << "SMOKE begin cmd=near kind=" << kindName << " entry=" << entry << " radius=" << radius << ViewerFields(viewer);
+        begin << "SMOKE begin cmd=near kind=" << kindName << " entry=" << entry << " tag=" << tag << " radius=" << radius << ViewerFields(viewer);
         handler->SendSysMessage(begin.str().c_str());
 
-        SmokeCollector col(kind == 1, entry, 0);
-        viewer->GetMap()->VisitAll(viewer->GetPositionX(), viewer->GetPositionY(), radius, col);
+        Counts n;
+        char const* reason = "ok";
+        // the viewer is in world, so its position is valid; checked anyway before it reaches a grid computation
+        if (!Trinity::IsValidMapCoord(viewer->GetPositionX(), viewer->GetPositionY()))
+            reason = "badcoord";
+        else
+        {
+            SmokeCollector col(kind == 1, entry, 0);
+            viewer->GetMap()->VisitAll(viewer->GetPositionX(), viewer->GetPositionY(), radius, col);
 
-        // VisitAll works on cells; keep only what is really inside the radius (3D, as the runner measures)
-        auto outside = [viewer, radius](WorldObject const* o) { return viewer->GetExactDist(o) > radius; };
-        col.creatures.erase(std::remove_if(col.creatures.begin(), col.creatures.end(), outside), col.creatures.end());
-        col.gameobjects.erase(std::remove_if(col.gameobjects.begin(), col.gameobjects.end(), outside), col.gameobjects.end());
+            // VisitAll works on cells; keep only what is really inside the radius (3D, as the runner measures)
+            auto outside = [viewer, radius](WorldObject const* o) { return viewer->GetExactDist(o) > radius; };
+            col.creatures.erase(std::remove_if(col.creatures.begin(), col.creatures.end(), outside), col.creatures.end());
+            col.gameobjects.erase(std::remove_if(col.gameobjects.begin(), col.gameobjects.end(), outside), col.gameobjects.end());
 
-        Counts n = Report(handler, viewer, col);
+            n = Report(handler, viewer, col);
+        }
         std::ostringstream end;
-        end << "SMOKE end cmd=near kind=" << kindName << " entry=" << entry << CountFields(n);
+        end << "SMOKE end cmd=near kind=" << kindName << " entry=" << entry << " tag=" << tag << CountFields(n) << " reason=" << reason;
         handler->SendSysMessage(end.str().c_str());
         return true;
     }
@@ -365,6 +463,7 @@ public:
 
         char* kindStr = strtok((char*)args, " ");
         char* guidStr = strtok(nullptr, " ");
+        std::string tag = ParseTag(strtok(nullptr, " "));
 
         int kind = ParseKind(kindStr);
         ObjectGuid::LowType spawn = guidStr ? ObjectGuid::LowType(strtoull(guidStr, nullptr, 10)) : 0;
@@ -378,7 +477,7 @@ public:
         char const* kindName = kind ? "c" : "go";
         std::ostringstream begin;
         Fixed(begin);
-        begin << "SMOKE begin cmd=guid kind=" << kindName << " spawn=" << spawn << " radius=" << SMOKE_GUID_RADIUS << ViewerFields(viewer);
+        begin << "SMOKE begin cmd=guid kind=" << kindName << " spawn=" << spawn << " tag=" << tag << " radius=" << SMOKE_GUID_RADIUS << ViewerFields(viewer);
         handler->SendSysMessage(begin.str().c_str());
 
         uint32 entry = 0;
@@ -414,7 +513,13 @@ public:
             handler->SendSysMessage(row.str().c_str());
 
             Map* map = viewer->GetMap();
-            if (map->GetId() != mapId)
+            // spawn rows are not checked for coordinates at load, and IsGridLoaded / getNGrid index the grid array
+            // unchecked: validate before anything computes a grid from them (Trinity::IsValidMapCoord keeps |x|,|y| inside
+            // MAP_HALFSIZE - 0.5, so ComputeGridCoord stays in 0..63; MapManager::IsValidMapCoord would also refuse a
+            // dungeon map without an instance_template, which is not a coordinate fault)
+            if (!Trinity::IsValidMapCoord(x, y, z))
+                reason = "badcoord";
+            else if (map->GetId() != mapId)
                 reason = "othermap";
             else if (!map->IsGridLoaded(x, y))
                 reason = "gridunloaded";
@@ -429,8 +534,8 @@ public:
         }
 
         std::ostringstream end;
-        end << "SMOKE end cmd=guid kind=" << kindName << " spawn=" << spawn << " entry=" << entry << CountFields(n)
-            << " found=" << (n.total ? 1 : 0) << " reason=" << reason;
+        end << "SMOKE end cmd=guid kind=" << kindName << " spawn=" << spawn << " entry=" << entry << " tag=" << tag << CountFields(n)
+            << " reason=" << reason << " found=" << (n.total ? 1 : 0);
         handler->SendSysMessage(end.str().c_str());
         return true;
     }
