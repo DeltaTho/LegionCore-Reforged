@@ -580,8 +580,6 @@ void PlayerMenu::SendQuestGiverQuestDetails(Quest const* quest, ObjectGuid npcGU
     ++_windowPacketCount;
     _session->SendPacket(packet.Write());
 
-    player->SendDirectMessage(packet.Write());
-
     // the client draws reward items it does not know yet as blank until the window is shown again: it is sent once more, a quarter of a second later
     bool const hasItems = packet.Rewards.ChoiceItemCount || packet.Rewards.ItemCount;
     if (hasItems && !resent)
