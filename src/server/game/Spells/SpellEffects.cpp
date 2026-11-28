@@ -5998,8 +5998,9 @@ void Spell::EffectDuel(SpellEffIndex effIndex)
     duelRequested.ArbiterGUID = pGameObj->GetGUID();
     duelRequested.RequestedByGUID = caster->GetGUID();
     duelRequested.RequestedByWowAccount = caster->GetSession()->GetBattlenetAccountGUID();
-    caster->SendDirectMessage(duelRequested.Write());
-    target->SendDirectMessage(duelRequested.Write());
+    WorldPacket const* duelRequestedPacket = duelRequested.Write();
+    caster->SendDirectMessage(duelRequestedPacket);
+    target->SendDirectMessage(duelRequestedPacket);
 
     caster->SetGuidValue(PLAYER_FIELD_DUEL_ARBITER, pGameObj->GetGUID());
     target->SetGuidValue(PLAYER_FIELD_DUEL_ARBITER, pGameObj->GetGUID());
