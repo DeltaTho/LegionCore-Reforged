@@ -30,6 +30,7 @@ void AddSC_reload_commandscript();
 void AddSC_reset_commandscript();
 void AddSC_scenario_commandscript();
 void AddSC_server_commandscript();
+void AddSC_smoke_commandscript();
 void AddSC_tele_commandscript();
 void AddSC_ticket_commandscript();
 void AddSC_titles_commandscript();
@@ -71,6 +72,7 @@ void AddCommandsScripts()
     AddSC_reset_commandscript();
     AddSC_scenario_commandscript();
     AddSC_server_commandscript();
+    AddSC_smoke_commandscript();
     AddSC_tele_commandscript();
     AddSC_ticket_commandscript();
     AddSC_titles_commandscript();
