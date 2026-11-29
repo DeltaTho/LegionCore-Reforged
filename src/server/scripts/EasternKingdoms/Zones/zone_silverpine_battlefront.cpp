@@ -408,12 +408,16 @@ static float const CitiesInDustResumeDistance  = 15.0f;
 static float const CitiesInDustAbortDistance   = 150.0f;
 
 // Spots at the Greymane Wall: the val'kyr hover around Sylvanas, Crowley and Bloodfang face her from the wall, Godfrey's men stand
-// between them (Ashbury on his sniffed spot) and later run for Shadowfang Keep
+// between them (Ashbury on his sniffed spot) and later run for Shadowfang Keep.
+// Cromush keeps the spot of the Battlefront's Cromush (46125), who takes his place after the credit. The val'kyr hover 9-11 yd out,
+// on her flanks and behind her to the north-east (ours): on spots 3-6 yd from her, the old ones, the move from the march formation
+// (3 yd behind her) was a step or two, and Cromush and Daschla stood in a line behind her on the side the player comes from, so in
+// game (2026-11-29) Sylvanas, Cromush and the val'kyr looked like they stood on one point. All are open, flat navmesh ground.
 static Position const CitiesSylvanasFacingWall = { -698.4f, 1546.6f, 28.1f, float(M_PI) };
 static Position const CitiesCromushSpot        = { -694.8f, 1545.6f, 28.1f };
-static Position const CitiesArthuraSpot        = { -695.5f, 1552.5f, 28.1f };
-static Position const CitiesAgathaSpot         = { -695.5f, 1540.5f, 28.1f };
-static Position const CitiesDaschlaSpot        = { -692.0f, 1547.5f, 28.1f };
+static Position const CitiesArthuraSpot        = { -699.5f, 1556.0f, 28.1f };
+static Position const CitiesAgathaSpot         = { -699.5f, 1537.0f, 28.1f };
+static Position const CitiesDaschlaSpot        = { -690.0f, 1553.0f, 28.1f };
 static Position const CitiesCrowleySpot        = { -722.0f, 1548.5f, 28.1f };
 static Position const CitiesBloodfangSpot      = { -724.0f, 1542.0f, 28.1f };
 static Position const CitiesGodfreySpot        = { -707.5f, 1550.5f, 28.1f };
@@ -422,11 +426,12 @@ static Position const CitiesAshburySpot        = { -708.249f, 1546.1f, 28.0089f 
 static Position const CitiesLornaSpot          = { -718.0f, 1546.0f, 28.1f };
 static Position const CitiesGilneasRetreat     = { -800.0f, 1546.0f, 28.0f };
 static Position const CitiesShadowfangFlight   = { -640.0f, 1600.0f, 28.0f };
-static float const CitiesValkyrHoverHeight     = 3.0f;
+static float const CitiesValkyrHoverHeight     = 4.0f;
 
 // Where Summon Crowley (85877), Summon Bloodfang (85878), Summon Godfrey (85925), Summon Walden (85926) and Summon Ashbury (85927)
 // put them on MoP (its spell_target_position, beyond the Greymane Wall). Legion's SpellScript has no destination hook to keep such a
-// summon on the ground, so they are summoned here directly, on the ground under these spots.
+// summon on the ground, so they are summoned here directly, on the ground under these spots. From each of them the navmesh path to
+// the actor's spot goes straight through the gate of the wall (checked with navpath against the server's mmaps, 2026-11-29).
 static Position const CitiesCrowleyArrival     = { -760.0f, 1550.0f, 28.5f, 0.0f };
 static Position const CitiesBloodfangArrival   = { -762.0f, 1541.0f, 28.5f, 0.0f };
 static Position const CitiesGodfreyArrival     = { -809.41f, 1544.53f, 28.0109f, 6.19401f };
@@ -668,10 +673,13 @@ struct npc_silverpine_sylvanas_cities_in_dust : public ScriptedAI
                     next = 8000;
                     break;
                 case EVENT_CITIES_CROWLEY_ARRIVED:
-                    EnsureArrived(CID_CROWLEY, CitiesCrowleySpot);
-                    EnsureArrived(CID_BLOODFANG, CitiesBloodfangSpot);
-                    FaceMe(CID_CROWLEY);
-                    FaceMe(CID_BLOODFANG);
+                    EnsureArrived(CID_CROWLEY, CitiesCrowleySpot, me);
+                    EnsureArrived(CID_BLOODFANG, CitiesBloodfangSpot, me);
+                    // Her party is on its spots by now (ArriveAtWall sent them there 10 s ago)
+                    EnsureArrived(CID_CROMUSH, CitiesCromushSpot);
+                    EnsureArrived(CID_ARTHURA, CitiesArthuraSpot, nullptr, CitiesValkyrHoverHeight);
+                    EnsureArrived(CID_AGATHA, CitiesAgathaSpot, nullptr, CitiesValkyrHoverHeight);
+                    EnsureArrived(CID_DASCHLA, CitiesDaschlaSpot, nullptr, CitiesValkyrHoverHeight);
                     Talk(TALK_CID_SYLVANAS_YOU_HAVE_LOST, playerGuid);
                     next = 5000;
                     break;
@@ -736,15 +744,15 @@ struct npc_silverpine_sylvanas_cities_in_dust : public ScriptedAI
                     break;
                 }
                 case EVENT_CITIES_GODFREY_ARRIVED:
-                    EnsureArrived(CID_GODFREY, CitiesGodfreySpot);
-                    EnsureArrived(CID_WALDEN, CitiesWaldenSpot);
-                    EnsureArrived(CID_ASHBURY, CitiesAshburySpot);
-                    FaceActor(CID_GODFREY, CID_CROWLEY);
-                    FaceActor(CID_WALDEN, CID_CROWLEY);
-                    FaceActor(CID_ASHBURY, CID_CROWLEY);
+                {
+                    Creature* crowley = Actor(CID_CROWLEY);
+                    EnsureArrived(CID_GODFREY, CitiesGodfreySpot, crowley);
+                    EnsureArrived(CID_WALDEN, CitiesWaldenSpot, crowley);
+                    EnsureArrived(CID_ASHBURY, CitiesAshburySpot, crowley);
                     ActorTalk(CID_GODFREY, TALK_CID_GODFREY_OLD_FRIEND, playerGuid);
                     next = 3000;
                     break;
+                }
                 case 16:
                     ActorTalk(CID_CROWLEY, TALK_CID_CROWLEY_MAGGOT, playerGuid);
                     next = 4000;
@@ -791,15 +799,27 @@ struct npc_silverpine_sylvanas_cities_in_dust : public ScriptedAI
                     next = 6000;
                     break;
                 case 24:
-                    // She turns to her army
+                    // She turns to her army; behind her back Godfrey raises his rifle
                     me->SetFacingTo(0.0f);
                     Talk(TALK_CID_SYLVANAS_VICTORIOUS, playerGuid);
+                    EnsureArrived(CID_GODFREY, CitiesGodfreySpot, me);
+                    if (godfrey)
+                        godfrey->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_READY_RIFLE);
                     next = 3000;
                     break;
                 case EVENT_CITIES_EXECUTION:
+                {
+                    // The shot must not depend on his walk-in: a Godfrey who is gone is brought back on his spot, one who is not on it is
+                    // put there, facing her. Execution has no spell visual in 7.3.5 (no SpellXSpellVisual row), so what the player sees of
+                    // the shot is his rifle animation, with the rifle drawn (SummonActor).
+                    if (!godfrey)
+                    {
+                        SummonActor(player, CID_GODFREY, CitiesGodfreySpot);
+                        godfrey = Actor(CID_GODFREY);
+                    }
+                    EnsureArrived(CID_GODFREY, CitiesGodfreySpot, me);
                     if (godfrey)
                     {
-                        godfrey->SetFacingToObject(me);
                         godfrey->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_RIFLE);
                         godfrey->CastSpell(me, SPELL_EXECUTION, true);
                     }
@@ -809,6 +829,7 @@ struct npc_silverpine_sylvanas_cities_in_dust : public ScriptedAI
                     Talk(TALK_CID_SYLVANAS_DIES, playerGuid);
                     next = 3000;
                     break;
+                }
                 case 26:
                     if (cromush)
                         cromush->SetFacingToObject(godfreyOrMe);
@@ -977,7 +998,14 @@ private:
 
         Position const ground = CitiesGroundPos(me->GetMap(), arrival);
         if (TempSummon* actor = player->SummonCreature(CitiesInDustActorEntries[index], ground, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID()))
+        {
             _actorGUIDs[index] = actor->GetGUID();
+
+            // Godfrey holds Lorna at gunpoint and shoots Sylvanas: his rifle (creature_equip_template 46028, item 52052 in the ranged
+            // slot) is drawn. With the melee sheath every creature gets (Creature::Create), his rifle animations played empty-handed.
+            if (index == CID_GODFREY)
+                actor->SetSheath(SHEATH_STATE_RANGED);
+        }
     }
 
     void ActorTalk(uint8 index, uint8 textId, ObjectGuid const& playerGuid)
@@ -997,34 +1025,32 @@ private:
         }
     }
 
-    // Godfrey's men and the Gilneans come from beyond the Greymane Wall, and their path through it can fail (on MoP two of the three
-    // traitors never arrived, so nobody shot Sylvanas). Whoever is not on their spot when the scene needs them is put there (a
-    // passenger, Lorna on Godfrey, goes along with the vehicle).
-    void EnsureArrived(uint8 index, Position const& spot)
+    // Whoever is not on their spot when the scene needs them is put there (a passenger, Lorna on Godfrey, goes along with the
+    // vehicle), facing faceTo if given. The walk-ins are complete navmesh paths through the gate (Godfrey's is 102 yd, ~13 s); this is
+    // the fallback.
+    // A teleport across a cell boundary only moves the creature at the end of the map update (Map::CreatureRelocation queues it), so
+    // nothing may launch a spline on it in the same tick: SetFacingTo starts one at its old spot, and the spline puts the creature
+    // back there. Godfrey and Ashbury, frozen beyond the wall (see the actor), were teleported here and turned to Crowley in the same
+    // tick, so they went straight back behind the wall and Godfrey shot from there, unseen. The facing now goes into the teleport.
+    // StopMoving ends the spline the client is playing (DisableSpline only stops it on the server).
+    void EnsureArrived(uint8 index, Position const& spot, WorldObject* faceTo = nullptr, float above = 0.0f)
     {
         Creature* actor = Actor(index);
         if (!actor)
             return;
 
-        Position const ground = CitiesGroundPos(me->GetMap(), spot);
+        Position const ground = CitiesGroundPos(me->GetMap(), spot, above);
         if (actor->GetExactDist2d(ground.GetPositionX(), ground.GetPositionY()) <= 4.0f)
+        {
+            if (faceTo)
+                actor->SetFacingToObject(faceTo);
             return;
+        }
 
+        float const facing = faceTo ? ground.GetAngle(faceTo->GetPositionX(), faceTo->GetPositionY()) : actor->GetOrientation();
         actor->GetMotionMaster()->Clear(false);
-        actor->NearTeleportTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), actor->GetOrientation());
-    }
-
-    void FaceMe(uint8 index)
-    {
-        if (Creature* actor = Actor(index))
-            actor->SetFacingToObject(me);
-    }
-
-    void FaceActor(uint8 index, uint8 targetIndex)
-    {
-        if (Creature* actor = Actor(index))
-            if (Creature* target = Actor(targetIndex))
-                actor->SetFacingToObject(target);
+        actor->StopMoving();
+        actor->NearTeleportTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), facing);
     }
 
     void DespawnActor(uint8 index, uint32 delay)
@@ -1159,15 +1185,27 @@ private:
         _marching = false;
         me->RemoveAurasDueToSpell(SPELL_SONG_OF_SYLVANAS);
 
-        MoveActor(CID_CROMUSH, CitiesCromushSpot);
-        if (Creature* arthura = Actor(CID_ARTHURA))
-            arthura->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesArthuraSpot, CitiesValkyrHoverHeight), false);
-        if (Creature* agatha = Actor(CID_AGATHA))
-            agatha->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesAgathaSpot, CitiesValkyrHoverHeight), false);
-        if (Creature* daschla = Actor(CID_DASCHLA))
-            daschla->GetMotionMaster()->MovePoint(POINT_CITIES_SPOT, CitiesGroundPos(me->GetMap(), CitiesDaschlaSpot, CitiesValkyrHoverHeight), false);
+        // Her party leaves its march formation for its spots around her, facing the wall with her
+        MoveToSpot(CID_CROMUSH, CitiesCromushSpot, 0.0f, true);
+        MoveToSpot(CID_ARTHURA, CitiesArthuraSpot, CitiesValkyrHoverHeight, false);
+        MoveToSpot(CID_AGATHA, CitiesAgathaSpot, CitiesValkyrHoverHeight, false);
+        MoveToSpot(CID_DASCHLA, CitiesDaschlaSpot, CitiesValkyrHoverHeight, false);
 
         _events.ScheduleEvent(EVENT_CITIES_SCENE, 2000);
+    }
+
+    // Ends the follow first (Clear), so nothing of the march is left on the motion master
+    void MoveToSpot(uint8 index, Position const& spot, float above, bool generatePath)
+    {
+        Creature* actor = Actor(index);
+        if (!actor)
+            return;
+
+        Position const pos = CitiesGroundPos(me->GetMap(), spot, above);
+        actor->SetWalk(false);
+        actor->GetMotionMaster()->Clear(false);
+        actor->GetMotionMaster()->MovePointWithRot(POINT_CITIES_SPOT, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(),
+            CitiesSylvanasFacingWall.GetOrientation(), generatePath);
     }
 
     void EndEvent(Player* player)
@@ -1215,6 +1253,13 @@ struct npc_silverpine_cities_in_dust_actor : public ScriptedAI
 
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        // A map updates only the cells within a player's visibility range (90 yd on continents, Map::VisitNearbyCellsOf with
+        // GetGridActivationRange). Godfrey with Lorna (-809) and Ashbury (-805) come out 107-111 yd behind the wall from Sylvanas,
+        // beyond the cells a player at the scene keeps going: they stood frozen there, Lorna never boarded Godfrey, and they only came
+        // in when EnsureArrived teleported them (on MoP too: "two of the three traitors never arrived"; their paths are fine). Each
+        // actor keeps its own cells going while it plays; it leaves with the scene.
+        me->setActive(true);
 
         if (me->GetEntry() == NPC_ARTHURA_CITIES_IN_DUST || me->GetEntry() == NPC_DASCHLA_CITIES_IN_DUST || me->GetEntry() == NPC_AGATHA_CITIES_IN_DUST)
         {
