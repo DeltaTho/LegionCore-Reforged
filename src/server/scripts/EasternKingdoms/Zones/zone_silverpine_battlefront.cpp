@@ -118,11 +118,18 @@ class spell_silverpine_battlefront_summon_master_aura : public AuraScript
         return ValidateSpellInfo({ SPELL_SUMMON_GODFREY_BATTLEFRONT, SPELL_SUMMON_WALDEN_BATTLEFRONT, SPELL_SUMMON_ASHBURY_BATTLEFRONT });
     }
 
+    // The first summon waits a second: the aura comes in the middle of the quest reward (SetQuestUpdate), 100 ms before the phase
+    // update that drops phase 191 for Taking the Battlefront; in game (2026-11-29) the trio summoned there stayed unseen until a
+    // relog. Summoned a second later, they come after the reward and the phase change.
     void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Player* player = GetTarget()->ToPlayer())
             if (player->IsInWorld())
-                SummonMissingCompanions(player);
+                player->AddDelayedEvent(1000, [player]() -> void
+                {
+                    if (player->IsInWorld() && player->HasAura(SPELL_BATTLEFRONT_SUMMON_MASTER_AURA))
+                        SummonMissingCompanions(player);
+                });
     }
 
     // SetQuestUpdate removes a spell_area aura when a row keyed on the changed quest stops fitting, without looking at the rows
@@ -191,7 +198,9 @@ private:
             {
                 if (Creature* companion = ObjectAccessor::GetCreature(*player, guid))
                 {
-                    if (!found && companion->IsAlive() && companion->IsWithinDistInMap(player, 100.0f))
+                    // Only one the player's client has counts (a companion the client never got is replaced at the next check,
+                    // instead of standing unseen until a relog); a fresh summon is at the client within a second, checks are 5 s apart
+                    if (!found && companion->IsAlive() && companion->IsWithinDistInMap(player, 100.0f) && player->HaveAtClient(companion))
                         found = true;
                     else
                         stale.push_back(companion);
@@ -492,8 +501,20 @@ class spell_silverpine_song_of_sylvanas : public AuraScript
             player->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
     }
 
+    // The song speeds her party, not herself (ours): on her own copy the +75% went onto her template run speed 1.14286 (Unit::UpdateSpeed
+    // overrides the march's SetSpeed), so she marched at 14 yd/s, faster than her player under the same song (12.25). In game
+    // (2026-11-29) her pace was too fast. Without it she marches at a player's run speed (the script sets it again once the song is
+    // on) and her player, with the song, keeps up easily.
+    void CalcSpeed(AuraEffect const* /*aurEff*/, float& amount, bool& /*canBeRecalculated*/)
+    {
+        if (Unit* owner = GetUnitOwner())
+            if (owner->GetEntry() == NPC_SYLVANAS_CITIES_IN_DUST)
+                amount = 0.0f;
+    }
+
     void Register() override
     {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_silverpine_song_of_sylvanas::CalcSpeed, EFFECT_1, SPELL_AURA_MOD_INCREASE_SPEED);
         DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_silverpine_song_of_sylvanas::CheckAreaTarget);
         OnEffectApply += AuraEffectApplyFn(spell_silverpine_song_of_sylvanas::OnApply, EFFECT_0, SPELL_AURA_MOD_INCREASE_HEALTH, AURA_EFFECT_HANDLE_REAL);
         AfterEffectRemove += AuraEffectRemoveFn(spell_silverpine_song_of_sylvanas::OnRemove, EFFECT_0, SPELL_AURA_MOD_INCREASE_HEALTH, AURA_EFFECT_HANDLE_REAL);
@@ -1061,10 +1082,10 @@ private:
             }
 
         // She marches at a player's run speed (her template's 1.14286 outran a player on foot, so the march stopped and started
-        // every 15-20 s); Song of Sylvanas speeds both alike
-        me->SetSpeed(MOVE_RUN, 1.0f);
-
+        // every 15-20 s). Song of Sylvanas speeds her party only (spell_silverpine_song_of_sylvanas); the rate is set after the
+        // cast, as applying the aura recalculates her speed from her template (Unit::UpdateSpeed)
         DoCast(me, SPELL_SONG_OF_SYLVANAS, true);
+        me->SetSpeed(MOVE_RUN, 1.0f);
         Talk(TALK_CID_SYLVANAS_ONWARD, player->GetGUID());
 
         _marching = true;
