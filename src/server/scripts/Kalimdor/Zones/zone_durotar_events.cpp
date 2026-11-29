@@ -605,6 +605,50 @@ private:
     }
 };
 
+/*######
+## Watershed Patrol (25188): credit for people already helped
+######*/
+
+enum WatershedPatrol
+{
+    QUEST_WATERSHED_PATROL      = 25188
+};
+
+// The patrol's objectives are given only at the hand-in of each person's quest, by the SmartAI REWARD_QUEST rows of Raggaran
+// 39326 (25189 -> 39331, 25192 -> 39332), Misha Tor'kren 3193 (25193 -> 39333) and Zen'Taji 39324 (25195 -> 39334). Those quests
+// can't be done twice, so a patrol abandoned after one hand-in, and taken again, could never be finished.
+// Ours (no source either way; MoP had the same fix, EB-3): taking the patrol credits every person already helped.
+struct WatershedPatrolCredit
+{
+    uint32 Quest;
+    uint32 Credit;
+};
+
+WatershedPatrolCredit const WatershedPatrolCredits[] =
+{
+    { 25189, 39331 },   // Spirits Be Praised (Grandmatron Tekla)
+    { 25192, 39332 },   // Raggaran's Fury
+    { 25193, 39333 },   // Lost But Not Forgotten (Misha)
+    { 25195, 39334 },   // That's the End of That Raptor (Zen'Taji)
+};
+
+class player_durotar_watershed_patrol : public PlayerScript
+{
+public:
+    player_durotar_watershed_patrol() : PlayerScript("player_durotar_watershed_patrol") { }
+
+    // After AddQuest (Player::AddQuestAndCheckCompletion), on the map thread; also for a quest shared by a party member
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (!quest || quest->GetQuestId() != QUEST_WATERSHED_PATROL)
+            return;
+
+        for (WatershedPatrolCredit const& entry : WatershedPatrolCredits)
+            if (player->GetQuestRewardStatus(entry.Quest))
+                player->KilledMonsterCredit(entry.Credit);
+    }
+};
+
 void AddSC_durotar_events()
 {
     RegisterAuraScript(spell_durotar_felblood_aura);
@@ -612,4 +656,5 @@ void AddSC_durotar_events()
     RegisterSpellScript(spell_durotar_thonks_spyglass);
     RegisterCreatureAI(npc_durotar_watershed_telescope);
     new player_durotar_watershed_telescope();
+    new player_durotar_watershed_patrol();
 }
