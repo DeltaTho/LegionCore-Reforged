@@ -648,6 +648,22 @@ CreatureTextGroup const* CreatureTextMgr::GetTextGroup(uint32 sourceEntry, uint8
     return &itr->second;
 }
 
+CreatureTextGroup const* CreatureTextMgr::FindTextGroup(uint32 sourceEntry, uint8 textGroup) const
+{
+    if (!sourceEntry)
+        return nullptr;
+
+    CreatureTextHolder* textHolder = FindHolder(sourceEntry);
+    if (!textHolder)
+        return nullptr;
+
+    auto itr = textHolder->find(textGroup);
+    if (itr == textHolder->end() || itr->second.empty())
+        return nullptr;
+
+    return &itr->second;
+}
+
 bool CreatureTextMgr::HasBroadCastText(uint32 entry, uint32 BroadcastTextID, uint8& groupId)
 {
     if (!entry)

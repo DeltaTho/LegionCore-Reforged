@@ -374,7 +374,7 @@ struct npc_burning_steppes_follower : public ScriptedAI
     void KilledUnit(Unit* /*victim*/) override
     {
         // Keeshan's kill line (group 1) where he has one, else a fight line
-        if (sCreatureTextMgr->GetTextGroup(me->GetEntry(), SAY_FOLLOWER_KILL))
+        if (sCreatureTextMgr->FindTextGroup(me->GetEntry(), SAY_FOLLOWER_KILL))
             TryTalk(SAY_FOLLOWER_KILL);
         else
             TryTalk(SAY_FOLLOWER_COMBAT);

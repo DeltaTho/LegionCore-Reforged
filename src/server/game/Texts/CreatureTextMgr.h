@@ -118,7 +118,10 @@ class TC_GAME_API CreatureTextMgr
         uint32 SendChat(Creature* source, uint8 textGroup, ObjectGuid whisperGuid = ObjectGuid::Empty, ChatMsg msgType = CHAT_MSG_ADDON, Language language = LANG_ADDON, TextRange range = TEXT_RANGE_NORMAL, uint32 sound = 0, Team team = TEAM_OTHER, bool gmOnly = false, Player* srcPlr = nullptr, bool ingoreProbality = false);
         void SendText(Creature* source, CreatureTextEntry const* text, ObjectGuid whisperGuid = ObjectGuid::Empty, ChatMsg msgType = CHAT_MSG_ADDON, Language language = LANG_ADDON, TextRange range = TEXT_RANGE_NORMAL, uint32 sound = 0, Team team = TEAM_OTHER, bool gmOnly = false, Player* srcPlr = nullptr);
         bool TextExist(uint32 sourceEntry, uint8 textGroup);
+        // The timer chatter of CombatAI / ReactorAI: the group only if one of its rows has a MinTimer, else nullptr
         CreatureTextGroup const* GetTextGroup(uint32 sourceEntry, uint8 textGroup);
+        // Any group as it is (nullptr if the creature has no row in it), for scripts that pick and send a line themselves
+        CreatureTextGroup const* FindTextGroup(uint32 sourceEntry, uint8 textGroup) const;
 
         template<class Builder>
         static void SendChatPacket(WorldObject* source, Builder const& builder, ChatMsg msgType, WorldObject const* whisperTarget = nullptr, TextRange range = TEXT_RANGE_NORMAL, Team team = TEAM_OTHER, bool gmOnly = false);

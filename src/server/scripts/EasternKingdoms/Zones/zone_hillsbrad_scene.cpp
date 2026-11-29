@@ -99,7 +99,8 @@ void TalkToPlayer(Creature* speaker, uint8 group, Player* player)
     if (!speaker || !player || !player->IsInWorld() || !player->GetSession())
         return;
 
-    CreatureTextGroup const* texts = sCreatureTextMgr->GetTextGroup(speaker->GetEntry(), group);
+    // FindTextGroup, not GetTextGroup: that one serves the timer chatter and returns a group only if a row has a MinTimer
+    CreatureTextGroup const* texts = sCreatureTextMgr->FindTextGroup(speaker->GetEntry(), group);
     if (!texts || texts->empty())
     {
         TC_LOG_ERROR("scripts", "TalkToPlayer: creature %u has no creature_text group %u", speaker->GetEntry(), uint32(group));
