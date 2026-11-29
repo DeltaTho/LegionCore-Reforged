@@ -1,0 +1,12 @@
+-- Echo Isles, An Ancient Enemy (24814): the fight against Zar'jira lasts about three and a half minutes of combat (about
+-- four minutes from "I am ready, Vol'jin." to her death) instead of under a minute, so each of its scenes has room.
+-- Ours (gate ruling R8; droppable on its own): Zar'jira keeps her 7.3.5 health (level 5, HpMulti 20: 3754 HP), and Vanira
+-- 38437, the only helper who deals real damage, hits softer. Her melee is NpcDamageByClassExp3 (level 85, paladin column)
+-- 540-810 x dmg_multiplier per 2 s swing (Creature::SelectLevel, Unit::CalculateDamage; creature melee has no attack-power
+-- term in Legion): at 2 that is ~675 dps, at 0.07 ~21 dps after the odd dodge. The target is MoP's user-tested fight (~3.4
+-- min of combat, W1); MoP's damage numbers themselves are not a reference. Vol'jin is not changed: in the C++ event he
+-- stays at range and deals spell damage only (Shoot bp 0, Shadow Shock bp 26), which dmg_multiplier does not touch; Zuni
+-- (level 5) adds ~1-2 dps. A player hitting Zar'jira shortens the fight; the script's 50 / 10 / 2 % stops keep every scene.
+-- Overwrites creature_template 38437 dmg_multiplier 2 (UWOW's value; 38437 has one spawn, on this hill, and fights nowhere
+-- else).
+UPDATE `creature_template` SET `dmg_multiplier` = 0.07 WHERE `entry` = 38437;
