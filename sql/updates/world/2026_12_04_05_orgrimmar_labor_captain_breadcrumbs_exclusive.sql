@@ -1,0 +1,11 @@
+-- Orgrimmar: a goblin takes one of Report to the Labor Captain (25275) and Warchief's Command: Azshara! (28496), not both.
+--
+-- Legion had ExclusiveGroup 0 on both; both lead to Labor Captain Grabbit and both open Runaway Shredder! (14129).
+-- Sourced: both TDBs (4.4.2, 12.1) quest_template_addon ExclusiveGroup 25275 on 25275 and 28496; Wowhead 25275, 2011-06-01:
+-- "On the way in to see Garrosh, I grabbed quest 28496. When I abandoned it, the grey ! turned yellow and I could pick this
+-- quest up. So it seems that you can get one, but not both, of these quests." 25275 is goblin-only (AllowableRaces 256), so
+-- nobody else is affected. 14129 keeps both prerequisites (25275 by PrevQuestID, 28496 by its NextQuestID): a rewarded member
+-- of a group >= 0 satisfies for itself (Player::SatisfyQuestPreviousQuest), so either route still opens it.
+-- Not ported: TDB's 28496 PrevQuestID 25267, which would make the board quest goblin-only and lock non-goblins out of 14129.
+-- Beyond Durotar (25648) stays outside the group (it is blocked one way by conditions, 2026_12_04_01).
+UPDATE `quest_template_addon` SET `ExclusiveGroup` = 25275 WHERE `ID` IN (25275, 28496);
