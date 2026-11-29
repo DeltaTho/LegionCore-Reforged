@@ -1,0 +1,13 @@
+-- Arathi Highlands: Into Arathi (26139), Northfold Manor (26093) and Wanted! Otto and Falconcrest (26079) are Alliance quests
+-- All three had AllowableRaces -1 (every race; the same value as the later TDB 12.1.0 sniff). Evidence that they are Alliance-only
+-- (internal notes smoke-fixes.md X1 and R1, smoke run 1 of 2026-11-28; review internal notes S9-arathi-review1.md):
+-- MoP 5.4.8 carries the Alliance mask 18875469 on 26079 and 26093; the Wowhead MoP Classic pages of both say side Alliance; all
+-- three are handed in only to Captain Nials (2700, faction 12, hostile to the Horde), who is also the only starter of 26093.
+-- 26139 is the lead-in to 26093 from Ironforge (42160, faction 55); its twin lead-in 28573 Hero's Call already has the Alliance mask.
+-- 26079 starts from the Wanted Board in Refuge Pointe (gameobject 2713), which a Horde character can use (a gameobject quest
+-- giver's faction is not checked): in the smoke run a Horde character accepted a quest it can never hand in. 26093 and 26139
+-- could not be accepted by the Horde (hostile givers); their masks are set so the chain reads the same throughout.
+-- The mask is RACEMASK_ALLIANCE (SharedDefines.h), already on their neighbours: 26024 Wanted! Marez Cowl (same board), 26095
+-- Stromgarde Badges (follow-up of 26093) and 13 more quests of zone 45.
+-- Overwrites quest_template 26079, 26093 and 26139 AllowableRaces 18446744073709551615 -> 824181837.
+UPDATE `quest_template` SET `AllowableRaces` = 824181837 WHERE `ID` IN (26079, 26093, 26139);
