@@ -1216,11 +1216,343 @@ private:
 };
 
 /*######
+## Young and Vicious 24626: Swiftclaw
+## Sourced: Swiftclaw "runs around the small island that the quest giver is on" (Wowhead 24626 2010-11-23), "around the south island
+## in a circle" (Wowhead npc 38002 2010-11-23); the Raptor Rope (70927) seats you on him; his emote "Swiftclaw isn't stopping! Steer
+## him back to the raptor pens near Darkspear Hold." (broadcast 37757, Legion's sniffed creature_text 38002 group 3); the player
+## steers ("press '/' ... it will slow him to walking speed", 2010-11-23 reply; "run him across the bridge, slightly to the right",
+## 2010-12-02 reply); in the pen "you automatically dismount, quest done" (2010-12-02 reply, 2011-05-22, 2011-07-11); "a bit up on the
+## coast of Darkspear Strand (about the fishing trainers) you will be dismounted and Swiftclaw will disappear" (2012-12-30). 7.3.5 DB2:
+## 70898 Summon Named Raptor summons 38002 with SummonProperties 492 (personal); vehicle 617, seat 7347 (CAN_CONTROL), entered by
+## 48678 Mount Ducal's Horse (base points 2 = seat 1); quest objectives 266030 Capture Swiftclaw (credit 37989) and 266031 Return
+## Swiftclaw to the Raptor Pens (credit 38002).
+## What the player sees: taking 24626 from Kijara, his own Swiftclaw (nobody else sees it) runs laps round Kijara's island; the static
+## Swiftclaw 37989 is hidden from him while the quest is in his log (49415 / 49417, see the SQL). Using the Raptor Rope near his
+## Swiftclaw seats him on it ("Capture Swiftclaw" done) and he steers it; inside either raptor corral (15 yd from its centre, or 10 yd
+## from Notera or Kortin) he is set down and "Return Swiftclaw" is done; abandoning the quest on his back sets him down; riding onto the Durotar coast (Darkspear Strand, Sen'jin Village, Durotar) throws him off.
+## Any dismount: Swiftclaw runs about and is gone 5 s later.
+## Ours (MoP's design, user-tested there): the lap (LoA's 35-point path 38002 and its start spot), the pen check by Swiftclaw himself
+## within 10 yd of the two trainers, the boundary areas. Ours (Legion): summoned by the script (70898's summon would take its AreaGroup
+## 2628 = 368 / 6453 and be unsummoned on the Durotar coast before the boundary check could throw the rider off); he leaves when his
+## player has abandoned the quest, is gone, dead, or more than 200 yd from him while he is free; Kijara gives a new one when her
+## quest-giver window is opened by a player with 24626 in progress who has none (after a throw-off or a lost raptor: MoP needed an
+## abandon). The rider keeps steering: Swiftclaw keeps this AI under the charm (empty OnCharmed) and the charm hands the client the
+## control (Unit::SetCharmedBy, CHARM_TYPE_VEHICLE).
+######*/
+
+namespace EchoIslesSwiftclaw
+{
+enum
+{
+    NPC_SWIFTCLAW                   = 38002,
+    NPC_SWIFTCLAW_STATIC            = 37989,    // Capture Swiftclaw credit
+    NPC_NOTERA                      = 38988,
+    NPC_KORTIN                      = 38990,
+    QUEST_YOUNG_AND_VICIOUS         = 24626,
+    SPELL_RAPTOR_ROPE               = 70927,
+    SPELL_MOUNT_DUCALS_HORSE        = 48678,
+    SUMMON_PROPERTIES_NAMED_RAPTOR  = 492,
+    SEAT_STEERING                   = 1,        // vehicle 617 seat 7347 (CAN_CONTROL); 48678's base points 2
+
+    SAY_SWIFTCLAW_NOT_STOPPING      = 3,        // Legion's sniffed row (broadcast 37757, raid boss whisper)
+
+    AREA_DARKSPEAR_STRAND           = 393,
+    AREA_SENJIN_VILLAGE             = 367,
+    AREA_DUROTAR                    = 14,
+    AREA_DUROTAR_6748               = 6748,
+
+    EVENT_SWIFTCLAW_CHECK           = 1,
+
+    LAP_POINT_COUNT                 = 35,
+};
+
+Position const SwiftclawStartPos = { -1565.1f, -5319.76f, 8.37f, 0.0f };   // MoP's teleport on summon, then the lap from point 1
+
+// LoA's path 38002 (point n at index n - 1), run in a loop
+Position const SwiftclawLap[LAP_POINT_COUNT] =
+{
+    { -1599.41f, -5349.48f, 6.15f, 0.0f }, { -1576.45f, -5351.05f, 6.14f, 0.0f }, { -1562.01f, -5336.09f, 7.91f, 0.0f }, { -1549.80f, -5324.86f, 7.54f, 0.0f },
+    { -1532.80f, -5335.10f, 6.87f, 0.0f }, { -1542.22f, -5354.58f, 5.66f, 0.0f }, { -1531.81f, -5367.34f, 4.46f, 0.0f }, { -1516.96f, -5356.29f, 6.37f, 0.0f },
+    { -1509.05f, -5333.04f, 5.52f, 0.0f }, { -1531.29f, -5315.33f, 7.24f, 0.0f }, { -1552.43f, -5298.37f, 9.10f, 0.0f }, { -1576.74f, -5285.85f, 8.21f, 0.0f },
+    { -1585.99f, -5272.23f, 7.85f, 0.0f }, { -1561.39f, -5265.12f, 7.28f, 0.0f }, { -1526.95f, -5293.34f, 7.04f, 0.0f }, { -1513.42f, -5261.77f, 6.02f, 0.0f },
+    { -1529.59f, -5251.99f, 5.54f, 0.0f }, { -1546.02f, -5244.10f, 5.90f, 0.0f }, { -1571.21f, -5227.31f, 2.97f, 0.0f }, { -1588.76f, -5226.84f, 2.73f, 0.0f },
+    { -1592.73f, -5240.25f, 4.78f, 0.0f }, { -1587.37f, -5256.42f, 6.22f, 0.0f }, { -1558.64f, -5270.48f, 7.75f, 0.0f }, { -1550.73f, -5285.78f, 8.73f, 0.0f },
+    { -1562.50f, -5319.79f, 8.16f, 0.0f }, { -1584.17f, -5326.92f, 7.52f, 0.0f }, { -1589.43f, -5312.10f, 7.56f, 0.0f }, { -1588.48f, -5282.40f, 7.87f, 0.0f },
+    { -1631.59f, -5272.90f, 3.32f, 0.0f }, { -1633.12f, -5292.29f, 3.24f, 0.0f }, { -1606.47f, -5307.90f, 6.65f, 0.0f }, { -1603.61f, -5325.47f, 6.40f, 0.0f },
+    { -1647.53f, -5337.80f, 0.97f, 0.0f }, { -1646.44f, -5353.68f, 1.36f, 0.0f }, { -1613.68f, -5353.11f, 4.67f, 0.0f },
+};
+
+float const SWIFTCLAW_PEN_RANGE     = 10.0f;     // from Notera / Kortin (MoP's)
+float const SWIFTCLAW_CORRAL_RANGE  = 15.0f;     // from a corral's centre (ours: the ring of spikes round the fire)
+
+// The two raptor corrals: the Bonfire 203031 in Notera's (guid 20313) and the pen marker Echo Isles Quest Bunny 240750 in Kortin's
+Position const CorralCentres[] =
+{
+    { -1310.64f, -5451.78f, 14.68f, 0.0f },
+    { -1260.58f, -5347.77f, 14.37f, 0.0f },
+};
+float const SWIFTCLAW_LEASH         = 200.0f;
+float const SWIFTCLAW_RUN_OFF_DIST  = 10.0f;
+uint32 const SWIFTCLAW_GONE_DELAY   = 5 * IN_MILLISECONDS;
+
+bool HasOwnSwiftclaw(Player* player)
+{
+    GuidList* summons = player->GetSummonList(NPC_SWIFTCLAW);
+    if (!summons)
+        return false;
+
+    for (ObjectGuid const& guid : *summons)
+        if (Creature* swiftclaw = ObjectAccessor::GetCreature(*player, guid))
+            if (swiftclaw->IsInWorld() && swiftclaw->IsAlive() && !swiftclaw->IsDespawn())
+                return true;
+    return false;
+}
+
+// His own Swiftclaw for a player with the quest in progress who has none
+void SummonSwiftclaw(Player* player)
+{
+    if (!player || !player->IsInWorld() || !player->IsAlive())
+        return;
+    if (player->GetQuestStatus(QUEST_YOUNG_AND_VICIOUS) != QUEST_STATUS_INCOMPLETE || HasOwnSwiftclaw(player))
+        return;
+
+    SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(SUMMON_PROPERTIES_NAMED_RAPTOR);
+    if (TempSummon* swiftclaw = player->GetMap()->SummonCreature(NPC_SWIFTCLAW, SwiftclawStartPos, properties, 0, player))
+    {
+        swiftclaw->SetCreatorGUID(player->GetGUID());
+        TC_LOG_DEBUG("scripts", "Echo Isles: Swiftclaw 38002 summoned for player %u", player->GetGUIDLow());
+    }
+    else
+        TC_LOG_ERROR("scripts", "Echo Isles: Swiftclaw 38002 could not be summoned for player %u", player->GetGUIDLow());
+}
+}
+
+// 37969 - Kijara: a new Swiftclaw for a player on Young and Vicious who has lost his (ours, see above)
+struct npc_echo_isles_kijara : public ScriptedAI
+{
+    npc_echo_isles_kijara(Creature* creature) : ScriptedAI(creature) { }
+
+    void sGossipHello(Player* player) override
+    {
+        EchoIslesSwiftclaw::SummonSwiftclaw(player);
+    }
+};
+
+// 38002 - Swiftclaw, the player's own raptor (see above)
+struct npc_echo_isles_swiftclaw : public ScriptedAI
+{
+    npc_echo_isles_swiftclaw(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        if (!summoner || summoner->GetTypeId() != TYPEID_PLAYER)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _ownerGUID = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetWalk(false);
+        // His owner may watch from across the water: keep him lapping out of every player's grid too
+        me->setActive(true);
+        MoveToLapPoint(0);
+
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_SWIFTCLAW_CHECK, 1000);
+    }
+
+    // Keeps this AI under the rider's charm: the charm itself hands the rider the steering
+    void OnCharmed(bool /*apply*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        if (!caster || !spell || spell->Id != SPELL_RAPTOR_ROPE || _ridden || _leaving)
+            return;
+
+        // Another player's rope (his own raptor is near): not this one
+        Player* player = caster->ToPlayer();
+        if (!player || player->GetGUID() != _ownerGUID || player->GetVehicle())
+            return;
+
+        if (player->IsMounted())
+            player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+
+        player->CastSpell(me, SPELL_MOUNT_DUCALS_HORSE, true);
+    }
+
+    void PassengerBoarded(Unit* who, int8 seatId, bool apply) override
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        if (!who || who->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        Player* player = who->ToPlayer();
+        if (apply)
+        {
+            // Only his player, and only in the steering seat (seat 1, 7347, where 48678 puts him): seat 0 (7346) neither steers nor
+            // lets him leave. A server-side exit ignores the seat's exit flags.
+            if (player->GetGUID() != _ownerGUID || seatId != SEAT_STEERING || _ridden)
+            {
+                player->AddDelayedEvent(100, [player]() -> void { player->ExitVehicle(); });
+                return;
+            }
+
+            _ridden = true;
+            player->KilledMonsterCredit(NPC_SWIFTCLAW_STATIC);
+            TalkToPlayer(me, SAY_SWIFTCLAW_NOT_STOPPING, player);
+            return;
+        }
+
+        if (player->GetGUID() != _ownerGUID || !_ridden || seatId != SEAT_STEERING)
+            return;
+
+        // Any dismount (the pen, the coast, death, logout, leave vehicle): he runs about and is gone
+        _ridden = false;
+        player->SetClientControl(player, true);
+        RunOff();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || _ridden || _leaving)
+            return;
+
+        if (id >= 1 && id <= EchoIslesSwiftclaw::LAP_POINT_COUNT)
+            MoveToLapPoint(id % EchoIslesSwiftclaw::LAP_POINT_COUNT);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_SWIFTCLAW_CHECK:
+                    if (!Check())
+                        return;
+                    _events.ScheduleEvent(EVENT_SWIFTCLAW_CHECK, 1000);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    Player* GetOwnerPlayer() const { return _ownerGUID.IsEmpty() ? nullptr : ObjectAccessor::GetPlayer(*me, _ownerGUID); }
+
+    // Inside a corral ("ride inside the corral, you automatically dismount": Wowhead 24626 2010-12-02): within 15 yd of its centre,
+    // or within 10 yd of its trainer as MoP had it (Legion's trainers stand about 20 yd from the centres)
+    bool InPen() const
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        for (Position const& centre : CorralCentres)
+            if (me->GetExactDist2d(centre.GetPositionX(), centre.GetPositionY()) <= SWIFTCLAW_CORRAL_RANGE)
+                return true;
+
+        return me->FindNearestCreature(NPC_NOTERA, SWIFTCLAW_PEN_RANGE) || me->FindNearestCreature(NPC_KORTIN, SWIFTCLAW_PEN_RANGE);
+    }
+
+    // index 0..34 = path point 1..35 (movement id = point)
+    void MoveToLapPoint(uint32 index)
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        me->GetMotionMaster()->MovePoint(index + 1, SwiftclawLap[index]);
+    }
+
+    bool Check()
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        if (_leaving)
+            return true;
+
+        Player* owner = GetOwnerPlayer();
+        if (!owner || !owner->IsInWorld() || owner->GetMapId() != me->GetMapId())
+        {
+            me->DespawnOrUnsummon();
+            return false;
+        }
+
+        if (_ridden)
+        {
+            if (owner->GetVehicleBase() != me)
+                return true;    // PassengerBoarded(false) follows
+
+            // Quest abandoned on his back: set down, he runs off
+            if (owner->GetQuestStatus(QUEST_YOUNG_AND_VICIOUS) != QUEST_STATUS_INCOMPLETE)
+            {
+                owner->ExitVehicle();
+                return true;
+            }
+
+            uint32 const area = me->GetAreaId();
+            if (InPen())
+            {
+                TC_LOG_DEBUG("scripts", "npc_echo_isles_swiftclaw: player %u rode Swiftclaw into the pen", owner->GetGUIDLow());
+                owner->KilledMonsterCredit(NPC_SWIFTCLAW);
+                owner->ExitVehicle();
+            }
+            else if (area == AREA_DARKSPEAR_STRAND || area == AREA_SENJIN_VILLAGE || area == AREA_DUROTAR || area == AREA_DUROTAR_6748)
+            {
+                TC_LOG_DEBUG("scripts", "npc_echo_isles_swiftclaw: player %u rode Swiftclaw onto the Durotar coast (area %u), thrown off", owner->GetGUIDLow(), area);
+                owner->ExitVehicle();
+            }
+            return true;
+        }
+
+        // Free: gone once his player has no use for him
+        if (!owner->IsAlive() || owner->GetQuestStatus(QUEST_YOUNG_AND_VICIOUS) != QUEST_STATUS_INCOMPLETE
+            || !me->IsWithinDistInMap(owner, SWIFTCLAW_LEASH))
+        {
+            me->DespawnOrUnsummon();
+            return false;
+        }
+        return true;
+    }
+
+    void RunOff()
+    {
+        using namespace EchoIslesSwiftclaw;
+
+        if (_leaving)
+            return;
+
+        _leaving = true;
+        _events.Reset();
+        me->SetWalk(false);
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveRandom(SWIFTCLAW_RUN_OFF_DIST);
+        me->DespawnOrUnsummon(SWIFTCLAW_GONE_DELAY);
+    }
+
+    ObjectGuid _ownerGUID;
+    EventMap _events;
+    bool _ridden = false;
+    bool _leaving = false;
+};
+
+/*######
 ## player_echo_isles_rides: quest hooks of this file that no creature hook catches (party-shared accepts reach no creature hook)
 ## - Zuni's cave greeting is forgotten when a cave quest is abandoned away from the cave and neither is in progress any more, where
 ##   the aura's removal does not run. (Handing one in needs no hook: a handed-in quest is never in progress again.)
 ## - Breaking the Line taken beside Jornun (from the Hold's Tortunga): Jornun tells the player to say when he is ready (MoP: Tortunga's
 ##   SmartAI sent Jornun a data; here one hook for both quest-giver spawns: the Spitescale Tortunga has no Jornun near).
+## - Young and Vicious taken: the player's own Swiftclaw (MoP: Kijara's SmartAI on quest accept).
 ######*/
 class player_echo_isles_rides : public PlayerScript
 {
@@ -1235,6 +1567,9 @@ public:
         if (quest->GetQuestId() == EchoIslesThrasherRide::QUEST_BREAKING_THE_LINE)
             if (Creature* jornun = EchoIslesThrasherRide::FindVisibleJornun(player))
                 TalkToPlayer(jornun, EchoIslesThrasherRide::SAY_JORNUN_READY, player);
+
+        if (quest->GetQuestId() == EchoIslesSwiftclaw::QUEST_YOUNG_AND_VICIOUS)
+            EchoIslesSwiftclaw::SummonSwiftclaw(player);
     }
 
     void OnQuestAbandon(Player* player, Quest const* quest) override
@@ -1265,5 +1600,7 @@ void AddSC_echo_isles_rides()
     RegisterCreatureAI(npc_echo_isles_zuni_cave);
     RegisterCreatureAI(npc_echo_isles_jornun);
     RegisterCreatureAI(npc_echo_isles_bloodtalon_thrasher);
+    RegisterCreatureAI(npc_echo_isles_kijara);
+    RegisterCreatureAI(npc_echo_isles_swiftclaw);
     new player_echo_isles_rides();
 }
