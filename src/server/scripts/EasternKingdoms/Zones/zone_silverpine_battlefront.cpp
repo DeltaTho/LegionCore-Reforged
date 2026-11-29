@@ -381,15 +381,20 @@ static uint32 const CitiesInDustActorEntries[CID_ACTOR_COUNT] =
 // The march from the Forsaken Front across the Battlefront to the Greymane Wall. Nothing was sniffed: the nodes keep to the open
 // ground between the catapults and Pyrewood, and the ground height under them is taken when the march starts. It ends where
 // Sylvanas (46124) and Cromush (46125) stand after the quest.
+// The nodes stay on the plateau (z 28-43, no slope over ~17 degrees between steps, every step clear of objects): the old line from
+// (-500, 1385) by (-580, 1440) to (-640, 1500) ran along the escarpment above the Pyrewood basin, its steps alternately at the foot
+// (z 21-23) and on top (z 29) of 60-degree faces. Legion's navmesh takes slopes up to 70 degrees as walkable and its coarse detail
+// mesh lies up to 4 yd under those ridges, so the path went straight up and down them and she walked through the rock. The first
+// node also passes north of the ditch at (-198, 1280).
 static Position const CitiesInDustRoute[] =
 {
-    { -215.0f, 1288.0f, 44.0f },
+    { -190.0f, 1300.0f, 43.0f },
     { -270.0f, 1298.0f, 42.0f },
-    { -350.0f, 1300.0f, 39.0f },
-    { -420.0f, 1340.0f, 37.0f },
-    { -500.0f, 1385.0f, 30.0f },
-    { -580.0f, 1440.0f, 27.0f },
-    { -640.0f, 1500.0f, 28.0f },
+    { -350.0f, 1300.0f, 41.0f },
+    { -420.0f, 1340.0f, 38.0f },
+    { -505.0f, 1380.0f, 32.0f },
+    { -585.0f, 1415.0f, 29.0f },
+    { -640.0f, 1470.0f, 28.0f },
     { -690.0f, 1540.0f, 28.0f },
     { -698.4f, 1546.6f, 28.1f }
 };
