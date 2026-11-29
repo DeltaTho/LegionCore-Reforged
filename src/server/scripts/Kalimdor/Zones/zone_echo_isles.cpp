@@ -1376,8 +1376,376 @@ private:
     bool _arrived = false;
 };
 
+/*######
+## Vol'jin's visions in his hut at Darkspear Hold (TrinityCore master zone_durotar.cpp npc_voljin_garrosh_vision /
+## npc_voljin_thrall_vision, the retail scripts, on Legion's API)
+##
+## Two Vol'jins 38966 on one spot, layered as the TDB (12.1.0) has them: the copy with Generic Quest Invisibility 1 (49414)
+## is seen through See Quest Invis 1 (73147: Darkspear Hold areas while 24814 is not taken), the copy with 49415 through
+## 73148 (from 24814 complete). The first shows the Garrosh vision when a More Than Expected is handed in to him and on his
+## gossip (menu 11112); the second the Thrall vision when An Ancient Enemy is handed in and on his gossip (menu 11127).
+## While a vision plays his menu is 11126 (no option). The figures stand hidden (78718, nothing detects it) and are shown
+## for the scene with 49414 / 49415, so only players in that copy's layer see them.
+######*/
+
+enum VoljinVisionData
+{
+    NPC_VISION_OF_GARROSH               = 38938,
+    NPC_VISION_OF_VOLJIN                = 38953,
+    NPC_VISION_OF_THRALL                = 38939,
+    NPC_ECHO_ISLES_QUEST_BUNNY          = 38003,
+
+    GO_VISION_BRAZIER_GARROSH           = 202434,
+    GO_VISION_BRAZIER_THRALL            = 202444,
+
+    GOSSIP_MENU_GARROSH_VISION          = 11112,
+    GOSSIP_MENU_THRALL_VISION           = 11127,
+    GOSSIP_MENU_VISION_IN_PROGRESS      = 11126,
+
+    QUEST_MORE_THAN_EXPECTED_WARRIOR    = 24643,
+    QUEST_MORE_THAN_EXPECTED_MAGE       = 24755,
+    QUEST_MORE_THAN_EXPECTED_SHAMAN     = 24763,
+    QUEST_MORE_THAN_EXPECTED_ROGUE      = 24775,
+    QUEST_MORE_THAN_EXPECTED_HUNTER     = 24781,
+    QUEST_MORE_THAN_EXPECTED_PRIEST     = 24787,
+    QUEST_MORE_THAN_EXPECTED_DRUID      = 24769,
+    QUEST_MORE_THAN_EXPECTED_WARLOCK    = 26277,
+    QUEST_MORE_THAN_EXPECTED_MONK       = 31163,
+
+    SPELL_RITES_OF_VISION               = 73169,
+    SPELL_VOLJINS_VISION_SMOKE          = 73158,
+    SPELL_GENERIC_QUEST_INVISIBILITY_1  = 49414,
+    SPELL_GENERIC_QUEST_INVISIBILITY_2  = 49415,
+    SPELL_GENERIC_QUEST_INVISIBILITY_8  = 78718,
+
+    // TrinityCore's Vol'jin groups 0-14 are Legion's 4-18 (Legion keeps its own group 3 timer row on 38966)
+    VOLJIN_VISION_TEXT_OFFSET           = 4,
+
+    DATA_VISION_MENU                    = 1,
+};
+
+float const VoljinVisionFacing = 3.97935f;
+
+class npc_echo_isles_voljin_vision : public CreatureScript
+{
+public:
+    npc_echo_isles_voljin_vision() : CreatureScript("npc_echo_isles_voljin_vision") { }
+
+    struct npc_echo_isles_voljin_visionAI : public ScriptedAI
+    {
+        npc_echo_isles_voljin_visionAI(Creature* creature) : ScriptedAI(creature) { }
+
+        enum VisionSpeaker
+        {
+            SPEAKER_VOLJIN,
+            SPEAKER_GARROSH,
+            SPEAKER_VISION_OF_VOLJIN,
+            SPEAKER_THRALL,
+        };
+
+        void Reset() override
+        {
+            // an evade or respawn in the middle of a scene: hide the figures again
+            if (_running)
+                EndScene();
+
+            _events.Reset();
+            _running = false;
+            _step = 0;
+        }
+
+        // the copy's layer comes from its spawn aura (creature_addon): 49415 = the post-24814 copy
+        bool IsThrallCopy() const { return me->HasAura(SPELL_GENERIC_QUEST_INVISIBILITY_2); }
+
+        uint32 GetData(uint32 type) const override
+        {
+            if (type != DATA_VISION_MENU)
+                return 0;
+            if (_running)
+                return GOSSIP_MENU_VISION_IN_PROGRESS;
+            return IsThrallCopy() ? GOSSIP_MENU_THRALL_VISION : GOSSIP_MENU_GARROSH_VISION;
+        }
+
+        Creature* FindBunny() const
+        {
+            uint32 const layerAura = IsThrallCopy() ? SPELL_GENERIC_QUEST_INVISIBILITY_2 : SPELL_GENERIC_QUEST_INVISIBILITY_1;
+            std::list<Creature*> bunnies;
+            me->GetCreatureListWithEntryInGrid(bunnies, NPC_ECHO_ISLES_QUEST_BUNNY, 10.0f);
+            for (Creature* bunny : bunnies)
+                if (bunny->HasAura(layerAura))
+                    return bunny;
+            return bunnies.empty() ? nullptr : bunnies.front();
+        }
+
+        void StartScene()
+        {
+            _running = true;
+            _step = 0;
+            _thrall = IsThrallCopy();
+
+            _figure1Guid.Clear();
+            _figure2Guid.Clear();
+            _bunnyGuid.Clear();
+            _brazierGuid.Clear();
+
+            if (_thrall)
+            {
+                if (Creature* thrall = me->FindNearestCreature(NPC_VISION_OF_THRALL, 10.0f))
+                    _figure1Guid = thrall->GetGUID();
+                if (GameObject* brazier = me->FindNearestGameObject(GO_VISION_BRAZIER_THRALL, 10.0f))
+                    _brazierGuid = brazier->GetGUID();
+            }
+            else
+            {
+                if (Creature* garrosh = me->FindNearestCreature(NPC_VISION_OF_GARROSH, 10.0f))
+                    _figure1Guid = garrosh->GetGUID();
+                if (Creature* voljin = me->FindNearestCreature(NPC_VISION_OF_VOLJIN, 10.0f))
+                    _figure2Guid = voljin->GetGUID();
+                if (GameObject* brazier = me->FindNearestGameObject(GO_VISION_BRAZIER_GARROSH, 10.0f))
+                    _brazierGuid = brazier->GetGUID();
+            }
+            if (Creature* bunny = FindBunny())
+                _bunnyGuid = bunny->GetGUID();
+
+            _events.Reset();
+            _events.ScheduleEvent(1, 0);
+        }
+
+        void OnQuestReward(Player* /*player*/, Quest const* quest) override
+        {
+            if (_running)
+                return;
+
+            switch (quest->GetQuestId())
+            {
+                case QUEST_MORE_THAN_EXPECTED_WARRIOR:
+                case QUEST_MORE_THAN_EXPECTED_MAGE:
+                case QUEST_MORE_THAN_EXPECTED_SHAMAN:
+                case QUEST_MORE_THAN_EXPECTED_ROGUE:
+                case QUEST_MORE_THAN_EXPECTED_HUNTER:
+                case QUEST_MORE_THAN_EXPECTED_PRIEST:
+                case QUEST_MORE_THAN_EXPECTED_DRUID:
+                case QUEST_MORE_THAN_EXPECTED_WARLOCK:
+                case QUEST_MORE_THAN_EXPECTED_MONK:
+                    if (!IsThrallCopy())
+                        StartScene();
+                    break;
+                case QUEST_AN_ANCIENT_ENEMY:
+                    if (IsThrallCopy())
+                        StartScene();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        void sGossipSelect(Player* player, uint32 menuId, uint32 /*gossipListId*/) override
+        {
+            if (menuId != GOSSIP_MENU_GARROSH_VISION && menuId != GOSSIP_MENU_THRALL_VISION)
+                return;
+
+            player->PlayerTalkClass->SendCloseGossip();
+            // sGossipSelect runs before the menu's conditions are checked: repeat the TDB gate (conditions 15 11112 / 11127)
+            if (_running || menuId != GetData(DATA_VISION_MENU) || !CanReplay(player, menuId))
+                return;
+            StartScene();
+        }
+
+        static bool CanReplay(Player* player, uint32 menuId)
+        {
+            if (menuId == GOSSIP_MENU_THRALL_VISION)
+                return player->GetQuestRewardStatus(QUEST_AN_ANCIENT_ENEMY);
+
+            for (uint32 questId : { uint32(QUEST_MORE_THAN_EXPECTED_WARRIOR), uint32(QUEST_MORE_THAN_EXPECTED_MAGE),
+                uint32(QUEST_MORE_THAN_EXPECTED_SHAMAN), uint32(QUEST_MORE_THAN_EXPECTED_ROGUE), uint32(QUEST_MORE_THAN_EXPECTED_HUNTER),
+                uint32(QUEST_MORE_THAN_EXPECTED_PRIEST), uint32(QUEST_MORE_THAN_EXPECTED_DRUID),
+                uint32(QUEST_MORE_THAN_EXPECTED_WARLOCK), uint32(QUEST_MORE_THAN_EXPECTED_MONK) })
+                if (player->GetQuestRewardStatus(questId))
+                    return true;
+            return false;
+        }
+
+        Creature* Speaker(VisionSpeaker speaker) const
+        {
+            switch (speaker)
+            {
+                case SPEAKER_VOLJIN:
+                    return me;
+                case SPEAKER_GARROSH:
+                case SPEAKER_THRALL:
+                    return ObjectAccessor::GetCreature(*me, _figure1Guid);
+                case SPEAKER_VISION_OF_VOLJIN:
+                    return ObjectAccessor::GetCreature(*me, _figure2Guid);
+                default:
+                    return nullptr;
+            }
+        }
+
+        void Say(VisionSpeaker speaker, uint8 group)
+        {
+            if (speaker == SPEAKER_VOLJIN)
+            {
+                Talk(group + VOLJIN_VISION_TEXT_OFFSET);
+                return;
+            }
+
+            if (Creature* figure = Speaker(speaker))
+                if (figure->IsAIEnabled)
+                    figure->AI()->Talk(group);
+        }
+
+        void ShowFigure(ObjectGuid const& guid, bool show)
+        {
+            Creature* figure = ObjectAccessor::GetCreature(*me, guid);
+            if (!figure)
+                return;
+
+            uint32 const layerAura = _thrall ? SPELL_GENERIC_QUEST_INVISIBILITY_2 : SPELL_GENERIC_QUEST_INVISIBILITY_1;
+            if (show)
+            {
+                figure->CastSpell(figure, layerAura, true);
+                figure->RemoveAurasDueToSpell(SPELL_GENERIC_QUEST_INVISIBILITY_8);
+            }
+            else
+            {
+                figure->CastSpell(figure, SPELL_GENERIC_QUEST_INVISIBILITY_8, true);
+                figure->RemoveAurasDueToSpell(layerAura);
+            }
+        }
+
+        void SetSmoke(bool on)
+        {
+            me->RemoveAurasDueToSpell(SPELL_RITES_OF_VISION);
+            if (on)
+                me->CastSpell(me, SPELL_RITES_OF_VISION, true);
+
+            if (Creature* bunny = ObjectAccessor::GetCreature(*me, _bunnyGuid))
+            {
+                if (on)
+                    bunny->CastSpell(bunny, SPELL_VOLJINS_VISION_SMOKE, true);
+                else
+                    bunny->RemoveAurasDueToSpell(SPELL_VOLJINS_VISION_SMOKE);
+            }
+
+            if (GameObject* brazier = ObjectAccessor::GetGameObject(*me, _brazierGuid))
+                brazier->SetGoState(on ? GO_STATE_ACTIVE : GO_STATE_READY);
+        }
+
+        void EndScene()
+        {
+            SetSmoke(false);
+            ShowFigure(_figure1Guid, false);
+            ShowFigure(_figure2Guid, false);
+        }
+
+        // TrinityCore's steps: what happens, then the wait before the next step (ms)
+        uint32 RunGarroshStep(uint32 step)
+        {
+            switch (step)
+            {
+                case 1:  me->SetFacingTo(VoljinVisionFacing); Say(SPEAKER_VOLJIN, 0);  return 3000;
+                case 2:  SetSmoke(true);                                                return 4000;
+                case 3:  ShowFigure(_figure1Guid, true);                                return 1000;
+                case 4:  Say(SPEAKER_GARROSH, 0);                                       return 7000;
+                case 5:  ShowFigure(_figure2Guid, true);                                return 4000;
+                case 6:  Say(SPEAKER_VISION_OF_VOLJIN, 0);                              return 11000;
+                case 7:  Say(SPEAKER_VISION_OF_VOLJIN, 1);                              return 6000;
+                case 8:  Say(SPEAKER_GARROSH, 1);                                       return 11000;
+                case 9:  Say(SPEAKER_VISION_OF_VOLJIN, 2);                              return 11000;
+                case 10: Say(SPEAKER_GARROSH, 2);                                       return 16000;
+                case 11: Say(SPEAKER_VISION_OF_VOLJIN, 3);                              return 16000;
+                case 12: Say(SPEAKER_VISION_OF_VOLJIN, 4);                              return 15000;
+                case 13: Say(SPEAKER_VISION_OF_VOLJIN, 5);                              return 17000;
+                case 14: Say(SPEAKER_GARROSH, 3);                                       return 3000;
+                case 15: Say(SPEAKER_GARROSH, 4);                                       return 3000;
+                case 16: Say(SPEAKER_VISION_OF_VOLJIN, 6);                              return 9000;
+                case 17: EndScene();                                                    return 2000;
+                case 18: me->SetFacingTo(me->GetHomePosition().GetOrientation()); Say(SPEAKER_VOLJIN, 1); return 9000;
+                case 19: Say(SPEAKER_VOLJIN, 2);                                        return 16000;
+                case 20: Say(SPEAKER_VOLJIN, 3);                                        return 8000;
+                default:                                                                return 0;
+            }
+        }
+
+        uint32 RunThrallStep(uint32 step)
+        {
+            switch (step)
+            {
+                case 1:  Say(SPEAKER_VOLJIN, 4);                                        return 9000;
+                case 2:  Say(SPEAKER_VOLJIN, 5);                                        return 8000;
+                case 3:  Say(SPEAKER_VOLJIN, 6);                                        return 7000;
+                case 4:  me->SetFacingTo(VoljinVisionFacing); SetSmoke(true); ShowFigure(_figure1Guid, true); return 5000;
+                case 5:  Say(SPEAKER_THRALL, 0);                                        return 4000;
+                case 6:  Say(SPEAKER_VOLJIN, 7);                                        return 6000;
+                case 7:  Say(SPEAKER_THRALL, 1);                                        return 11000;
+                case 8:  Say(SPEAKER_VOLJIN, 8);                                        return 18000;
+                case 9:  Say(SPEAKER_THRALL, 2);                                        return 6000;
+                case 10: Say(SPEAKER_THRALL, 3);                                        return 12000;
+                case 11: Say(SPEAKER_THRALL, 4);                                        return 18000;
+                case 12: Say(SPEAKER_THRALL, 5);                                        return 17000;
+                case 13: Say(SPEAKER_THRALL, 6);                                        return 9000;
+                case 14: Say(SPEAKER_VOLJIN, 9);                                        return 11000;
+                case 15: Say(SPEAKER_THRALL, 7);                                        return 6000;
+                case 16: EndScene(); me->SetFacingTo(me->GetHomePosition().GetOrientation()); Say(SPEAKER_VOLJIN, 10); return 8000;
+                case 17: Say(SPEAKER_VOLJIN, 11);                                       return 9000;
+                case 18: Say(SPEAKER_VOLJIN, 12);                                       return 17000;
+                case 19: Say(SPEAKER_VOLJIN, 13);                                       return 11000;
+                case 20: Say(SPEAKER_VOLJIN, 14);                                       return 11000;
+                default:                                                                return 0;
+            }
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (!_running)
+                return;
+
+            _events.Update(diff);
+
+            while (_events.ExecuteEvent())
+            {
+                ++_step;
+                uint32 wait = _thrall ? RunThrallStep(_step) : RunGarroshStep(_step);
+                if (!wait)
+                {
+                    // the scene is over: the copy's own menu (with its replay option) is back
+                    _running = false;
+                    _step = 0;
+                    return;
+                }
+                _events.ScheduleEvent(1, wait);
+            }
+        }
+
+    private:
+        EventMap _events;
+        ObjectGuid _figure1Guid;   // Garrosh or Thrall
+        ObjectGuid _figure2Guid;   // the vision of Vol'jin (Garrosh scene)
+        ObjectGuid _bunnyGuid;
+        ObjectGuid _brazierGuid;
+        uint32 _step = 0;
+        bool _running = false;
+        bool _thrall = false;
+    };
+
+    // the menu follows the copy and the scene (TrinityCore sets it with SetGossipMenuId; Legion's menu is per template)
+    bool OnGossipHello(Player* player, Creature* creature) override
+    {
+        uint32 menuId = creature->IsAIEnabled ? creature->AI()->GetData(DATA_VISION_MENU) : GOSSIP_MENU_VISION_IN_PROGRESS;
+        player->PrepareGossipMenu(creature, menuId, true);
+        player->SendPreparedGossip(creature);
+        return true;
+    }
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        return new npc_echo_isles_voljin_visionAI(creature);
+    }
+};
+
 void AddSC_echo_isles()
 {
+    new npc_echo_isles_voljin_vision();
     RegisterCreatureAI(npc_echo_isles_voljin_ancient_enemy);
     RegisterCreatureAI(npc_echo_isles_zarjira);
     RegisterCreatureAI(npc_echo_isles_vanira_ancient_enemy);
