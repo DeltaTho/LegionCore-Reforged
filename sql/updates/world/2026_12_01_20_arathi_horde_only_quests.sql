@@ -1,0 +1,16 @@
+-- Arathi Highlands: Hammerfall (26084), To Steal From Thieves (26428), Crush the Witherbark (26429), The Stone Shards (26909)
+-- and the Hammerfall lead-out Revantusk Village (26430, sorted under the Hinterlands) are Horde quests
+-- The mirror of 2026_12_01_06 (the Alliance chain). All five had AllowableRaces -1 (every race; the same value as the later
+-- TDB 12.1.0 sniff). Evidence that they are Horde-only (internal notes smoke-fixes.md R1, smoke run 1 of 2026-11-28;
+-- internal notes port-diff.md; review internal notes S14-arathi-horde-review1.md): MoP 5.4.8 carries the Horde mask
+-- 33555378 on all five and the Wowhead MoP Classic pages say side Horde; every creature that starts or ends them in Arathi is a
+-- Horde NPC, hostile to the Alliance: 26084 from 41949 (faction 68) to 42130 (faction 29), 26428 from and to 4486 (faction 118),
+-- 26429 and 26430 from 2771 (faction 125), 26909 from 2787 (faction 83). An Alliance character could never accept them (the
+-- accept checks the giver's reaction); the mask is set so the quests read the same as their neighbours and no tool or list
+-- offers them to the Alliance.
+-- 26909 is handed in at the Shards of Myzrael (gameobject 138492), which also starts its follow-up 26039 The Princess Trapped.
+-- 26039 keeps AllowableRaces -1: the Alliance reaches it through its own 26341 The Stone Shards (NextQuestID 26039).
+-- The mask is RACEMASK_HORDE (SharedDefines.h), already on 25 quests of zone 45 (26081 Alina's Reward, the lead-in of 26084;
+-- 26911 Myzrael's Tale).
+-- Overwrites quest_template 26084, 26428, 26429, 26430 and 26909 AllowableRaces 18446744073709551615 -> 234881970.
+UPDATE `quest_template` SET `AllowableRaces` = 234881970 WHERE `ID` IN (26084, 26428, 26429, 26430, 26909);
