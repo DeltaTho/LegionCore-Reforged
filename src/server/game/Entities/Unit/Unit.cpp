@@ -12532,17 +12532,15 @@ void Unit::RemoveAllControlled()
                         tempsum->UnSummon();
     }
 
-    // Cleaning temporary summons
-    if (IsPlayer())
-    {
-        if (!tempSummonList.empty())
-            for (std::map<uint32, GuidList>::iterator itr = tempSummonList.begin(); itr != tempSummonList.end(); ++itr)
-                for (GuidList::const_iterator iter = itr->second.begin(); iter != itr->second.end(); ++iter)
-                    if (Creature* creature = ObjectAccessor::GetCreature(*this, (*iter)))
-                        if (TempSummon* tempSum = creature->ToTempSummon())
-                            if (tempSum->m_Properties->Flags & SUMMON_PROP_FLAG_UNK4) //Despawn flag?
-                                tempSum->UnSummon(100);
-    }
+    // Cleaning temporary summons: SummonProperties flag 0x8 (TrinityCore's DespawnOnSummonerDeath) sends the summon away with its
+    // summoner, a creature as well as a player (a Dalaran Summoner's water elemental goes when the summoner dies). Called on death
+    // (setDeathState) and on leaving the world only, not on evade.
+    for (std::map<uint32, GuidList>::iterator itr = tempSummonList.begin(); itr != tempSummonList.end(); ++itr)
+        for (GuidList::const_iterator iter = itr->second.begin(); iter != itr->second.end(); ++iter)
+            if (Creature* creature = ObjectAccessor::GetCreature(*this, (*iter)))
+                if (TempSummon* tempSum = creature->ToTempSummon())
+                    if (tempSum->m_Properties && (tempSum->m_Properties->Flags & SUMMON_PROP_FLAG_UNK4))
+                        tempSum->UnSummon(100);
 
     // if (GetPetGUID())
         // TC_LOG_FATAL("entities.unit", "Unit %u is not able to release its pet " UI64FMTD, GetEntry(), GetPetGUID().GetCounter());

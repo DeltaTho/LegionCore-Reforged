@@ -3982,6 +3982,14 @@ void Spell::EffectSummonType(SpellEffIndex effIndex)
                                 summon->AddUnitTypeMask(UNIT_MASK_CREATED_BY_PLAYER);
                         }
 
+                        // SummonProperties flag 0x2 (TrinityCore's HelpWhenSummonedInCombat): a creature's summon joins the fight its
+                        // summoner is in (Dalaran Summoner's Summon Water Elemental 87179, properties 1761). After the faction is set.
+                        if ((properties->Flags & SUMMON_PROP_FLAG_UNK2) && m_originalCaster->IsCreature() && m_originalCaster->isInCombat()
+                            && summon->IsAIEnabled && !summon->isInCombat())
+                            if (Unit* victim = m_originalCaster->getVictim())
+                                if (summon->IsValidAttackTarget(victim) && summon->AI()->CanAIAttack(victim))
+                                    summon->AI()->AttackStart(victim);
+
                         // Explosive Decoy and Explosive Decoy 2.0
                         if (m_spellInfo->Id == 54359 || m_spellInfo->Id == 62405)
                         {
