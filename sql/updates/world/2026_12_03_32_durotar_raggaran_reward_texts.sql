@@ -1,0 +1,6 @@
+-- Durotar: Raggaran's reward texts for Raggaran's Rage (25190) and Raggaran's Fury (25192) open with their stage directions again.
+-- Legion's enUS texts (VerifiedBuild 0) had lost the <Raggaran appears...> paragraphs and the line breaks, as MoP's had. Sourced:
+-- TDB 12.1 verbatim with Emote1 1 (VerifiedBuild 30706), as TDB 4.4.2; Wowhead 2010-11-23 [+13] quotes the directions.
+-- Overwrites Legion's quest_offer_reward 25190 and 25192 (Emote1 0, RewardText without the directions). frFR left as it is.
+UPDATE `quest_offer_reward` SET `Emote1` = 1, `RewardText` = '<Raggaran appears to have calmed down a bit since your last encounter.>$b$bGood, good.  One step closer to eliminating those beady-eyed, basket-wearing, hog-nosed, two-toed...$b$b<Raggaran''s anger is clearly rising again.>$b$b...hunchbacked, squealing, prickly... no-good... gnome-loving... GREEEAAAAGH!  Quilboar!' WHERE `ID` = 25190;
+UPDATE `quest_offer_reward` SET `Emote1` = 1, `RewardText` = '<Again, Raggaran appears calmer.>$b$bYou''ve done well, stranger.$b$bI''m sorry you had to see me like that.  Thank you for killing the quilboar, but maybe you should leave before I fly into another one of my rages.' WHERE `ID` = 25192;
