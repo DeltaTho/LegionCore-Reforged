@@ -627,6 +627,64 @@ class spell_hillsbrad_scene_camera_ride : public AuraScript
     bool _hidden = false;
 };
 
+// 89982, 90749, 91357, 91606 - Despawn All Summons
+// Force-cast on the player by the end spells (Cancel Cinematic) of Stormpike Rendezvous 89987, March of the Stormpike 90711,
+// Matters of Loyalty 91358 and Stormpike Apocalypse 91607 (effect 2, FORCE_CAST). Effect 0 is a SCRIPT_EFFECT on an area entry
+// target (22/7) with no condition in any source (7.3.5 DB2 = 5.4.8; no conditions row in MoP or Legion) and no handler in either
+// core, so it hits every unit in its radius and does nothing to them; the camera despawns the actors itself (Finish). The radius
+// is 99 yd for 90749 / 91357, none for 89982 (Legion widens it to the caster's visibility range, Spell.cpp ~1049) and 50000 yd
+// (index 28) for 91606: at the end of Stormpike Apocalypse that is every unit on the loaded part of the continent. Legion's
+// SpellGo carries at most 255 hit targets (SpellCastData::HitTargets, SpellPackets.h:320); the 256th threw in the player's
+// update and the player was disconnected (smoke 2026-11-28, internal notes smoke-fixes.md Z2). MoP's SpellGo counted the
+// targets in 24 bits (Spell::SendSpellGo) and never overflowed. Ours: the effect hits only what the spell names, the summons of
+// the player's own scene: the player's scene camera and the actors that camera summoned.
+class spell_hillsbrad_scene_despawn_all_summons : public SpellScript
+{
+    PrepareSpellScript(spell_hillsbrad_scene_despawn_all_summons);
+
+    // The player's own scene camera, or nullptr
+    static Creature const* OwnSceneCamera(Unit const* unit, ObjectGuid const& player)
+    {
+        Creature const* creature = unit ? unit->ToCreature() : nullptr;
+        TempSummon const* summon = creature ? creature->ToTempSummon() : nullptr;
+        if (!summon || summon->GetSummonerGUID() != player)
+            return nullptr;
+
+        return dynamic_cast<npc_hillsbrad_scene_camera const*>(creature->AI()) ? creature : nullptr;
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        if (!caster)
+        {
+            targets.clear();
+            return;
+        }
+
+        ObjectGuid const player = caster->GetGUID();
+        targets.remove_if([caster, player](WorldObject* target)
+        {
+            Creature const* creature = target->ToCreature();
+            if (OwnSceneCamera(creature, player))
+                return false;
+
+            // An actor: summoned by the player's camera
+            TempSummon const* actor = creature ? creature->ToTempSummon() : nullptr;
+            if (!actor)
+                return true;
+
+            Unit* summoner = ObjectAccessor::GetUnit(*caster, actor->GetSummonerGUID());
+            return !OwnSceneCamera(summoner, player);
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_hillsbrad_scene_despawn_all_summons::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
 // A player who logs out (or whose client crashes) in a scene camera is saved at the camera's position: WorldSession::LogoutPlayer
 // saves the player (WorldSession.cpp:739) before leaving the map (:784) and never takes them off the vehicle first. That is up
 // to 125 yd above a hostile camp, and the player would fall to their death on logging in. Ours, as retail's scenes could not be
@@ -752,4 +810,5 @@ void AddSC_hillsbrad_scene()
     new player_hillsbrad_scene_logout();
     RegisterCreatureAI(npc_hillsbrad_scene_actor);
     RegisterAuraScript(spell_hillsbrad_scene_camera_ride);
+    RegisterSpellScript(spell_hillsbrad_scene_despawn_all_summons);
 }
