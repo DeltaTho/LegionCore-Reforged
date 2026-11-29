@@ -20181,7 +20181,7 @@ bool Player::SatisfyQuestPreviousQuest(Quest const* qInfo, bool msg)
 
                 // skip enother team.
                 if (Quest const* qexclude = sQuestDataStore->GetQuestTemplate(exclude_Id))
-                    if (!SatisfyQuestRace(qexclude, msg))
+                    if (!SatisfyQuestRace(qexclude, false))
                         continue;
 
                 // alternative quest from group also must be completed and rewarded(reported)
@@ -20387,7 +20387,7 @@ bool Player::SatisfyQuestExclusiveGroup(Quest const* qInfo, bool msg)
         }
 
         // skip enother team.
-        if (!SatisfyQuestRace(Nquest, msg))
+        if (!SatisfyQuestRace(Nquest, false))
             continue;
 
         // alternative quest already started or completed - but don't check rewarded states if both are repeatable
