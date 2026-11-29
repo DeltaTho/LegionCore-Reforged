@@ -711,7 +711,7 @@ enum InfestedBear
 
 // 47204 - Infested Bear, the target of Past Their Prime. Its eight Creeper Eggs 47203 (Glorious Harvest) ride it as vehicle
 // accessories, boarded with Creeper Egg 87978, which lasts through death, so they stay on the corpse and can still be harvested.
-// Its seats (VehicleSeat 8929-8940) are hotfixed to stand the eggs upright on its back (hotfixes 2026_12_05_10).
+// It is drawn with its MoP bear model (display 70191, world 2026_12_05_11), whose back holds the eggs upright.
 // A creature with a vehicle and neither AIName nor ScriptName gets VehicleAI, which never fights back: hence this script. It
 // fights like any beast and casts Sundering Swipe on its victim (the retail sniff's SmartAI: first at 7-8 s, then every 20-22 s).
 struct npc_hillsbrad_infested_bear : public ScriptedAI
