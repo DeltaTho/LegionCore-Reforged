@@ -43,6 +43,7 @@
 #include "TemporarySummon.h"
 #include "ObjectAccessor.h"
 #include "SpellScript.h"
+#include "MoveSplineInit.h"
 #include "SpellMgr.h"
 #include "WorldSession.h"
 #include "Group.h"
@@ -704,19 +705,53 @@ public:
 
 enum InfestedBear
 {
+    NPC_CREEPER_EGG                 = 47203,
     SPELL_SUNDERING_SWIPE           = 84867,
 
     EVENT_SUNDERING_SWIPE           = 1
 };
+
+uint32 const CreeperEggFollowInterval = 200;        // ms between two egg moves
+uint32 const CreeperEggCollectInterval = 3000;      // ms between two searches for the bear's eggs
+float const CreeperEggSearchRange = 100.0f;         // around the bear: its eggs are near it, or at their spawn spots
+float const CreeperEggHomeRange = 1.5f;             // an egg whose spawn spot is this near the bear's spawn spot (2D) is its
+float const CreeperEggMoveThreshold = 0.25f;        // yd: a smaller change of the egg's spot is not worth a move
+float const CreeperEggTurnThreshold = 0.1f;         // rad: likewise for its facing
 
 // 47204 - Infested Bear, the target of Past Their Prime. The Creeper Eggs 47203 of Glorious Harvest stand on its back as their
 // own spawns, as in the retail sniff (2026_11_29_98), not as its passengers.
 // A creature with a vehicle (retail's VehicleId 1251) and neither AIName nor ScriptName gets VehicleAI, which never fights back:
 // hence this script. It fights like any beast and casts Sundering Swipe on its victim (the retail sniff's SmartAI: first at
 // 7-8 s, then every 20-22 s).
+// It carries its eggs (the user's test of 3ceac39c: they stayed behind when it moved). Its eggs are the 47203 whose spawn spots
+// are within 1.5 yd of its own (the sniff's eight, 0.3-0.6 yd from its spot); each keeps the spawn spot's offset and facing in
+// the bear's frame at its spawn. While the bear lives (in evade mode too), every 200 ms each living egg not at its spot on the bear is sent there
+// in a straight line, aimed one interval ahead of a moving bear and timed to arrive by the next move, so the eggs keep up at any
+// speed; a bear that stands still sends nothing. The eggs have gravity off (creature_template_movement), so the line keeps their
+// height. Dead, the bear moves nothing: the eggs stay over the corpse and can still be harvested. Respawned or back home, it is
+// on its spawn spot, so its eggs' spots are their spawn spots again. A harvested egg respawns at its spawn spot and is found
+// again by the next search (every 3 s), then joins the bear wherever it is. Ours: no source says how retail moves them.
+// The eggs are moved from an event of the bear's, not from its UpdateAI: Creature::Update does not run the AI of a creature in
+// evade mode, and the eggs must come along while the bear walks home. One event at a time, re-added every 200 ms while the bear
+// is in the world (Unit::RemoveFromWorld kills its events).
+class InfestedBearEggTick : public BasicEvent
+{
+public:
+    explicit InfestedBearEggTick(Creature* bear) : _bear(bear) { }
+
+    bool Execute(uint64 /*eventTime*/, uint32 /*diff*/) override;
+
+private:
+    Creature* _bear;
+};
+
 struct npc_hillsbrad_infested_bear : public ScriptedAI
 {
-    explicit npc_hillsbrad_infested_bear(Creature* creature) : ScriptedAI(creature) { }
+    explicit npc_hillsbrad_infested_bear(Creature* creature) : ScriptedAI(creature), _collectTimer(0),
+        _lastPos(creature->GetPosition())
+    {
+        me->m_Events.AddEvent(new InfestedBearEggTick(me), me->m_Events.CalculateTime(CreeperEggFollowInterval));
+    }
 
     void Reset() override
     {
@@ -754,9 +789,124 @@ struct npc_hillsbrad_infested_bear : public ScriptedAI
         DoMeleeAttackIfReady();
     }
 
+    // Every 200 ms while the bear lives, in evade mode too (InfestedBearEggTick)
+    void UpdateEggs(uint32 diff)
+    {
+        if (_collectTimer <= diff)
+        {
+            CollectEggs();
+            _collectTimer = CreeperEggCollectInterval;
+        }
+        else
+            _collectTimer -= diff;
+
+        MoveEggs();
+    }
+
 private:
+    struct CreeperEgg
+    {
+        ObjectGuid Guid;
+        Position Offset;            // x, y in the bear's frame, z above the bear, facing relative to the bear
+        Position LastSent;          // the spot it was last sent to
+        bool Sent = false;
+    };
+
+    // The eggs whose spawn spots belong to this bear's spawn spot, with their offsets from it
+    void CollectEggs()
+    {
+        Position home = me->GetHomePosition();
+        std::list<Creature*> eggs;
+        me->GetCreatureListWithEntryInGrid(eggs, NPC_CREEPER_EGG, CreeperEggSearchRange);
+
+        std::vector<CreeperEgg> found;
+        for (Creature* egg : eggs)
+        {
+            Position spot = egg->GetHomePosition();
+            if (home.GetExactDist2d(&spot) > CreeperEggHomeRange || std::fabs(spot.GetPositionZ() - home.GetPositionZ()) > 5.0f)
+                continue;
+
+            float dx = spot.GetPositionX() - home.GetPositionX();
+            float dy = spot.GetPositionY() - home.GetPositionY();
+            float c = std::cos(home.GetOrientation()), s = std::sin(home.GetOrientation());
+
+            CreeperEgg slot;
+            slot.Guid = egg->GetGUID();
+            slot.Offset.Relocate(dx * c + dy * s, dy * c - dx * s, spot.GetPositionZ() - home.GetPositionZ(),
+                spot.GetOrientation() - home.GetOrientation());
+            for (CreeperEgg const& old : _eggs)
+                if (old.Guid == slot.Guid)
+                {
+                    slot.LastSent = old.LastSent;
+                    slot.Sent = old.Sent;
+                }
+            found.push_back(slot);
+        }
+        _eggs.swap(found);
+    }
+
+    void MoveEggs()
+    {
+        // Aim one interval ahead of a moving bear: its own move since the last time, once more
+        Position pos = me->GetPosition();
+        Position aim = pos;
+        if (me->isMoving())
+            aim.Relocate(2.0f * pos.GetPositionX() - _lastPos.GetPositionX(), 2.0f * pos.GetPositionY() - _lastPos.GetPositionY(),
+                2.0f * pos.GetPositionZ() - _lastPos.GetPositionZ(), pos.GetOrientation());
+        _lastPos = pos;
+
+        float c = std::cos(aim.GetOrientation()), s = std::sin(aim.GetOrientation());
+        for (CreeperEgg& slot : _eggs)
+        {
+            Creature* egg = ObjectAccessor::GetCreature(*me, slot.Guid);
+            if (!egg || !egg->IsInWorld() || !egg->IsAlive())
+                continue;
+
+            Position spot(aim.GetPositionX() + slot.Offset.GetPositionX() * c - slot.Offset.GetPositionY() * s,
+                aim.GetPositionY() + slot.Offset.GetPositionX() * s + slot.Offset.GetPositionY() * c,
+                aim.GetPositionZ() + slot.Offset.GetPositionZ(), aim.GetOrientation() + slot.Offset.GetOrientation());
+
+            float dist = egg->GetExactDist(&spot);
+            float turn = std::fabs(spot.GetOrientation() - egg->GetOrientation());
+            if (turn > float(M_PI))
+                turn = 2.0f * float(M_PI) - turn;
+
+            bool atSpot = dist < CreeperEggMoveThreshold && turn < CreeperEggTurnThreshold;
+            bool alreadySent = slot.Sent && egg->isMoving() && slot.LastSent.GetExactDist(&spot) < CreeperEggMoveThreshold;
+            if (atSpot || alreadySent)
+                continue;
+
+            slot.LastSent = spot;
+            slot.Sent = true;
+            if (dist < CreeperEggMoveThreshold)
+            {
+                egg->SetFacingTo(spot.GetOrientation());
+                continue;
+            }
+
+            Movement::MoveSplineInit init(*egg);
+            init.MoveTo(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), false, true);
+            init.SetVelocity(std::min(std::max(dist * float(IN_MILLISECONDS) / float(CreeperEggFollowInterval), 1.0f), 60.0f));
+            init.SetFacing(spot.GetOrientation());
+            init.Launch();
+        }
+    }
+
     EventMap _events;
+    std::vector<CreeperEgg> _eggs;
+    uint32 _collectTimer;
+    Position _lastPos;
 };
+
+bool InfestedBearEggTick::Execute(uint64 /*eventTime*/, uint32 /*diff*/)
+{
+    if (_bear->IsAlive() && _bear->IsAIEnabled)
+        if (npc_hillsbrad_infested_bear* ai = dynamic_cast<npc_hillsbrad_infested_bear*>(_bear->AI()))
+            ai->UpdateEggs(CreeperEggFollowInterval);
+
+    _bear->m_Events.AddEvent(new InfestedBearEggTick(_bear), _bear->m_Events.CalculateTime(CreeperEggFollowInterval));
+    return true;
+}
 
 } // namespace
 
