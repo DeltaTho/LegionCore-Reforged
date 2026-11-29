@@ -709,20 +709,24 @@ enum InfestedBear
     EVENT_SUNDERING_SWIPE           = 1
 };
 
-// The facing of the Creeper Egg 47203 in each seat of vehicle 1251, relative to the bear. Sourced: the retail sniff (TDB
-// 1210.26091) has the eight eggs of all 35 bears at the same seat offsets, each with the same facing relative to its bear.
-// Every seat but the middle one pitches its egg down by 22-50 degrees (VehicleSeat 8930-8940, 7.3.5 DB2, the same on MoP), and
-// the client turns the egg by this facing before the pitch: these facings fan the eggs out from the middle one, upright.
+// The facing of the Creeper Egg 47203 in each seat of vehicle 1251, relative to the bear. Every seat but the middle one pitches
+// its egg by 22-50 degrees (VehicleSeat 8930-8940, 7.3.5 DB2, the same on MoP), and the client tilts the top of the egg toward
+// the egg's facing: boarded facing 0 (the core's default), all seven leaned toward the bear's head (the user's test before
+// 6f3a64ab); with the retail sniff's facings as they are (front eggs pi, back eggs 0, the right egg pi/2, the left egg 3pi/2:
+// each egg facing the middle one) they lean into the middle, and the user found them still wrong (6f3a64ab; the headless
+// capture showed those facings reach the client as each egg's transport offset orientation). So each egg faces away from the
+// middle: the retail sniff's per-seat pattern (TDB 1210.26091, the same on all 35 bears) turned by pi, which fans the eggs out
+// from the upright middle one. They cannot all stand straight up: the pitch is the client's own seat data.
 float const CreeperEggSeatFacing[] =
 {
     0.0f,                       // seat 0, VehicleSeat 8929 (the middle, no pitch)
-    float(M_PI),                // seat 1, 8930 (front left)
-    float(M_PI),                // seat 2, 8937 (front right)
-    2.967f,                     // seat 3, 8932 (front)
-    0.0f,                       // seat 4, 8938 (back left)
-    0.0f,                       // seat 5, 8939 (back right)
-    float(M_PI) / 2.0f,         // seat 6, 8935 (right)
-    float(M_PI) * 1.5f          // seat 7, 8940 (left)
+    0.0f,                       // seat 1, 8930 (front left)
+    0.0f,                       // seat 2, 8937 (front right)
+    6.109f,                     // seat 3, 8932 (front; the sniff's 2.967 + pi)
+    float(M_PI),                // seat 4, 8938 (back left)
+    float(M_PI),                // seat 5, 8939 (back right)
+    float(M_PI) * 1.5f,         // seat 6, 8935 (right)
+    float(M_PI) / 2.0f          // seat 7, 8940 (left)
 };
 
 // 47204 - Infested Bear, carries eight Creeper Eggs 47203 (vehicle_template_accessory) for Glorious Harvest; Past Their Prime
@@ -730,7 +734,8 @@ float const CreeperEggSeatFacing[] =
 // A creature with a vehicle and neither AIName nor ScriptName gets VehicleAI, which never fights back: hence this script. It
 // fights like any beast and casts Sundering Swipe on its victim (the retail sniff's SmartAI: first at 7-8 s, then every 20-22 s).
 // It also gives each egg its seat's facing through the vehicle AI hook (core 041e9e5b); every other vehicle boards facing 0,
-// which leaned all eight eggs toward the bear's head.
+// which leaned all eight eggs toward the bear's head. The egg's world orientation follows at once: the boarding spline sets it
+// only when it is updated, and eggs that board before anyone is near were sent with world orientation 0 (headless capture).
 struct npc_hillsbrad_infested_bear : public ScriptedAI
 {
     explicit npc_hillsbrad_infested_bear(Creature* creature) : ScriptedAI(creature) { }
@@ -749,6 +754,12 @@ struct npc_hillsbrad_infested_bear : public ScriptedAI
     {
         if (seatId >= 0 && seatId < int8(std::size(CreeperEggSeatFacing)))
             pos.SetOrientation(CreeperEggSeatFacing[seatId]);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        if (apply && seatId >= 0 && seatId < int8(std::size(CreeperEggSeatFacing)))
+            passenger->SetOrientation(me->ToAbsoluteAngle(CreeperEggSeatFacing[seatId]));
     }
 
     void UpdateAI(uint32 diff) override
