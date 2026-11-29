@@ -698,10 +698,94 @@ public:
     }
 };
 
+/*######
+## Glorious Harvest (28114), Past Their Prime (28115)
+######*/
+
+enum InfestedBear
+{
+    SPELL_SUNDERING_SWIPE           = 84867,
+
+    EVENT_SUNDERING_SWIPE           = 1
+};
+
+// The facing of the Creeper Egg 47203 in each seat of vehicle 1251, relative to the bear. Sourced: the retail sniff (TDB
+// 1210.26091) has the eight eggs of all 35 bears at the same seat offsets, each with the same facing relative to its bear.
+// Every seat but the middle one pitches its egg down by 22-50 degrees (VehicleSeat 8930-8940, 7.3.5 DB2, the same on MoP), and
+// the client turns the egg by this facing before the pitch: these facings fan the eggs out from the middle one, upright.
+float const CreeperEggSeatFacing[] =
+{
+    0.0f,                       // seat 0, VehicleSeat 8929 (the middle, no pitch)
+    float(M_PI),                // seat 1, 8930 (front left)
+    float(M_PI),                // seat 2, 8937 (front right)
+    2.967f,                     // seat 3, 8932 (front)
+    0.0f,                       // seat 4, 8938 (back left)
+    0.0f,                       // seat 5, 8939 (back right)
+    float(M_PI) / 2.0f,         // seat 6, 8935 (right)
+    float(M_PI) * 1.5f          // seat 7, 8940 (left)
+};
+
+// 47204 - Infested Bear, carries eight Creeper Eggs 47203 (vehicle_template_accessory) for Glorious Harvest; Past Their Prime
+// kills it.
+// A creature with a vehicle and neither AIName nor ScriptName gets VehicleAI, which never fights back: hence this script. It
+// fights like any beast and casts Sundering Swipe on its victim (the retail sniff's SmartAI: first at 7-8 s, then every 20-22 s).
+// It also gives each egg its seat's facing through the vehicle AI hook (core 041e9e5b); every other vehicle boards facing 0,
+// which leaned all eight eggs toward the bear's head.
+struct npc_hillsbrad_infested_bear : public ScriptedAI
+{
+    explicit npc_hillsbrad_infested_bear(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_SUNDERING_SWIPE, 7s, 8s);
+    }
+
+    void GetPassengerEnterPosition(Unit* /*passenger*/, int8 seatId, Position& pos) override
+    {
+        if (seatId >= 0 && seatId < int8(std::size(CreeperEggSeatFacing)))
+            pos.SetOrientation(CreeperEggSeatFacing[seatId]);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_SUNDERING_SWIPE:
+                    DoCastVictim(SPELL_SUNDERING_SWIPE);
+                    _events.ScheduleEvent(EVENT_SUNDERING_SWIPE, 20s, 22s);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
 } // namespace
 
 void AddSC_hillsbrad_azurelode()
 {
+    RegisterCreatureAI(npc_hillsbrad_infested_bear);
     RegisterCreatureAI(npc_hillsbrad_hungry_mine_creeper);
     RegisterAuraScript(spell_hillsbrad_hungry_mine_creeper);
     new npc_hillsbrad_dumass();
