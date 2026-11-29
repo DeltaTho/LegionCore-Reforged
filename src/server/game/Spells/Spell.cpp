@@ -58,6 +58,9 @@
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
+#include <mutex>
+#include <unordered_set>
 
 #define SPELL_SEARCHER_COMPENSATION 30.0f
 
@@ -2164,6 +2167,16 @@ void Spell::SearchChainTargets(std::list<WorldObject*>& targets, uint32 chainTar
 
 void Spell::UpdateSpellCastDataTargets(WorldPackets::Spells::SpellCastData& data)
 {
+    // The lists are gathered here first and copied into the packet capped. The packet's lists hold at most
+    // SpellCastData::MaxTargets entries each, and the next push_back throws: Map::Update then kicked the player and the
+    // spell leaked (quest 28616, spell 91606, 2026-11-28). Only what the client is shown is capped. The effects work
+    // from m_UniqueTargetInfo and the other target lists, so every target is still hit.
+    std::size_t const maxTargets = WorldPackets::Spells::SpellCastData::MaxTargets;
+
+    std::vector<ObjectGuid> hits;
+    std::vector<std::pair<ObjectGuid, WorldPackets::Spells::SpellMissStatus>> misses;
+    hits.reserve(m_UniqueTargetInfo.size() + m_VisualHitTargetInfo.size() + m_UniqueGOTargetInfo.size() + m_UniqueItemInfo.size());
+
     for (auto& targetInfo : m_UniqueTargetInfo)
     {
         if (!targetInfo->effectMask)
@@ -2171,25 +2184,58 @@ void Spell::UpdateSpellCastDataTargets(WorldPackets::Spells::SpellCastData& data
 
         if (targetInfo->missCondition == SPELL_MISS_NONE)
         {
-            data.HitTargets.push_back(targetInfo->targetGUID);
+            hits.push_back(targetInfo->targetGUID);
             m_channelTargetEffectMask |= targetInfo->effectMask;
         }
         else
-        {
-            data.MissTargets.push_back(targetInfo->targetGUID);
-            data.MissStatus.push_back(WorldPackets::Spells::SpellMissStatus(targetInfo->missCondition, targetInfo->missCondition == SPELL_MISS_REFLECT ? targetInfo->reflectResult : 0));
-        }
+            misses.emplace_back(targetInfo->targetGUID, WorldPackets::Spells::SpellMissStatus(targetInfo->missCondition, targetInfo->missCondition == SPELL_MISS_REFLECT ? targetInfo->reflectResult : 0));
     }
 
     for (auto const& targetInfo : m_VisualHitTargetInfo)
-        data.HitTargets.push_back(targetInfo->targetGUID);
+        hits.push_back(targetInfo->targetGUID);
 
     for (GOTargetInfo const& targetInfo : m_UniqueGOTargetInfo)
-        data.HitTargets.push_back(targetInfo.targetGUID);
+        hits.push_back(targetInfo.targetGUID);
 
     for (ItemTargetInfo const& targetInfo : m_UniqueItemInfo)
         if (targetInfo.item)
-            data.HitTargets.push_back(targetInfo.item->GetGUID());
+            hits.push_back(targetInfo.item->GetGUID());
+
+    if (hits.size() > maxTargets || misses.size() > maxTargets)
+    {
+        // Show first the targets whose clients most need the visual: the cast's own target, the caster and players.
+        // The order is kept within each group. Lists that fit are left in their order, which chain visuals follow.
+        ObjectGuid const explicitTarget = m_targets.GetObjectTargetGUID();
+        ObjectGuid const casterGuid = m_caster->GetGUID();
+        auto shownFirst = [&](ObjectGuid const& guid) { return guid == explicitTarget || guid == casterGuid || guid.IsPlayer(); };
+
+        if (hits.size() > maxTargets)
+            std::stable_partition(hits.begin(), hits.end(), shownFirst);
+        if (misses.size() > maxTargets)
+            std::stable_partition(misses.begin(), misses.end(), [&](std::pair<ObjectGuid, WorldPackets::Spells::SpellMissStatus> const& miss) { return shownFirst(miss.first); });
+
+        // Once per spell, so a spell whose data or script picks too many targets shows up without filling the log.
+        static std::mutex loggedLock;
+        static std::unordered_set<uint32> loggedSpells;
+        bool firstTime;
+        {
+            std::lock_guard<std::mutex> guard(loggedLock);
+            firstTime = loggedSpells.insert(m_spellInfo->Id).second;
+        }
+        if (firstTime)
+            TC_LOG_ERROR("spells", "Spell::UpdateSpellCastDataTargets: spell %u (caster %s) hit %u and missed %u targets; SMSG_SPELL_GO shows at most %u of each, the rest still take the effects. Logged once per spell.",
+                m_spellInfo->Id, m_caster->GetGUID().ToString().c_str(), uint32(hits.size()), uint32(misses.size()), uint32(maxTargets));
+    }
+
+    for (std::size_t i = 0; i < hits.size() && i < maxTargets; ++i)
+        data.HitTargets.push_back(hits[i]);
+
+    // MissStatus pairs with MissTargets entry for entry, so both get the same entries.
+    for (std::size_t i = 0; i < misses.size() && i < maxTargets; ++i)
+    {
+        data.MissTargets.push_back(misses[i].first);
+        data.MissStatus.push_back(misses[i].second);
+    }
 
     if (!m_spellInfo->IsChanneled())
         m_channelTargetEffectMask = 0;

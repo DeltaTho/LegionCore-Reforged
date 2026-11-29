@@ -634,8 +634,9 @@ class spell_hillsbrad_scene_camera_ride : public AuraScript
 // core, so it hits every unit in its radius and does nothing to them; the camera despawns the actors itself (Finish). The radius
 // is 99 yd for 90749 / 91357, none for 89982 (Legion widens it to the caster's visibility range, Spell.cpp ~1049) and 50000 yd
 // (index 28) for 91606: at the end of Stormpike Apocalypse that is every unit on the loaded part of the continent. Legion's
-// SpellGo carries at most 255 hit targets (SpellCastData::HitTargets, SpellPackets.h:320); the 256th threw in the player's
-// update and the player was disconnected (smoke 2026-11-28, internal notes smoke-fixes.md Z2). MoP's SpellGo counted the
+// SpellGo carries at most 255 hit targets (SpellCastData::MaxTargets); the 256th threw in the player's update and the player
+// was disconnected (smoke 2026-11-28, internal notes smoke-fixes.md Z2; the core now caps the list instead, see
+// Spell::UpdateSpellCastDataTargets, but the search would still name every unit on the continent). MoP's SpellGo counted the
 // targets in 24 bits (Spell::SendSpellGo) and never overflowed. Ours: the effect hits only what the spell names, the summons of
 // the player's own scene: the player's scene camera and the actors that camera summoned.
 class spell_hillsbrad_scene_despawn_all_summons : public SpellScript

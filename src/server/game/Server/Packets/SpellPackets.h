@@ -317,9 +317,14 @@ namespace WorldPackets
 
         struct SpellCastData
         {
-            Array<ObjectGuid, 255> HitTargets;
-            Array<SpellMissStatus, 255> MissStatus;
-            Array<ObjectGuid, 255> MissTargets;
+            // Most entries each target list holds. The counts go out in 16 bits, but 255 is the most this core has
+            // ever sent the 7.3.5 client. Array::push_back throws past it, so Spell::UpdateSpellCastDataTargets caps
+            // the lists itself.
+            static constexpr std::size_t MaxTargets = 255;
+
+            Array<ObjectGuid, MaxTargets> HitTargets;
+            Array<SpellMissStatus, MaxTargets> MissStatus;
+            Array<ObjectGuid, MaxTargets> MissTargets;
             std::vector<SpellPowerData> RemainingPower;
             std::vector<TargetLocation> TargetPoints;
             MissileTrajectoryResult MissileTrajectory;
