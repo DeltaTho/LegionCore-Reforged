@@ -973,14 +973,269 @@ private:
 };
 
 /*######
+## Breaking the Line 25035: Jornun's raptor carries the player from Darkspear Hold to Spitescale Cove
+## Sourced: Jornun's gossip option "Yes. Do you have a raptor that can take me there?" (menu 11131, broadcast 38979) and his line
+## "Just let me know when ya ready, mon." (broadcast 39243, Legion's sniffed creature_text 38989 group 3) when the quest is taken
+## from Tortunga beside him; warcraft.wiki.gg 25035 ("secure a ride"); Wowhead 24814 2011-09-10 ("instead of taking the ride to
+## spitescale cove, I walked"). 7.3.5 DB2: 73209 Forcecast Summon Bloodtalon Thrasher -> 73208 Summon Possessed Bloodtalon Thrasher
+## (38991, SummonProperties 161 = vehicle, 300 s); vehicle 664, seat 7577 (CAN_CONTROL).
+## What the player sees: taking 25035 from Tortunga at the Hold, Jornun tells him to say when he is ready; choosing the option, the
+## player is seated on a Bloodtalon Thrasher, which runs from the Hold down to the coast, leaps the two drops, wades through the
+## shallows and sets him down beside Morakki at Spitescale Cove (about -810, -5553); the raptor is gone at once. (MoP's raptor ran
+## back into the water first: in Legion the vehicle summon is a Minion owned by the rider, and Unit::_ExitVehicle unsummons such a
+## vehicle 200 ms after its owner leaves it. Keeping it for the run home would need a core change; the run home was ours anyway.)
+## 25035 has no objectives (complete on accept): walking there still works.
+## Ours (MoP's): the route (LoA's own path 38991, points 1-23; neither TDB scripts 38991) and that the rider does not steer (inferred from the
+## spell's name "Possessed" being server-driven in MoP's precedents). Legion's way (no core change, as warden_prison.cpp npc_q39682
+## and legion_invasion_stormheim.cpp): the raptor keeps its own AI under the charm (empty OnCharmed), takes the client's control
+## away half a second after boarding (SetClientControl) and drives the path itself, point by point with path finding; at the end, or whenever the rider leaves early
+## (death, logout, leave vehicle), he gets his control back and the raptor is gone.
+######*/
+
+namespace EchoIslesThrasherRide
+{
+enum
+{
+    NPC_JORNUN                      = 38989,
+    QUEST_BREAKING_THE_LINE         = 25035,
+    GOSSIP_MENU_JORNUN              = 11131,
+    GOSSIP_OPTION_RIDE              = 0,
+    SPELL_SUMMON_POSSESSED_THRASHER = 73208,
+
+    SAY_JORNUN_READY                = 3,    // Legion's sniffed row (broadcast 39243)
+
+    POINT_RIDE_LAST                 = 23,   // beside Morakki: the rider is set down
+    POINT_RIDE_JUMP_OFFSET          = 100,  // a leap to point n is movement id 100 + n
+
+    EVENT_RIDE_START                = 1,
+};
+
+float const JORNUN_LINE_RANGE   = 30.0f;
+float const RIDE_JUMP_SPEED_XY  = 20.0f;    // MoP's JUMP_TO_POS 20 / 20
+float const RIDE_JUMP_SPEED_Z   = 20.0f;
+
+// LoA's path 38991 (point n at index n - 1). The raptor leaps from 5 to 6 and from 18 to 19 (MoP's JUMP_TO_POS rows) and runs the rest
+// with path finding.
+Position const RidePath[] =
+{
+    { -1312.83f, -5559.70f, 21.18f, 0.0f }, { -1291.58f, -5562.20f, 21.43f, 0.0f }, { -1277.58f, -5571.95f, 21.18f, 0.0f },
+    { -1266.83f, -5583.70f, 20.93f, 0.0f }, { -1251.08f, -5587.70f, 20.93f, 0.0f }, { -1217.77f, -5601.54f, 14.38f, 0.0f },
+    { -1198.44f, -5610.40f, 13.87f, 0.0f }, { -1172.69f, -5617.15f, 14.62f, 0.0f }, { -1136.19f, -5617.65f, 14.87f, 0.0f },
+    { -1105.19f, -5619.90f, 14.62f, 0.0f }, { -1081.19f, -5627.65f, 14.62f, 0.0f }, { -1058.44f, -5646.40f, 15.37f, 0.0f },
+    { -1040.19f, -5645.15f, 14.37f, 0.0f }, { -1024.19f, -5631.40f, 14.87f, 0.0f }, { -1017.44f, -5605.15f, 15.12f, 0.0f },
+    { -1004.94f, -5587.40f, 14.62f, 0.0f }, { -988.69f, -5578.40f, 15.12f, 0.0f },  { -967.44f, -5571.40f, 14.37f, 0.0f },
+    { -935.61f, -5556.77f, -0.13f, 0.0f },  { -917.27f, -5524.73f, -1.13f, 0.0f },  { -879.75f, -5520.85f, -1.11f, 0.0f },
+    { -842.45f, -5532.73f, -1.13f, 0.0f },  { -810.53f, -5553.52f, 4.05f, 0.0f },
+};
+
+bool IsRideLeap(uint32 point)
+{
+    return point == 6 || point == 19;
+}
+
+uint32 const RIDE_START_DELAY   = 500;
+
+// The nearest Jornun the player can see. Darkspear Hold has two on one spot, each behind its own quest invisibility (S5's Darkspear Hold
+// layers): a plain nearest search could pick the copy hidden from him, and his line would come from nobody he sees.
+Creature* FindVisibleJornun(Player* player)
+{
+    std::list<Creature*> jornuns;
+    player->GetCreatureListWithEntryInGrid(jornuns, NPC_JORNUN, JORNUN_LINE_RANGE);
+
+    Creature* nearest = nullptr;
+    for (Creature* jornun : jornuns)
+    {
+        if (!jornun->IsAlive() || !player->canSeeOrDetect(jornun))
+            continue;
+        if (!nearest || player->GetDistance(jornun) < player->GetDistance(nearest))
+            nearest = jornun;
+    }
+    return nearest;
+}
+}
+
+// 38989 - Jornun: the ride option of menu 11131 while Breaking the Line is in the log (conditions source 15 hide it otherwise;
+// sGossipSelect runs before the menu check, so the script checks the quest again)
+struct npc_echo_isles_jornun : public ScriptedAI
+{
+    npc_echo_isles_jornun(Creature* creature) : ScriptedAI(creature) { }
+
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        using namespace EchoIslesThrasherRide;
+
+        if (menuId != GOSSIP_MENU_JORNUN || gossipListId != GOSSIP_OPTION_RIDE || !player)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+
+        QuestStatus const status = player->GetQuestStatus(QUEST_BREAKING_THE_LINE);
+        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
+            return;
+        if (!player->IsAlive() || player->GetVehicle() || player->isInFlight())
+            return;
+
+        // A mounted player could not be seated (Spell::CheckCast)
+        if (player->IsMounted())
+            player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+
+        // As 73209 would make him do: the summon seats him on the raptor (Spell::EffectSummonType, SUMMON_CATEGORY_VEHICLE)
+        player->CastSpell(player, SPELL_SUMMON_POSSESSED_THRASHER, true);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// 38991 - Bloodtalon Thrasher: carries its rider along the path (see above)
+struct npc_echo_isles_bloodtalon_thrasher : public ScriptedAI
+{
+    npc_echo_isles_bloodtalon_thrasher(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    // Keeps this AI under the rider's charm (CreatureAI::OnCharmed would swap in PossessedAI and the client would steer)
+    void OnCharmed(bool /*apply*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+    {
+        using namespace EchoIslesThrasherRide;
+
+        if (!who || who->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (apply)
+        {
+            if (!_riderGUID.IsEmpty())
+                return;
+
+            _riderGUID = who->GetGUID();
+            me->setActive(true);
+            _events.ScheduleEvent(EVENT_RIDE_START, RIDE_START_DELAY);
+            return;
+        }
+
+        if (who->GetGUID() != _riderGUID)
+            return;
+
+        // Off the raptor: at the end of the ride or early (death, logout, leave vehicle)
+        who->ToPlayer()->SetClientControl(who, true);
+        _riderGUID.Clear();
+        if (!_arrived)
+        {
+            TC_LOG_DEBUG("scripts", "npc_echo_isles_bloodtalon_thrasher: rider %u left before Spitescale Cove", who->GetGUIDLow());
+            _events.Reset();
+            me->DespawnOrUnsummon(1000);
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        using namespace EchoIslesThrasherRide;
+
+        if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
+            return;
+
+        uint32 const point = id > POINT_RIDE_JUMP_OFFSET ? id - POINT_RIDE_JUMP_OFFSET : id;
+        if (point == 0 || point > POINT_RIDE_LAST)
+            return;
+
+        if (point == POINT_RIDE_LAST)
+        {
+            Arrive();
+            return;
+        }
+
+        MoveToPoint(point + 1);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        using namespace EchoIslesThrasherRide;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_RIDE_START:
+                {
+                    Player* rider = ObjectAccessor::GetPlayer(*me, _riderGUID);
+                    if (!rider || rider->GetVehicleBase() != me)
+                    {
+                        me->DespawnOrUnsummon();
+                        return;
+                    }
+                    // The player rides, he does not steer
+                    rider->SetClientControl(me, false);
+                    MoveToPoint(1);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    // Beside Morakki: the rider is set down and the raptor is gone (the core unsummons it 200 ms after its owner leaves; the despawn
+    // here only covers a rider who is already gone)
+    void Arrive()
+    {
+        using namespace EchoIslesThrasherRide;
+
+        _arrived = true;
+        if (Player* rider = ObjectAccessor::GetPlayer(*me, _riderGUID))
+        {
+            rider->ExitVehicle();
+            rider->SetClientControl(rider, true);
+        }
+
+        me->DespawnOrUnsummon(1000);
+    }
+
+    void MoveToPoint(uint32 point)
+    {
+        using namespace EchoIslesThrasherRide;
+
+        Position const& pos = RidePath[point - 1];
+        if (IsRideLeap(point))
+            me->GetMotionMaster()->MoveJump(pos, RIDE_JUMP_SPEED_XY, RIDE_JUMP_SPEED_Z, POINT_RIDE_JUMP_OFFSET + point);
+        else
+            me->GetMotionMaster()->MovePoint(point, pos);
+    }
+
+    ObjectGuid _riderGUID;
+    EventMap _events;
+    bool _arrived = false;
+};
+
+/*######
 ## player_echo_isles_rides: quest hooks of this file that no creature hook catches (party-shared accepts reach no creature hook)
 ## - Zuni's cave greeting is forgotten when a cave quest is abandoned away from the cave and neither is in progress any more, where
 ##   the aura's removal does not run. (Handing one in needs no hook: a handed-in quest is never in progress again.)
+## - Breaking the Line taken beside Jornun (from the Hold's Tortunga): Jornun tells the player to say when he is ready (MoP: Tortunga's
+##   SmartAI sent Jornun a data; here one hook for both quest-giver spawns: the Spitescale Tortunga has no Jornun near).
 ######*/
 class player_echo_isles_rides : public PlayerScript
 {
 public:
     player_echo_isles_rides() : PlayerScript("player_echo_isles_rides") { }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (!player || !quest || !player->IsInWorld())
+            return;
+
+        if (quest->GetQuestId() == EchoIslesThrasherRide::QUEST_BREAKING_THE_LINE)
+            if (Creature* jornun = EchoIslesThrasherRide::FindVisibleJornun(player))
+                TalkToPlayer(jornun, EchoIslesThrasherRide::SAY_JORNUN_READY, player);
+    }
 
     void OnQuestAbandon(Player* player, Quest const* quest) override
     {
@@ -1008,5 +1263,7 @@ void AddSC_echo_isles_rides()
     RegisterCreatureAI(npc_echo_isles_zuni_bridge);
     RegisterAuraScript(spell_echo_isles_zuni_cave_aura);
     RegisterCreatureAI(npc_echo_isles_zuni_cave);
+    RegisterCreatureAI(npc_echo_isles_jornun);
+    RegisterCreatureAI(npc_echo_isles_bloodtalon_thrasher);
     new player_echo_isles_rides();
 }
