@@ -1289,9 +1289,12 @@ class spell_sg_lunk_summon_aura : public AuraScript
 {
     PrepareAuraScript(spell_sg_lunk_summon_aura);
 
+    // Called from AfterApply and from OnAuraUpdate. GetTarget() is null in the update hook (SpellScript.cpp lists the hooks
+    // it works in), so the owner is used: this aura is always a unit aura on the player.
     void EnsureLunk()
     {
-        Player* player = GetTarget()->ToPlayer();
+        Unit* owner = GetUnitOwner();
+        Player* player = owner ? owner->ToPlayer() : nullptr;
         LunkFollowerInfo const* info = GetLunkInfoBySpell(GetId());
         if (!player || !info || !player->IsInWorld() || !player->IsAlive() || player->isInFlight())
             return;
