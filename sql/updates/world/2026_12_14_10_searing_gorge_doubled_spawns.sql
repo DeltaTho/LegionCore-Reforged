@@ -1,0 +1,11 @@
+-- Searing Gorge: 8 creatures that stood twice, 2.0-3.0 yd from an older twin, now stand once. Two mobs on one spot are pulled
+-- as one and the later one makes the pack bigger than the sniffed pack; the port's own rule (2026_11_24_64) removed pairs under
+-- 2 yd only. TDB 4.4.2 and 12.1 have one spawn within 0.2-1.6 yd of each pair (Dark Iron Footman: 5.8 yd away, Legion has 3 within
+-- 8 yd where TDB has 1), and MoP kept the same pairs, so the later copy goes and the older one stays. Both guids of every pair
+-- are in the same phase (phasemask 1, no PhaseId), same map, same entry.
+--  5843 Slave Worker 179014 (kept 178817), 5844 Dark Iron Slaver 178867 (kept 178709), 5860 Twilight Dark Shaman 179068 (kept
+--  178908), 47275 Dark Iron Footman 179083 (kept 178951), 47278 Ash Chicken 178600 (kept 178137), 178284 (kept 178146), 178286
+--  (kept 178158), 178989 (kept 178932; 178989 was one of the six that wandered, its twin wanders in 2026_12_14_11).
+-- Checked on world_legion 2026-11-30: none of the 8 guids has a creature_addon, pool, game_event, formation, linked_respawn,
+-- movement override, guid-keyed smart_scripts (own or as a target or summon) or condition row; no src or sql update names them.
+DELETE FROM `creature` WHERE (`guid`,`id`) IN ((179014,5843),(178867,5844),(179068,5860),(179083,47275),(178600,47278),(178284,47278),(178286,47278),(178989,47278));
