@@ -19,6 +19,9 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
+// K1 (Mulgore port): Camp Narache events, War Dance, Rite of the Winds
+#include "Player.h"
+#include "SpellScript.h"
 
 /*######
 # npc_skorn_whitecloud
@@ -187,8 +190,52 @@ public:
 
 };
 
+/*######
+## K1 (Mulgore port, 2026-11-30): Camp Narache and Mulgore events
+######*/
+
+enum LastRitesFirstRites
+{
+    QUEST_LAST_RITES_FIRST_RITES    = 24861,
+    NPC_OFFERING_CREDIT_BUNNY       = 38438
+};
+
+// 71898 - Funeral Offering (the Water Pitcher 50465, Last Rites, First Rites)
+// Sourced: the objective "Offering Placed" (quest_objectives 263191, Mulgore Offering Credit Bunny 38438) and the comments
+// ("Simply use the pitcher near the funeral stand", Wowhead 2010-11-23 [+9]). The cast already needs the grave's spell focus
+// (focus 1647: object 301041, 20 yd), so a cast that goes off is an offering placed at the grave: credit the caster.
+// Effect 0 summons the offering jug 202138; effect 1 is a dummy on TARGET_UNIT_NEARBY_ENTRY with the 7.3.5 range of 10 yd and no
+// conditions, which takes the nearest unit, the caster himself (Spell::SelectImplicitNearbyTargets, SearchNearbyTarget), so
+// it never fails the cast and gives nothing. A condition on the credit bunny would fail every cast made 10-20 yd from the grave.
+// Ours (MoP): the mechanism. Chief Hawkwind's eulogy still credits too (TDB 12.1 = 4.4.2 actionlist 298100), but a second
+// player accepting within its 22 s restarts the list with himself as invoker, so the first player's only credit was lost.
+class spell_mulgore_funeral_offering : public SpellScript
+{
+    PrepareSpellScript(spell_mulgore_funeral_offering);
+
+    void HandleAfterCast()
+    {
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        if (player && player->GetQuestStatus(QUEST_LAST_RITES_FIRST_RITES) == QUEST_STATUS_INCOMPLETE)
+            player->KilledMonsterCredit(NPC_OFFERING_CREDIT_BUNNY);
+    }
+
+    void Register() override
+    {
+        AfterCast += SpellCastFn(spell_mulgore_funeral_offering::HandleAfterCast);
+    }
+};
+
+/*######
+## end of K1
+######*/
+
 void AddSC_mulgore()
 {
     new npc_skorn_whitecloud();
     new npc_kyle_frenzied();
+
+    // K1 (Mulgore port)
+    RegisterSpellScript(spell_mulgore_funeral_offering);
+    // end of K1
 }
