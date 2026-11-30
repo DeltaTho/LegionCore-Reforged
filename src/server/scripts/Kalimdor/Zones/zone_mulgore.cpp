@@ -340,6 +340,253 @@ private:
 };
 
 /*######
+# npc_agitated_earth_spirit
+######*/
+
+enum TheRestlessEarth
+{
+    SPELL_SOOTHE_EARTH_SPIRIT           = 69453,
+    SPELL_ROCK_BARRAGE                  = 81305,
+    NPC_EARTH_SPIRIT_CREDIT             = 36872,
+    FACTION_EARTH_SPIRIT_CALMED         = 35,
+    FACTION_EARTH_SPIRIT_DISPLEASED     = 14,
+    SAY_EARTH_SPIRIT_DISPLEASED         = 0,    // creature_text 36845 group 0, boss emote, broadcast text 36715
+    POINT_EARTH_SPIRIT_DRUMMER          = 1,
+
+    EVENT_EARTH_SPIRIT_ARRIVED          = 1,
+    EVENT_EARTH_SPIRIT_APPROACH_TIMEOUT,
+    EVENT_EARTH_SPIRIT_REACT,
+    EVENT_EARTH_SPIRIT_ROCK_BARRAGE
+};
+
+enum EarthSpiritState
+{
+    EARTH_SPIRIT_IDLE,          // wandering or standing, faction 190 (neutral)
+    EARTH_SPIRIT_APPROACHING,   // drummed: walking up to the drummer; further drums do nothing
+    EARTH_SPIRIT_LISTENING,     // standing in front of the drummer for 3 s
+    EARTH_SPIRIT_DISPLEASED,    // faction 14, fighting
+    EARTH_SPIRIT_LEAVING        // faction 35, despawning
+};
+
+// The Restless Earth (14491): the Drum of the Soothed Earth (69453, a dummy that only hits 36845, condition 17) played to an
+// Agitated Earth Spirit. What the player sees (Wowhead comments 2011-11-17 jtbalogh, 2013-08-20 Veradas, 2011-10-13 Darnag;
+// boss emote 36715): the spirit comes to you and stops in front of you; then it either calms down, turns green and disappears
+// (+1 Spirits Calmed, credit 36872 by entry), or "The spirit is displeased and attacks!", turns red and attacks; run, and once
+// it gives up the chase it stops, turns green and disappears, without credit. A spirit you attacked turns red and gives no
+// credit. Neither TDB scripts the drum (36845 has only Rock Barrage there). Ours (as MoP): the 50/50 roll
+// (no source gives a rate), the walk (it gives up, no credit, when it has not reached a drummer who keeps moving after the
+// time the walk from where it was drummed takes, plus 5 s, and at least 15 s), the 3 s in front of you, the 1.5 s vanish, and the end of the chase at the leash. Rock Barrage as both TDBs (4.5-5.5 s, then every
+// 18.5-21.5 s). Every way out of a drummed state is a despawn or a death (the respawn restores faction 190 in Reset and the
+// default movement through InitDefault), or, if the drummer is gone, InitDefault at once.
+struct npc_agitated_earth_spirit : public ScriptedAI
+{
+    explicit npc_agitated_earth_spirit(Creature* creature) : ScriptedAI(creature), _state(EARTH_SPIRIT_IDLE) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _state = EARTH_SPIRIT_IDLE;
+        _drummerGUID.Clear();
+        me->RestoreFaction();
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_SOOTHE_EARTH_SPIRIT || _state != EARTH_SPIRIT_IDLE || me->isInCombat() || me->IsInEvadeMode())
+            return;
+
+        Player* player = caster ? caster->ToPlayer() : nullptr;
+        if (!player)
+            return;
+
+        _drummerGUID = player->GetGUID();
+        _state = EARTH_SPIRIT_APPROACHING;
+        // No more wandering: the idle default stays until the despawn, the death or ResumeWandering
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+        WalkTo(player);
+        // Ours: MoP's flat 15 s came from MoP's speed_walk 1.56 (3.9 yd/s, 58 yd > the drum's 45 yd range). Legion's 36845 walks
+        // at 2.5 yd/s (speed_walk 1, as TDB 12.1): 15 s covers only 37.5 yd, so the budget is the straight walk from here (the
+        // path is never shorter) plus 5 s, and at least 15 s
+        float const walkSpeed = std::max(me->GetSpeed(MOVE_WALK), 0.5f);
+        uint32 const walkMs = uint32(me->GetDistance(player) / walkSpeed * IN_MILLISECONDS);
+        _events.ScheduleEvent(EVENT_EARTH_SPIRIT_APPROACH_TIMEOUT, std::max<uint32>(15000, walkMs + 5000));
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        // Acted on in UpdateAI: this is called from inside the MotionMaster's update
+        if (type == POINT_MOTION_TYPE && pointId == POINT_EARTH_SPIRIT_DRUMMER && _state == EARTH_SPIRIT_APPROACHING)
+            _events.ScheduleEvent(EVENT_EARTH_SPIRIT_ARRIVED, 1);
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        // Attacked while it was coming or listening: it turns red, no credit
+        if (_state == EARTH_SPIRIT_APPROACHING || _state == EARTH_SPIRIT_LISTENING)
+        {
+            _events.Reset();
+            _state = EARTH_SPIRIT_DISPLEASED;
+            me->setFaction(FACTION_EARTH_SPIRIT_DISPLEASED);
+            me->SetWalk(false);
+        }
+
+        _events.ScheduleEvent(EVENT_EARTH_SPIRIT_ROCK_BARRAGE, urand(4500, 5500));
+    }
+
+    void EnterEvadeMode() override
+    {
+        if (_state == EARTH_SPIRIT_IDLE)
+        {
+            ScriptedAI::EnterEvadeMode();
+            return;
+        }
+
+        // _EnterEvadeMode: alive, not already evading; drops threat and combat
+        if (_state == EARTH_SPIRIT_LEAVING || !_EnterEvadeMode())
+            return;
+
+        // A drummed spirit that gives up the chase (leash, drummer dead or gone) never walks home hostile: it turns green and
+        // disappears, no credit
+        _events.Reset();
+        _state = EARTH_SPIRIT_LEAVING;
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+        me->setFaction(FACTION_EARTH_SPIRIT_CALMED);
+        Vanish();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_EARTH_SPIRIT_ARRIVED:
+                {
+                    if (_state != EARTH_SPIRIT_APPROACHING)
+                        break;
+
+                    Player* player = GetDrummer();
+                    if (!player)
+                    {
+                        ResumeWandering();
+                        return;
+                    }
+
+                    // The drummer moved off while it walked: follow up (once the approach time is up it gives up)
+                    if (!me->IsWithinDist(player, 6.0f))
+                        WalkTo(player);
+                    else
+                        Listen(player);
+                    break;
+                }
+                case EVENT_EARTH_SPIRIT_APPROACH_TIMEOUT:
+                    if (_state != EARTH_SPIRIT_APPROACHING)
+                        break;
+
+                    // It never reached the drummer (he kept moving): credit comes only when it gets to you (2011-11-17
+                    // jtbalogh), so it goes back to wandering, neither calmed nor displeased
+                    ResumeWandering();
+                    return;
+                case EVENT_EARTH_SPIRIT_REACT:
+                {
+                    if (_state != EARTH_SPIRIT_LISTENING)
+                        break;
+
+                    Player* player = GetDrummer();
+                    if (!player)
+                    {
+                        ResumeWandering();
+                        return;
+                    }
+
+                    if (urand(0, 1))
+                    {
+                        _state = EARTH_SPIRIT_LEAVING;
+                        me->setFaction(FACTION_EARTH_SPIRIT_CALMED);
+                        player->KilledMonsterCredit(NPC_EARTH_SPIRIT_CREDIT);
+                        Vanish();
+                        return;
+                    }
+
+                    _state = EARTH_SPIRIT_DISPLEASED;
+                    me->setFaction(FACTION_EARTH_SPIRIT_DISPLEASED);
+                    Talk(SAY_EARTH_SPIRIT_DISPLEASED, player->GetGUID());
+                    me->SetWalk(false);
+                    AttackStart(player);
+                    break;
+                }
+                case EVENT_EARTH_SPIRIT_ROCK_BARRAGE:
+                    if (me->getVictim())
+                        DoCastVictim(SPELL_ROCK_BARRAGE);
+                    _events.ScheduleEvent(EVENT_EARTH_SPIRIT_ROCK_BARRAGE, urand(18500, 21500));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    // The drummer, if he can still be met: in the world, alive, within 60 yd
+    Player* GetDrummer() const
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _drummerGUID);
+        if (!player || !player->IsInWorld() || !player->IsAlive() || !me->IsWithinDist(player, 60.0f))
+            return nullptr;
+        return player;
+    }
+
+    // Walk up and stop in front of him
+    void WalkTo(Player* player)
+    {
+        float x, y, z;
+        player->GetContactPoint(me, x, y, z, 0.5f);
+        me->SetWalk(true);
+        me->GetMotionMaster()->MovePoint(POINT_EARTH_SPIRIT_DRUMMER, x, y, z);
+    }
+
+    void Listen(Player* player)
+    {
+        _events.CancelEvent(EVENT_EARTH_SPIRIT_APPROACH_TIMEOUT);
+        _state = EARTH_SPIRIT_LISTENING;
+        me->SetFacingToObject(player);
+        _events.ScheduleEvent(EVENT_EARTH_SPIRIT_REACT, 3000);
+    }
+
+    // Gone in 1.5 s and back after the spawn's own respawn time: with a forced respawn timer Creature::ForcedDespawn sets the
+    // corpse delay to 0 for this despawn only (a killed spirit keeps its corpse for looting)
+    void Vanish()
+    {
+        me->DespawnOrUnsummon(1500, Seconds(me->GetRespawnDelay()));
+    }
+
+    // The drummer left, died or logged out before it reacted, or it never reached him: back to its wandering, nothing happened
+    void ResumeWandering()
+    {
+        _events.Reset();
+        _state = EARTH_SPIRIT_IDLE;
+        _drummerGUID.Clear();
+        me->SetWalk(false);
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->InitDefault();
+    }
+
+    EventMap _events;
+    EarthSpiritState _state;
+    ObjectGuid _drummerGUID;
+};
+
+/*######
 # K2 block end
 ######*/
 
@@ -1203,4 +1450,5 @@ void AddSC_mulgore()
     // end of K1
     // K2
     RegisterCreatureAI(npc_kyle_frenzied);
+    RegisterCreatureAI(npc_agitated_earth_spirit);
 }
