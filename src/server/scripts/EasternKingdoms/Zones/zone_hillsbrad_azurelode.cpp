@@ -611,6 +611,9 @@ private:
         if (Creature* human = FindWebbedHuman())
         {
             Talk(TALK_DUMASS_WEBBED_HUMAN, _playerGUID);
+            // He cuts it free: the web's IMMUNE_TO_NPC (spell_hillsbrad_paralytic_poison) would keep him off it; his first hit
+            // breaks the poison itself
+            human->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
             AttackStart(human);
             return;
         }
@@ -664,6 +667,39 @@ private:
     ObjectGuid _playerGUID;
     ObjectGuid _keytonGUID;
     bool _done = false;     // arrived at Keyton, failed or left: the escort logic is over
+};
+
+// 87969, 87972, 87973 - Paralytic Poison, the web on the Hillsbrad Miners, Sentries and Foremen of Azurelode Mine (their
+// creature_template_addon, so it is back after every respawn and evade). A webbed human is out of the fight for NPCs: the
+// Domesticated Mine Creepers idle a few yards from them and would otherwise attack (and free) every one in their aggro range,
+// and a webbed human must not join a fight either (a freed neighbour's Flee For Assist). While any of the three is on, the
+// human carries UNIT_FLAG_IMMUNE_TO_NPC (Unit::_IsValidAttackTarget, Creature::canStartAttack, Creature::CanAssistTo);
+// players and their pets still reach it. When the last one goes (damage or a spell hit breaks the stun, death, despawn), the
+// flag goes with it and the freed human is a normal target for the creepers again. MoP's 2269 had the flag in its template.
+class spell_hillsbrad_paralytic_poison : public AuraScript
+{
+    PrepareAuraScript(spell_hillsbrad_paralytic_poison);
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Unit* target = GetTarget();
+        for (uint32 spellId : ParalyticPoisons)
+            if (target->HasAura(spellId))
+                return;
+
+        target->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_hillsbrad_paralytic_poison::AfterApply, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_hillsbrad_paralytic_poison::AfterRemove, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+    }
 };
 
 // 47681 - Dumass: the webbed spawn is the quest giver, a summoned one is the escort
@@ -765,5 +801,6 @@ void AddSC_hillsbrad_azurelode()
     RegisterCreatureAI(npc_hillsbrad_infested_bear);
     RegisterCreatureAI(npc_hillsbrad_hungry_mine_creeper);
     RegisterAuraScript(spell_hillsbrad_hungry_mine_creeper);
+    RegisterAuraScript(spell_hillsbrad_paralytic_poison);
     new npc_hillsbrad_dumass();
 }
