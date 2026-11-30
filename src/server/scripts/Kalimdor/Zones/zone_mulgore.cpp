@@ -64,137 +64,284 @@ public:
 
 };
 
+/*######
+# K2 (Mulgore port, scope B/D events): Kyle the Frenzied, Agitated Earth Spirits, Krang Stonehoof's sparring show
+######*/
+
+#include "GameObject.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "SpellInfo.h"
+#include <set>
+
 /*#####
 # npc_kyle_frenzied
 ######*/
 
 enum KyleFrenzied
 {
-    //emote signed for 7780 but propably thats wrong id.
-    EMOTE_SEE_LUNCH         = -1000340,
-    EMOTE_EAT_LUNCH         = -1000341,
-    EMOTE_DANCE             = -1000342,
+    SAY_KYLE_SEE_LUNCH          = 0,    // creature_text 23616 group 0 (broadcast text 22068)
+    SAY_KYLE_EAT_LUNCH          = 1,    // creature_text 23616 group 1 (22069)
+    SAY_KYLE_DANCE              = 2,    // creature_text 23616 group 2 (22070): Talk reads the guid's entry, 23616, after
+                                        // UpdateEntry too; the sender name is Kyle the Friendly's
 
-    SPELL_LUNCH             = 42222,
-    NPC_KYLE_FRENZIED       = 23616,
-    NPC_KYLE_FRIENDLY       = 23622,
-    POINT_ID                = 1
+    SPELL_LUNCH_FOR_KYLE        = 42222,
+    NPC_KYLE_FRENZIED           = 23616,
+    NPC_KYLE_FRIENDLY           = 23622,
+    GO_KYLES_LUNCH              = 186265,
+
+    POINT_KYLE_LUNCH            = 1,
+
+    EVENT_KYLE_GO_TO_LUNCH      = 1,
+    EVENT_KYLE_LUNCH_TIMEOUT,
+    EVENT_KYLE_EAT,
+    EVENT_KYLE_FRIENDLY,
+    EVENT_KYLE_DANCE,
+    EVENT_KYLE_FRENZIED_AGAIN
 };
 
-class npc_kyle_frenzied : public CreatureScript
+// Kyle's Gone Missing! (11129). Tender Strider Meat casts Lunch for Kyle (42222): effect 0 hits Kyle the Frenzied within 30 yd
+// (condition 13 allows 23616 only; with none in range Spell::SelectImplicitNearbyTargets fails the cast and the meat is kept),
+// effect 1 drops a Kyle's Lunch (186265) at the feeder's feet for 60 s, a wild object with no owner.
+// What the player sees (TDB 4.4.2 = 12.1.0 smart_scripts 23616 / 2361600 / 2362200, broadcast texts 22068-22070; Wowhead
+// 2007-06-21, 2007-10-11, 2008-07-24): Kyle stops, howls in delight (oneshot 393), 5 s later runs to the closest lunch within
+// 50 yd, eats it (state 69), 4 s later is Kyle the Friendly, 5 s later thanks you with a special dance (state 400) and the
+// quest completes; 30 s later he is Kyle the Frenzied again and runs his loop round Bloodhoof (waypoint path of spawn 94281).
+// Ours (as MoP): he stops beside the meat, not on it; 15 s to reach it, then he eats where he
+// is; the eaten lunch is taken away; the credit goes to every living player within 40 yd who fed him during the event or
+// stands within 10 yd (TDB: within 10 yd); the way back is the same creature turning back into 23616 where he danced and
+// running on to the node he was heading for (TDB despawns the Friendly and respawns the Frenzied at his spawn).
+// Legion runtime: Unit::PauseMovement / ResumeMovement on the idle slot hold the waypoint generator without replacing it
+// (MotionMaster::MoveIdle would replace it for good). A point move above it ends with MovementExpired(reset), which resets
+// the waypoint generator (clearing the pause) after MovementInform: the pause is put back in the same tick's UpdateAI
+// (Unit::Update moves, then Creature::Update runs the AI). Every UpdateEntry resets the default movement type to the
+// template's (Creature::InitEntry): the spawn's is put back, so a respawn or InitDefault rebuilds the path.
+struct npc_kyle_frenzied : public ScriptedAI
 {
-public:
-    npc_kyle_frenzied() : CreatureScript("npc_kyle_frenzied") {}
+    explicit npc_kyle_frenzied(Creature* creature) : ScriptedAI(creature), _eventActive(false), _holdAfterMove(false), _atLunch(false) { }
 
-    CreatureAI* GetAI(Creature* creature) const
+    void Reset() override
     {
-        return new npc_kyle_frenziedAI (creature);
+        bool const wasActive = _eventActive;
+        _events.Reset();
+        _feeders.clear();
+        _lunchGUID.Clear();
+        _eventActive = false;
+        _holdAfterMove = false;
+        _atLunch = false;
+
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+        if (me->GetEntry() == NPC_KYLE_FRIENDLY)
+            me->UpdateEntry(NPC_KYLE_FRENZIED);
+
+        // Creature::Respawn reverts the entry (InitEntry: the template's movement type, 0) and then calls InitDefault and this
+        // Reset: put back the spawn's type (2, his path) and rebuild the default generator. Also after an event cut short.
+        if (RestoreSpawnMovementType() || wasActive)
+        {
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->InitDefault();
+        }
     }
 
-    struct npc_kyle_frenziedAI : public ScriptedAI
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
     {
-        npc_kyle_frenziedAI(Creature* creature) : ScriptedAI(creature) {}
+        if (spell->Id != SPELL_LUNCH_FOR_KYLE || !caster || !caster->IsPlayer() || me->GetEntry() != NPC_KYLE_FRENZIED)
+            return;
 
-        bool EventActive;
-        bool IsMovingToLunch;
-        ObjectGuid PlayerGUID;
-        uint32 EventTimer;
-        uint8 EventPhase;
+        _feeders.insert(caster->GetGUID());
 
-        void Reset()
+        if (_eventActive)
+            return;
+
+        _eventActive = true;
+        Hold();
+        me->SetFacingToObject(caster);
+        Talk(SAY_KYLE_SEE_LUNCH);
+        me->HandleEmoteCommand(EMOTE_ONESHOT_CREATURE_SPECIAL);
+        _events.ScheduleEvent(EVENT_KYLE_GO_TO_LUNCH, 5000);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != POINT_MOTION_TYPE || pointId != POINT_KYLE_LUNCH || !_eventActive)
+            return;
+
+        // Called from the point generator's Finalize; the waypoint generator below is reset (and set off) right after
+        _holdAfterMove = true;
+        if (_atLunch)
+            return;
+        _atLunch = true;
+        _events.CancelEvent(EVENT_KYLE_LUNCH_TIMEOUT);
+        _events.ScheduleEvent(EVENT_KYLE_EAT, 1);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_eventActive)
+            return;
+
+        if (_holdAfterMove)
         {
-            EventActive = false;
-            IsMovingToLunch = false;
-            PlayerGUID.Clear();
-            EventTimer = 5000;
-            EventPhase = 0;
-
-            if (me->GetEntry() == NPC_KYLE_FRIENDLY)
-                me->UpdateEntry(NPC_KYLE_FRENZIED);
+            _holdAfterMove = false;
+            Hold();
         }
 
-        void SpellHit(Unit* Caster, SpellInfo const* Spell)
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
         {
-            if (!me->getVictim() && !EventActive && Spell->Id == SPELL_LUNCH)
+            switch (eventId)
             {
-                if (Caster->GetTypeId() == TYPEID_PLAYER)
-                    PlayerGUID = Caster->GetGUID();
-
-                if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
+                case EVENT_KYLE_GO_TO_LUNCH:
                 {
-                    me->GetMotionMaster()->MovementExpired();
-                    me->GetMotionMaster()->MoveIdle();
-                    me->StopMoving();
-                }
-
-                EventActive = true;
-                DoScriptText(EMOTE_SEE_LUNCH, me);
-                me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_CREATURE_SPECIAL);
-            }
-        }
-
-        void MovementInform(uint32 Type, uint32 PointId)
-        {
-            if (Type != POINT_MOTION_TYPE || !EventActive)
-                return;
-
-            if (PointId == POINT_ID)
-                IsMovingToLunch = false;
-        }
-
-        void UpdateAI(uint32 diff)
-        {
-            if (EventActive)
-            {
-                if (IsMovingToLunch)
-                    return;
-
-                if (EventTimer <= diff)
-                {
-                    EventTimer = 5000;
-                    ++EventPhase;
-
-                    switch (EventPhase)
+                    GameObject* lunch = FindLunch();
+                    if (!lunch)
                     {
-                        case 1:
-                            if (Unit* unit = Unit::GetUnit(*me, PlayerGUID))
-                            {
-                                if (GameObject* go = unit->GetGameObject(SPELL_LUNCH))
-                                {
-                                    IsMovingToLunch = true;
-                                    me->GetMotionMaster()->MovePoint(POINT_ID, go->GetPositionX(), go->GetPositionY(), go->GetPositionZ());
-                                }
-                            }
-                            break;
-                        case 2:
-                            DoScriptText(EMOTE_EAT_LUNCH, me);
-                            me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_USE_STANDING);
-                            break;
-                        case 3:
-                            if (Player* unit = Unit::GetPlayer(*me, PlayerGUID))
-                                unit->TalkedToCreature(me->GetEntry(), me->GetGUID());
-
-                            me->UpdateEntry(NPC_KYLE_FRIENDLY);
-                            break;
-                        case 4:
-                            EventTimer = 30000;
-                            DoScriptText(EMOTE_DANCE, me);
-                            me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_DANCESPECIAL);
-                            break;
-                        case 5:
-                            me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_NONE);
-                            Reset();
-                            me->GetMotionMaster()->Clear();
-                            break;
+                        ResumePath();
+                        return;
                     }
+
+                    _lunchGUID = lunch->GetGUID();
+                    float x, y, z;
+                    lunch->GetNearPoint(me, x, y, z, me->GetObjectSize(), 0.5f, lunch->GetAngle(me));
+                    me->SetWalk(false);
+                    me->GetMotionMaster()->MovePoint(POINT_KYLE_LUNCH, x, y, z);
+                    _events.ScheduleEvent(EVENT_KYLE_LUNCH_TIMEOUT, 15000);
+                    break;
                 }
-                else
-                    EventTimer -= diff;
+                case EVENT_KYLE_LUNCH_TIMEOUT:
+                    // Stuck on the way: eat where he is. A non-reset expire leaves the paused waypoint generator paused
+                    if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+                        me->GetMotionMaster()->MovementExpired(false);
+                    Hold();
+                    if (!_atLunch)
+                    {
+                        _atLunch = true;
+                        _events.ScheduleEvent(EVENT_KYLE_EAT, 1);
+                    }
+                    break;
+                case EVENT_KYLE_EAT:
+                    if (GameObject* lunch = ObjectAccessor::GetGameObject(*me, _lunchGUID))
+                        me->SetFacingToObject(lunch);
+                    Talk(SAY_KYLE_EAT_LUNCH);
+                    me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_USE_STANDING);
+                    _events.ScheduleEvent(EVENT_KYLE_FRIENDLY, 4000);
+                    break;
+                case EVENT_KYLE_FRIENDLY:
+                    // The lunch is eaten: take it away, or a feeding in the next minute sends him back to it
+                    if (GameObject* lunch = ObjectAccessor::GetGameObject(*me, _lunchGUID))
+                        if (!lunch->GetDBTableGUIDLow())
+                            lunch->Delete();
+                    _lunchGUID.Clear();
+                    me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+                    me->UpdateEntry(NPC_KYLE_FRIENDLY);
+                    RestoreSpawnMovementType();
+                    _events.ScheduleEvent(EVENT_KYLE_DANCE, 5000);
+                    break;
+                case EVENT_KYLE_DANCE:
+                    Talk(SAY_KYLE_DANCE);
+                    me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_DANCESPECIAL);
+                    GiveCredit();
+                    _events.ScheduleEvent(EVENT_KYLE_FRENZIED_AGAIN, 30000);
+                    break;
+                case EVENT_KYLE_FRENZIED_AGAIN:
+                    me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+                    me->UpdateEntry(NPC_KYLE_FRENZIED);
+                    RestoreSpawnMovementType();
+                    ResumePath();
+                    return;
+                default:
+                    break;
             }
         }
-    };
+    }
 
+private:
+    // Holds the default (waypoint) generator where he stands; never MoveIdle, which would replace it
+    void Hold()
+    {
+        me->PauseMovement(0, MOTION_SLOT_IDLE);
+        me->StopMoving();
+    }
+
+    // The closest summoned lunch within 50 yd (TDB); a 186265 spawned from the DB would be nobody's meat (Legion spawns none)
+    GameObject* FindLunch() const
+    {
+        std::list<GameObject*> lunches;
+        me->GetGameObjectListWithEntryInGrid(lunches, GO_KYLES_LUNCH, 50.0f);
+
+        GameObject* closest = nullptr;
+        for (GameObject* lunch : lunches)
+            if (!lunch->GetDBTableGUIDLow() && lunch->isSpawned()
+                && (!closest || me->GetExactDist2dSq(lunch) < me->GetExactDist2dSq(closest)))
+                closest = lunch;
+
+        return closest;
+    }
+
+    // KilledMonsterCredit counts only for a player whose log holds the objective (11129: 1 x 23616)
+    void GiveCredit()
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 40.0f);
+        for (Player* player : players)
+        {
+            if (!player->IsAlive())
+                continue;
+
+            if (_feeders.count(player->GetGUID()) || me->IsWithinDist(player, 10.0f))
+                player->KilledMonsterCredit(NPC_KYLE_FRENZIED);
+        }
+    }
+
+    // True when it had to be put back (an UpdateEntry left the template's)
+    bool RestoreSpawnMovementType()
+    {
+        CreatureData const* data = me->GetCreatureData();
+        if (!data || me->GetDefaultMovementType() == MovementGeneratorType(data->movementType))
+            return false;
+
+        me->SetDefaultMovementType(MovementGeneratorType(data->movementType));
+        return true;
+    }
+
+    // After the dance, or with nothing to eat: on along his path, to the node he was heading for
+    void ResumePath()
+    {
+        _events.Reset();
+        _feeders.clear();
+        _lunchGUID.Clear();
+        _eventActive = false;
+        _holdAfterMove = false;
+        _atLunch = false;
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+
+        // A point move still running would sit above the path
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+            me->GetMotionMaster()->MovementExpired(false);
+
+        if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_IDLE) == WAYPOINT_MOTION_TYPE)
+            me->ResumeMovement(0, MOTION_SLOT_IDLE);
+        else
+        {
+            // Not on his path (the spawn's movement type was changed): rebuild the default generator
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->InitDefault();
+        }
+    }
+
+    EventMap _events;
+    std::set<ObjectGuid> _feeders;
+    ObjectGuid _lunchGUID;
+    bool _eventActive;
+    bool _holdAfterMove;
+    bool _atLunch;      // the eating is scheduled (arrival and the timeout can meet in one tick)
 };
+
+/*######
+# K2 block end
+######*/
 
 /*######
 ## K1 (Mulgore port, 2026-11-30): Camp Narache and Mulgore events
@@ -1045,7 +1192,6 @@ private:
 void AddSC_mulgore()
 {
     new npc_skorn_whitecloud();
-    new npc_kyle_frenzied();
 
     // K1 (Mulgore port)
     RegisterSpellScript(spell_mulgore_funeral_offering);
@@ -1055,4 +1201,6 @@ void AddSC_mulgore()
     RegisterCreatureAI(npc_war_dance_baine);
     RegisterCreatureAI(npc_grimtotem_ambusher);
     // end of K1
+    // K2
+    RegisterCreatureAI(npc_kyle_frenzied);
 }
