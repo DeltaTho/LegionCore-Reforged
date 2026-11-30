@@ -587,6 +587,763 @@ private:
 };
 
 /*######
+# Krang Stonehoof's sparring show (Bloodhoof Village)
+######*/
+
+// Krang Stonehoof calls Hulfnar Stonetotem and Thontek Rumblehoof out, they spar in front of the seated Novice Warriors until one
+// is down to 15 % and surrenders, both bow, walk back to their spots and the novices sit down again. Sourced: TDB 4.4.2 and
+// 12.1.0 smart_scripts 3063 / 10599 / 10600 / 10721 and their action lists 306300-306301, 1059900-1059904, 1060000-1060004 and
+// 1072100-1072105 (texts, emotes, the sound, War Stomp every 8-20 s, Surrender / Accept Surrender, the walk-back points, every
+// delay; the first show 5 s after Krang spawns or resets, then every 780-900 s). The TDB rows carry VerifiedBuild 0; the texts
+// are broadcast texts 5966-5968 and 6005-6100 (hotfixes_legion.broadcast_text, localized by the client).
+// Ours (what the rows leave open, or what Legion needs), as MoP unless marked Legion:
+// - The fight factions go on both partners before either attacks, and the template's IMMUNE_TO_NPC (as the TDB) is lifted for
+//   the fight only. Both come back the moment the fight stops instead of after the walk back. Legion: Hulfnar takes 1607 and
+//   Thontek 1606 (the TDB: 1606 on both, which Legion treats as friends; see FACTION_SPARRING_HULFNAR).
+// - The partners never kill each other: the partner's damage stops at 15 % health, where the surrender starts.
+// - War Stomp is skipped while an Alliance-hostile player (or a unit he controls) stands within 10 yd, so the show never pulls a
+//   passer-by into a fight; Krang praises only stomps that were cast.
+// - Anything else joining in (a player hitting one of them, Krang pulled, a partner dying or evading, a fight still going 180 s
+//   after it began) ends the show without its texts: the partners go home, or keep fighting whoever attacked them as any town
+//   NPC would, and the novices sit down again.
+// Legion runtime: Unit::CombatStop does not evade (AttackStop, RemoveAllAttackers, ClearInCombat), so the bows and the walk back
+// run out of combat; the threat API is the old one (DeleteThreatList, getHostileRefManager().deleteReferences()).
+namespace KrangSparring
+{
+    enum Npcs
+    {
+        NPC_KRANG_STONEHOOF     = 3063,
+        NPC_HULFNAR_STONETOTEM  = 10599,
+        NPC_THONTEK_RUMBLEHOOF  = 10600,
+        NPC_NOVICE_WARRIOR      = 10721
+    };
+
+    enum Spells
+    {
+        SPELL_WAR_STOMP         = 16740,
+        SPELL_SURRENDER         = 17648,    // dummy, no visual: the TDB's signal, cast for fidelity only
+        SPELL_ACCEPT_SURRENDER  = 17649     // dummy, no visual
+    };
+
+    enum Texts
+    {
+        // Krang Stonehoof (TDB groups 0-8)
+        SAY_KRANG_ADDRESS       = 10,
+        SAY_KRANG_DEMONSTRATE   = 11,
+        SAY_KRANG_COMMENCE      = 12,
+        SAY_KRANG_STOMP         = 13,       // one of three War Stomp praises
+        SAY_KRANG_ENOUGH        = 14,
+        SAY_KRANG_WELL_DONE     = 15,
+        SAY_KRANG_BOW_EACH      = 16,
+        SAY_KRANG_BOW_ME        = 17,
+        SAY_KRANG_SIT           = 18,
+        // Hulfnar Stonetotem (TDB groups 0-1), Thontek Rumblehoof (TDB group 0)
+        SAY_PARTNER_TAUNT_1     = 10,
+        SAY_PARTNER_TAUNT_2     = 11
+    };
+
+    enum Misc
+    {
+        SOUND_THONTEK_ROAR      = 6278,
+
+        ACTION_INTRO            = 1,        // TDB: Set Data 1 1 on the partners
+        ACTION_TAUNT            = 2,        // TDB: Set Data 2 2 on the partners
+        ACTION_START_FIGHT      = 3,
+        ACTION_SURRENDERED_TO   = 4,        // the partner surrendered to me
+        ACTION_SURRENDER_TAKEN  = 5,        // the partner accepted my surrender
+        ACTION_ABORT            = 6,
+
+        ACTION_KRANG_STOMPED    = 11,       // TDB: Set Data 1 1 on Krang
+        ACTION_KRANG_FIGHT_OVER = 12,       // TDB: Set Data 2 2 on Krang
+        ACTION_KRANG_ABORT      = 13,
+
+        DATA_READY              = 1,
+        DATA_IN_SHOW            = 2,
+
+        POINT_STEP_OUT          = 1,
+        POINT_WALK_BACK         = 2,
+
+        // The TDB sets 1606 on both. In Legion two units of the SAME faction template are friendly to each other
+        // (FactionTemplateEntry::IsFriendlyTo: ID == entry.ID; IsHostileTo: ID == entry.ID -> false), so
+        // Creature::SelectVictim / _IsTargetAcceptable drop the partner and both evade at the first update. 1607 is 1606's
+        // twin (faction 7, enemy faction 7, friend group 4 = Horde, enemy group 2 = Alliance) under another ID: the two are
+        // hostile to each other and react to players exactly as 1606 (and 104) do
+        FACTION_SPARRING_HULFNAR = 1607,
+        FACTION_SPARRING_THONTEK = 1606,
+
+        GROUP_SHOW              = 1
+    };
+
+    enum KrangEvents
+    {
+        EVENT_SHOW_START        = 1,
+        EVENT_CALL_PARTNERS,
+        EVENT_SAY_DEMONSTRATE,
+        EVENT_NOVICES_STAND,
+        EVENT_PARTNERS_TAUNT,
+        EVENT_SAY_COMMENCE,
+        EVENT_NOVICES_CHEER,
+        EVENT_CHEER_LOOP,
+        EVENT_FIGHT_TIMEOUT,
+        EVENT_SAY_WELL_DONE,
+        EVENT_SAY_BOW_EACH,
+        EVENT_SAY_BOW_ME,
+        EVENT_KRANG_BOW,
+        EVENT_SAY_SIT
+    };
+
+    enum PartnerEvents
+    {
+        EVENT_STEP_OUT          = 1,
+        EVENT_FACE_KRANG,
+        EVENT_BOW,
+        EVENT_FACE_PARTNER,
+        EVENT_TAUNT_1,
+        EVENT_TAUNT_2,
+        EVENT_POINT,
+        EVENT_ROAR,
+        EVENT_START_FIGHT,
+        EVENT_WAR_STOMP,
+        EVENT_PRAISE,
+        EVENT_WALK_BACK,
+        EVENT_FACE_HOME,
+        EVENT_GO_HOME
+    };
+
+    enum PartnerState
+    {
+        STATE_IDLE,
+        STATE_INTRO,
+        STATE_FIGHT,
+        STATE_OUTRO
+    };
+
+    // TDB 1059903 / 1060003 Move To Pos (point 1)
+    Position const HulfnarWalkBack = { -2360.29f, -519.246f, -9.29993f, 0.0f };
+    Position const ThontekWalkBack = { -2333.96f, -512.051f, -9.29993f, 0.0f };
+
+    float const SEARCH_RANGE = 60.0f;
+
+    void PrepareForFight(Creature* partner)
+    {
+        partner->setFaction(partner->GetEntry() == NPC_HULFNAR_STONETOTEM ? FACTION_SPARRING_HULFNAR : FACTION_SPARRING_THONTEK);
+        partner->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    // The template's faction and IMMUNE_TO_NPC (104 and set, as the TDB): an evade or a respawn keeps a changed faction here
+    void RestoreTemplateState(Creature* partner)
+    {
+        CreatureTemplate const* cinfo = partner->GetCreatureTemplate();
+        partner->setFaction(cinfo->faction);
+        if (cinfo->unit_flags & UNIT_FLAG_IMMUNE_TO_NPC)
+            partner->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        else
+            partner->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    struct npc_krang_sparring_partner : public ScriptedAI
+    {
+        // Knockback immunity (the partner's War Stomp) comes from the template: flags_extra 0x40000000 (TDB), which Legion reads
+        // in Spell::EffectKnockBack
+        npc_krang_sparring_partner(Creature* creature) : ScriptedAI(creature), state(STATE_IDLE), surrenderPending(false), intruded(false) { }
+
+        void Reset() override
+        {
+            events.Reset();
+            bool const wasInShow = state != STATE_IDLE;
+            state = STATE_IDLE;
+            surrenderPending = false;
+            intruded = false;
+            RestoreTemplateState(me);
+            me->SetReactState(REACT_AGGRESSIVE);
+
+            // An evade in the middle of the show (the partner out of reach, a leash): Krang ends it
+            if (wasInShow)
+                if (Creature* krang = GetKrang())
+                    krang->AI()->DoAction(ACTION_KRANG_ABORT);
+        }
+
+        uint32 GetData(uint32 type) const override
+        {
+            if (type == DATA_READY)
+                return state == STATE_IDLE && me->IsAlive() && !me->isInCombat() && !me->IsInEvadeMode() ? 1 : 0;
+            if (type == DATA_IN_SHOW)
+                return state == STATE_INTRO || state == STATE_FIGHT ? 1 : 0;
+            return 0;
+        }
+
+        void DoAction(int32 action) override
+        {
+            switch (action)
+            {
+                case ACTION_INTRO:
+                    if (state != STATE_IDLE)
+                        return;
+                    state = STATE_INTRO;
+                    partnerGUID.Clear();
+                    if (Creature* partner = me->FindNearestCreature(IsHulfnar() ? NPC_THONTEK_RUMBLEHOOF : NPC_HULFNAR_STONETOTEM, SEARCH_RANGE))
+                        partnerGUID = partner->GetGUID();
+                    // TDB 1059900 / 1060000: (stand up,) +2 s walk 3 yd forward, +2 s face Krang, +2 s bow
+                    events.ScheduleEvent(EVENT_STEP_OUT, 2000);
+                    events.ScheduleEvent(EVENT_FACE_KRANG, 4000);
+                    events.ScheduleEvent(EVENT_BOW, 6000);
+                    break;
+                case ACTION_TAUNT:
+                    if (state != STATE_INTRO)
+                        return;
+                    // TDB 1059901 (Hulfnar): face Thontek, +1 s "Start running!", +7 s "Bring it on!", +5 s roar, +3 s fight.
+                    // TDB 1060001 (Thontek): +1 s face Hulfnar, +2 s "Do not push me...", +2 s point, +8 s sound and roar,
+                    // +3 s fight
+                    if (IsHulfnar())
+                    {
+                        events.ScheduleEvent(EVENT_FACE_PARTNER, 0);
+                        events.ScheduleEvent(EVENT_TAUNT_1, 1000);
+                        events.ScheduleEvent(EVENT_TAUNT_2, 8000);
+                    }
+                    else
+                    {
+                        events.ScheduleEvent(EVENT_FACE_PARTNER, 1000);
+                        events.ScheduleEvent(EVENT_TAUNT_1, 3000);
+                        events.ScheduleEvent(EVENT_POINT, 5000);
+                    }
+                    events.ScheduleEvent(EVENT_ROAR, 13000);
+                    events.ScheduleEvent(EVENT_START_FIGHT, 16000);
+                    break;
+                case ACTION_START_FIGHT:
+                    if (state == STATE_INTRO)
+                        StartFight();
+                    break;
+                case ACTION_SURRENDERED_TO:
+                    // TDB 10599/10600 ids 4-7, on Surrender: passive, stop attacking, Accept Surrender on the loser, outro
+                    if (state != STATE_FIGHT)
+                        return;
+                    if (Creature* partner = GetPartner())
+                        DoCast(partner, SPELL_ACCEPT_SURRENDER, true);
+                    StopFight();
+                    if (Creature* partner = GetPartner())
+                        partner->AI()->DoAction(ACTION_SURRENDER_TAKEN);
+                    break;
+                case ACTION_SURRENDER_TAKEN:
+                    // TDB ids 8-11, on Accept Surrender: passive, stop attacking, Set Data 2 2 on Krang, outro
+                    if (state != STATE_FIGHT)
+                        return;
+                    StopFight();
+                    if (Creature* krang = GetKrang())
+                        krang->AI()->DoAction(ACTION_KRANG_FIGHT_OVER);
+                    break;
+                case ACTION_ABORT:
+                {
+                    if (state == STATE_IDLE)
+                        return;
+                    state = STATE_IDLE;
+                    events.Reset();
+                    surrenderPending = false;
+                    intruded = false;
+                    RestoreTemplateState(me);
+                    me->SetReactState(REACT_AGGRESSIVE);
+                    if (Creature* partner = GetPartner())
+                    {
+                        me->getThreatManager().modifyThreatPercent(partner, -100);
+                        if (me->getVictim() == partner)
+                            me->AttackStop();
+                    }
+                    // In a fight with somebody else (a player who joined in): carry on as any town NPC (the next UpdateVictim
+                    // picks him from the threat list); otherwise go home
+                    if (!me->isInCombat() || me->getThreatManager().isThreatListEmpty())
+                        EnterEvadeMode();
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+        {
+            if (state == STATE_IDLE || !attacker || attacker == me)
+                return;
+
+            if (attacker->GetGUID() != partnerGUID)
+            {
+                intruded = true;
+                return;
+            }
+
+            if (state != STATE_FIGHT)
+            {
+                damage = 0;
+                return;
+            }
+
+            // TDB id 3 (phase 1, once): health below 15 % -> Surrender on the partner. Ours: the partner's damage stops at 15 %
+            uint64 const floor = me->CountPctFromMaxHealth(15);
+            uint64 const health = me->GetHealth();
+            if (health <= floor + damage)
+            {
+                damage = health > floor ? uint32(health - floor) : 0;
+                surrenderPending = true;
+            }
+        }
+
+        void MovementInform(uint32 type, uint32 id) override
+        {
+            if (type != POINT_MOTION_TYPE || id != POINT_WALK_BACK || state != STATE_OUTRO)
+                return;
+
+            // TDB 1059904 / 1060004: +1 s face the spawn's facing, +3 s run, faction 104, aggressive, evade (to the spawn point)
+            events.ScheduleEvent(EVENT_FACE_HOME, 1000);
+            events.ScheduleEvent(EVENT_GO_HOME, 4000);
+        }
+
+        void JustDied(Unit* /*killer*/) override
+        {
+            if (state == STATE_IDLE)
+                return;
+            state = STATE_IDLE;
+            events.Reset();
+            if (Creature* krang = GetKrang())
+                krang->AI()->DoAction(ACTION_KRANG_ABORT);
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (state == STATE_FIGHT)
+            {
+                if (!UpdateVictim())
+                    return;     // an evade runs Reset, which has Krang end the show; a lost fight ends by Krang's timeout
+
+                if (intruded || me->getVictim()->GetGUID() != partnerGUID)
+                {
+                    AbortShow();
+                    return;
+                }
+
+                if (surrenderPending)
+                {
+                    surrenderPending = false;
+                    if (Creature* partner = GetPartner())
+                    {
+                        DoCast(partner, SPELL_SURRENDER, true);
+                        partner->AI()->DoAction(ACTION_SURRENDERED_TO);
+                    }
+                    if (state == STATE_FIGHT)   // nobody took the surrender
+                        AbortShow();
+                    return;
+                }
+            }
+            else if (UpdateVictim())
+            {
+                // A fight outside the sparring (an Alliance player): the show ends, the fight goes on as for any town NPC
+                if (state != STATE_IDLE)
+                {
+                    AbortShow();
+                    return;
+                }
+                DoMeleeAttackIfReady();
+                return;
+            }
+            else if (state != STATE_IDLE && intruded)
+            {
+                AbortShow();
+                return;
+            }
+
+            if (state == STATE_IDLE)
+                return;
+
+            events.Update(diff);
+
+            while (uint32 eventId = events.ExecuteEvent())
+            {
+                switch (eventId)
+                {
+                    case EVENT_STEP_OUT:
+                    {
+                        float const o = me->GetOrientation();
+                        me->SetWalk(true);
+                        me->GetMotionMaster()->MovePoint(POINT_STEP_OUT, me->GetPositionX() + 3.0f * std::cos(o),
+                            me->GetPositionY() + 3.0f * std::sin(o), me->GetPositionZ());
+                        break;
+                    }
+                    case EVENT_FACE_KRANG:
+                        if (Creature* krang = GetKrang())
+                            me->SetFacingToObject(krang);
+                        break;
+                    case EVENT_BOW:
+                        me->HandleEmoteCommand(EMOTE_ONESHOT_BOW);
+                        break;
+                    case EVENT_FACE_PARTNER:
+                        if (Creature* partner = GetPartner())
+                            me->SetFacingToObject(partner);
+                        break;
+                    case EVENT_TAUNT_1:
+                        Talk(SAY_PARTNER_TAUNT_1);
+                        break;
+                    case EVENT_TAUNT_2:
+                        Talk(SAY_PARTNER_TAUNT_2);
+                        break;
+                    case EVENT_POINT:
+                        me->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
+                        break;
+                    case EVENT_ROAR:
+                        if (!IsHulfnar())
+                            me->PlayDirectSound(SOUND_THONTEK_ROAR);
+                        me->HandleEmoteCommand(EMOTE_ONESHOT_ROAR);
+                        break;
+                    case EVENT_START_FIGHT:
+                        StartFight();
+                        if (state != STATE_FIGHT)
+                            return;
+                        break;
+                    case EVENT_WAR_STOMP:
+                        if (!HostilePlayerNear())
+                        {
+                            DoCast(me, SPELL_WAR_STOMP);
+                            events.ScheduleEvent(EVENT_PRAISE, 1000);
+                        }
+                        events.ScheduleEvent(EVENT_WAR_STOMP, urand(8000, 20000));
+                        break;
+                    case EVENT_PRAISE:
+                        if (Creature* krang = GetKrang())
+                            krang->AI()->DoAction(ACTION_KRANG_STOMPED);
+                        break;
+                    case EVENT_WALK_BACK:
+                        me->SetWalk(true);
+                        me->GetMotionMaster()->MovePoint(POINT_WALK_BACK, IsHulfnar() ? HulfnarWalkBack : ThontekWalkBack);
+                        // Ours: should the walk never arrive, go home anyway (the evade's Reset drops this when it does)
+                        events.ScheduleEvent(EVENT_GO_HOME, 30000);
+                        break;
+                    case EVENT_FACE_HOME:
+                        me->SetFacingTo(me->GetHomePosition().GetOrientation());
+                        break;
+                    case EVENT_GO_HOME:
+                        state = STATE_IDLE;
+                        me->SetWalk(false);
+                        EnterEvadeMode();
+                        return;
+                    default:
+                        break;
+                }
+            }
+
+            if (state == STATE_FIGHT)
+                DoMeleeAttackIfReady();
+        }
+
+    private:
+        bool IsHulfnar() const { return me->GetEntry() == NPC_HULFNAR_STONETOTEM; }
+
+        Creature* GetPartner() const { return partnerGUID.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*me, partnerGUID); }
+
+        Creature* GetKrang() const { return me->FindNearestCreature(NPC_KRANG_STONEHOOF, SEARCH_RANGE); }
+
+        // A player, or a pet / guardian / totem / vehicle a player controls, hostile to me within 10 yd (War Stomp: 5 yd)
+        bool HostilePlayerNear() const
+        {
+            std::list<Unit*> units;
+            me->GetAttackableUnitListInRange(units, 10.0f);
+            for (Unit* unit : units)
+            {
+                if (unit == me || !unit->IsControlledByPlayer() || !me->IsHostileTo(unit))
+                    continue;
+                if (Player* player = unit->ToPlayer())
+                    if (player->isGameMaster())
+                        continue;
+                return true;
+            }
+            return false;
+        }
+
+        // Both partners take faction 1606 before either attacks; the partner is started from here as well, so neither sees the
+        // other's first swing while still in the intro
+        void StartFight()
+        {
+            Creature* partner = GetPartner();
+            // The partner must still be in the show (he takes 1606 here, and only the show's states cap his damage)
+            if (!partner || !partner->IsAlive() || partner->IsInEvadeMode() || !partner->AI()->GetData(DATA_IN_SHOW))
+            {
+                AbortShow();
+                return;
+            }
+
+            PrepareForFight(me);
+            PrepareForFight(partner);
+            state = STATE_FIGHT;
+            events.Reset();
+            events.ScheduleEvent(EVENT_WAR_STOMP, urand(8000, 20000));
+            me->SetWalk(false);
+            partner->AI()->DoAction(ACTION_START_FIGHT);
+            AttackStart(partner);
+        }
+
+        void AbortShow()
+        {
+            if (Creature* krang = GetKrang())
+                krang->AI()->DoAction(ACTION_KRANG_ABORT);
+            if (state != STATE_IDLE)        // no Krang in range, or his show had ended already
+                DoAction(ACTION_ABORT);
+        }
+
+        // The fight stops without an evade (that would run them home at once): out of combat, faction 104 and IMMUNE_TO_NPC back,
+        // passive for the bows and the walk back (TDB: Set ReactState Passive, Stop Attack), then the outro
+        void StopFight()
+        {
+            events.Reset();
+            surrenderPending = false;
+            me->AttackStop();
+            me->CastStop();
+            me->DeleteThreatList();
+            me->getHostileRefManager().deleteReferences();
+            me->CombatStop(true);
+            RestoreTemplateState(me);
+            me->SetReactState(REACT_PASSIVE);
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveIdle();
+            me->StopMoving();
+            state = STATE_OUTRO;
+
+            // TDB 1059903 (Hulfnar): +5 s bow, +3 s face Krang, +1 s bow, +4 s walk back.
+            // TDB 1060003 (Thontek): +2 s bow, +3 s face Krang, +3 s bow, +3 s walk back
+            if (IsHulfnar())
+            {
+                events.ScheduleEvent(EVENT_BOW, 5000);
+                events.ScheduleEvent(EVENT_FACE_KRANG, 8000);
+                events.ScheduleEvent(EVENT_BOW, 9000);
+                events.ScheduleEvent(EVENT_WALK_BACK, 13000);
+            }
+            else
+            {
+                events.ScheduleEvent(EVENT_BOW, 2000);
+                events.ScheduleEvent(EVENT_FACE_KRANG, 5000);
+                events.ScheduleEvent(EVENT_BOW, 8000);
+                events.ScheduleEvent(EVENT_WALK_BACK, 11000);
+            }
+        }
+
+        EventMap events;
+        ObjectGuid partnerGUID;
+        PartnerState state;
+        bool surrenderPending;
+        bool intruded;
+    };
+
+    struct npc_krang_stonehoof : public ScriptedAI
+    {
+        npc_krang_stonehoof(Creature* creature) : ScriptedAI(creature), showRunning(false), outro(false) { }
+
+        void Reset() override
+        {
+            if (showRunning)
+                EndShow(true);
+            events.Reset();
+            // TDB 3063 id 0: out of combat, first after 5 s, then every 780-900 s
+            events.ScheduleEvent(EVENT_SHOW_START, 5000);
+        }
+
+        void EnterCombat(Unit* /*who*/) override
+        {
+            if (showRunning)
+                EndShow(true);
+        }
+
+        void JustDied(Unit* /*killer*/) override
+        {
+            if (showRunning)
+                EndShow(true);
+        }
+
+        void DoAction(int32 action) override
+        {
+            switch (action)
+            {
+                case ACTION_KRANG_STOMPED:
+                    // TDB 3063 id 2: Set Data 1 1 -> Say Line 3 (one of three praises)
+                    if (showRunning && !outro)
+                        Talk(SAY_KRANG_STOMP);
+                    break;
+                case ACTION_KRANG_FIGHT_OVER:
+                    if (!showRunning || outro)
+                        return;
+                    // TDB 306301: phase 0, "Ish nu! That's enough!", +3 s "Well Done!", +2 s "Good, good. Now bow to each
+                    // other." and the novices sit, +2 s "Now bow to me.", +2 s bow, +4 s "Good job you two. Now go have a seat."
+                    outro = true;
+                    pendingCheers.clear();
+                    events.CancelEventGroup(GROUP_SHOW);
+                    Talk(SAY_KRANG_ENOUGH);
+                    events.ScheduleEvent(EVENT_SAY_WELL_DONE, 3000, GROUP_SHOW);
+                    events.ScheduleEvent(EVENT_SAY_BOW_EACH, 5000, GROUP_SHOW);
+                    events.ScheduleEvent(EVENT_SAY_BOW_ME, 7000, GROUP_SHOW);
+                    events.ScheduleEvent(EVENT_KRANG_BOW, 9000, GROUP_SHOW);
+                    events.ScheduleEvent(EVENT_SAY_SIT, 13000, GROUP_SHOW);
+                    break;
+                case ACTION_KRANG_ABORT:
+                    if (showRunning)
+                        EndShow(true);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (UpdateVictim())
+            {
+                DoMeleeAttackIfReady();
+                return;
+            }
+
+            UpdateCheers(diff);
+            events.Update(diff);
+
+            while (uint32 eventId = events.ExecuteEvent())
+            {
+                switch (eventId)
+                {
+                    case EVENT_SHOW_START:
+                        // Ours: a partner dead, fighting, on his way home or not loaded yet -> try again in 30 s
+                        events.ScheduleEvent(EVENT_SHOW_START, StartShow() ? urand(780000, 900000) : 30000);
+                        break;
+                    case EVENT_CALL_PARTNERS:
+                        ForPartners(ACTION_INTRO);
+                        break;
+                    case EVENT_SAY_DEMONSTRATE:
+                        Talk(SAY_KRANG_DEMONSTRATE);
+                        break;
+                    case EVENT_NOVICES_STAND:
+                        ForNovices([](Creature* novice) { novice->SetStandState(UNIT_STAND_STATE_STAND); });
+                        break;
+                    case EVENT_PARTNERS_TAUNT:
+                        ForPartners(ACTION_TAUNT);
+                        break;
+                    case EVENT_SAY_COMMENCE:
+                        Talk(SAY_KRANG_COMMENCE);
+                        break;
+                    case EVENT_NOVICES_CHEER:
+                        ForNovices([](Creature* novice) { novice->HandleEmoteCommand(EMOTE_ONESHOT_CHEER); });
+                        break;
+                    case EVENT_CHEER_LOOP:
+                        // TDB 3063 id 1 (phase 1, every 8 s): Set Data 3 3 on the novices -> each cheers after 0, 1.5, 3, 4.5
+                        // or 6 s (random action list 1072100-1072104)
+                        ForNovices([this](Creature* novice) { pendingCheers.emplace_back(novice->GetGUID(), urand(0, 4) * 1500); });
+                        events.ScheduleEvent(EVENT_CHEER_LOOP, 8000, GROUP_SHOW);
+                        break;
+                    case EVENT_FIGHT_TIMEOUT:
+                        EndShow(true);
+                        break;
+                    case EVENT_SAY_WELL_DONE:
+                        Talk(SAY_KRANG_WELL_DONE);
+                        break;
+                    case EVENT_SAY_BOW_EACH:
+                        Talk(SAY_KRANG_BOW_EACH);
+                        ForNovices([](Creature* novice) { novice->SetStandState(UNIT_STAND_STATE_SIT); });
+                        break;
+                    case EVENT_SAY_BOW_ME:
+                        Talk(SAY_KRANG_BOW_ME);
+                        break;
+                    case EVENT_KRANG_BOW:
+                        me->HandleEmoteCommand(EMOTE_ONESHOT_BOW);
+                        break;
+                    case EVENT_SAY_SIT:
+                        Talk(SAY_KRANG_SIT);
+                        EndShow(false);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+    private:
+        bool StartShow()
+        {
+            if (showRunning || me->isInCombat())
+                return false;
+
+            Creature* hulfnar = me->FindNearestCreature(NPC_HULFNAR_STONETOTEM, SEARCH_RANGE);
+            Creature* thontek = me->FindNearestCreature(NPC_THONTEK_RUMBLEHOOF, SEARCH_RANGE);
+            if (!hulfnar || !thontek || !hulfnar->AI()->GetData(DATA_READY) || !thontek->AI()->GetData(DATA_READY))
+                return false;
+
+            showRunning = true;
+            outro = false;
+            hulfnarGUID = hulfnar->GetGUID();
+            thontekGUID = thontek->GetGUID();
+
+            // TDB 306300: "Hulfnar! Thontek! Stand and address me.", +3 s the partners step out, +7 s "I want you both to
+            // demonstrate...", +2 s the novices stand, +4 s the partners taunt (and attack 16 s later), +10 s "Enough talk you
+            // two! Commence fighting!", +10 s the novices cheer, +8 s phase 1 (cheering every 8 s)
+            Talk(SAY_KRANG_ADDRESS);
+            events.ScheduleEvent(EVENT_CALL_PARTNERS, 3000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_SAY_DEMONSTRATE, 10000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_NOVICES_STAND, 12000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_PARTNERS_TAUNT, 16000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_SAY_COMMENCE, 26000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_NOVICES_CHEER, 36000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_CHEER_LOOP, 44000, GROUP_SHOW);
+            events.ScheduleEvent(EVENT_FIGHT_TIMEOUT, 32000 + 180000, GROUP_SHOW);
+            return true;
+        }
+
+        // Aborted: no more texts, the partners go home (or keep fighting a player), the novices sit down
+        void EndShow(bool aborted)
+        {
+            showRunning = false;
+            outro = false;
+            pendingCheers.clear();
+            events.CancelEventGroup(GROUP_SHOW);
+            if (!aborted)
+                return;
+
+            ForPartners(ACTION_ABORT);
+            ForNovices([](Creature* novice) { novice->SetStandState(UNIT_STAND_STATE_SIT); });
+        }
+
+        void ForPartners(int32 action)
+        {
+            for (ObjectGuid const guid : { hulfnarGUID, thontekGUID })
+                if (Creature* partner = guid.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*me, guid))
+                    if (partner->IsAlive())
+                        partner->AI()->DoAction(action);
+        }
+
+        template <typename F>
+        void ForNovices(F f)
+        {
+            std::list<Creature*> novices;
+            me->GetCreatureListWithEntryInGrid(novices, NPC_NOVICE_WARRIOR, 40.0f);
+            for (Creature* novice : novices)
+                if (novice->IsAlive() && !novice->isInCombat() && !novice->IsInEvadeMode())
+                    f(novice);
+        }
+
+        void UpdateCheers(uint32 diff)
+        {
+            for (auto itr = pendingCheers.begin(); itr != pendingCheers.end();)
+            {
+                if (itr->second > diff)
+                {
+                    itr->second -= diff;
+                    ++itr;
+                    continue;
+                }
+                if (Creature* novice = ObjectAccessor::GetCreature(*me, itr->first))
+                    if (novice->IsAlive() && !novice->isInCombat())
+                        novice->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+                itr = pendingCheers.erase(itr);
+            }
+        }
+
+        EventMap events;
+        ObjectGuid hulfnarGUID;
+        ObjectGuid thontekGUID;
+        std::list<std::pair<ObjectGuid, uint32>> pendingCheers;
+        bool showRunning;
+        bool outro;
+    };
+}
+
+/*######
 # K2 block end
 ######*/
 
@@ -1451,4 +2208,6 @@ void AddSC_mulgore()
     // K2
     RegisterCreatureAI(npc_kyle_frenzied);
     RegisterCreatureAI(npc_agitated_earth_spirit);
+    new GenericCreatureScript<KrangSparring::npc_krang_stonehoof>("npc_krang_stonehoof");
+    new GenericCreatureScript<KrangSparring::npc_krang_sparring_partner>("npc_krang_sparring_partner");
 }
