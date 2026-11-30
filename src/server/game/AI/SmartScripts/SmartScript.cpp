@@ -396,6 +396,19 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                                 }
                             }
                         }
+                        else if (q->HasFlag(QUEST_FLAGS_AUTO_ACCEPT) && !q->IsAutoAccept())
+                        {
+                            // An auto-accept quest on a realm with Quests.IgnoreAutoAccept: players accept every quest
+                            // themselves, so offer it from the player instead of putting it in the log unseen (as
+                            // EffectQuestStart does); the popup id lets the accept pass as a quest offered by oneself
+                            if (player->CanTakeQuest(q, false))
+                            {
+                                player->SetPopupQuestId(q->GetQuestId());
+                                player->PlayerTalkClass->SendQuestGiverQuestDetails(q, player->GetGUID(), true, false);
+                                TC_LOG_DEBUG("scripts.ai", "SmartScript::ProcessAction:: SMART_ACTION_OFFER_QUEST: Player %s - offering auto-accept quest %u (auto-accept ignored)",
+                                    player->GetGUID().ToString().c_str(), e.action.questOffer.questID);
+                            }
+                        }
                         else
                         {
                             bool const isNew = player->GetQuestStatus(q->GetQuestId()) == QUEST_STATUS_NONE;
