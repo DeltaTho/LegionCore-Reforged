@@ -23306,9 +23306,12 @@ bool Player::isAllowedToLoot(const Creature* creature)
 
     if(Loot* lootPesonal = GetPersonalLoot(creature->GetGUID()))
     {
-        if(lootPesonal->isLooted())
-            return false;
-        return true;
+        if (!lootPesonal->isLooted())
+            return true;
+        // The personal loot never holds quest items (Loot::AddItem leaves them to the creature's loot, which keeps them per
+        // player): an empty personal loot on a creature whose only drop is a quest item (the Stormpike Battle Master's
+        // Alliance Battle Plans) shut the body to the very player the item was for
+        return creature->loot.hasItemFor(this);
     }
 
     // TC_LOG_DEBUG("loot", "Player::isAllowedToLoot 2");
