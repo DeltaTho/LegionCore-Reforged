@@ -406,7 +406,7 @@ public:
         void HandleOnCast()
         {
             if (Unit* caster = GetCaster())
-                caster->GetMotionMaster()->MoveJump(1273.716f, 1039.498f, 434.867f, 20.0f, 15.0f, GetSpellInfo()->Id, 0.966f, 0); 
+                caster->GetMotionMaster()->MoveJump(Position(1273.716f, 1039.498f, 434.867f, 0.966f), 20.0f, 15.0f, GetSpellInfo()->Id, true); 
         }
 
         void Register() override

@@ -870,7 +870,7 @@ public:
                         float destdist = dist - 15.0f;
                         float x, y;
                         GetPositionWithDistInOrientation(me, destdist, ang, x, y);
-                        me->GetMotionMaster()->MoveJump(x, y, jikun->GetPositionZ() + 50.0f, 10.0f, 10.0f, 3);
+                        me->GetMotionMaster()->MoveJump(Position(x, y, jikun->GetPositionZ() + 50.0f), 10.0f, 10.0f, 3);
                     }
                     break;
                 case EVENT_ENTERCOMBAT:
@@ -890,19 +890,19 @@ public:
                     me->SetFacingTo(_ang);
                     float x, y;
                     GetPositionWithDistInOrientation(me, urand(20, 25), _ang, x, y);
-                    me->GetMotionMaster()->MoveJump(x, y, me->GetPositionZ(), 10.0f, 10.0f, 4);
+                    me->GetMotionMaster()->MoveJump(Position(x, y, me->GetPositionZ()), 10.0f, 10.0f, 4);
                 }
                 break;
                 case EVENT_MOVE_TO_DEST_POS:
                     if (Creature* jikun = me->GetCreature(*me, instance->GetGuidData(NPC_JI_KUN)))
-                        me->GetMotionMaster()->MoveJump(me->GetPositionX(), me->GetPositionY(), jikun->GetPositionZ() + 50.0f, 10.0f, 10.0f, 5);
+                        me->GetMotionMaster()->MoveJump(Position(me->GetPositionX(), me->GetPositionY(), jikun->GetPositionZ() + 50.0f), 10.0f, 10.0f, 5);
                     break;
                 //Fly mechanic: juvenile - lowest front nest
                 case EVENT_TAKEOFF_3:
                     if (Creature* jikun = me->GetCreature(*me, instance->GetGuidData(NPC_JI_KUN)))
                     {
                         me->SetFacingToObject(jikun);
-                        me->GetMotionMaster()->MoveJump(me->GetPositionX(), me->GetPositionY(), jikun->GetPositionZ() + 10.0f, 10.0f, 10.0f, 6);
+                        me->GetMotionMaster()->MoveJump(Position(me->GetPositionX(), me->GetPositionY(), jikun->GetPositionZ() + 10.0f), 10.0f, 10.0f, 6);
                     }
                     break;
                 case EVENT_MOVE_TO_DEST_POS_2:
@@ -913,7 +913,7 @@ public:
                         float destdist = dist - 15.0f;
                         float x, y;
                         GetPositionWithDistInOrientation(me, destdist, ang, x, y);
-                        me->GetMotionMaster()->MoveJump(x, y, jikun->GetPositionZ() + 50.0f, 10.0f, 10.0f, 7);
+                        me->GetMotionMaster()->MoveJump(Position(x, y, jikun->GetPositionZ() + 50.0f), 10.0f, 10.0f, 7);
                     }
                     break;
                 //Battle Spell
@@ -1052,7 +1052,7 @@ public:
                         float destdist = dist - 35.0f;
                         float x, y;
                         GetPositionWithDistInOrientation(me, destdist, ang, x, y);
-                        me->GetMotionMaster()->MoveJump(x, y, -30.86f, 20.0f, 20.0f, 2);
+                        me->GetMotionMaster()->MoveJump(Position(x, y, -30.86f), 20.0f, 20.0f, 2);
                     }
                 }
             }

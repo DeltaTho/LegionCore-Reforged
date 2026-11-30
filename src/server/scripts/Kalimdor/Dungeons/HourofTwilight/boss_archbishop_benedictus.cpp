@@ -291,7 +291,7 @@ class npc_archbishop_benedictus_purifying_light : public CreatureScript
                             float speedZ = 10.0f;
                             float dist = me->GetExactDist2d(pTarget->GetPositionX(), pTarget->GetPositionY());
                             float speedXY = dist * 10.0f / speedZ;
-                            me->GetMotionMaster()->MoveJump(pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ(), speedXY, speedZ, EVENT_JUMP_2);
+                            me->GetMotionMaster()->MoveJump(Position(pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ()), speedXY, speedZ, EVENT_JUMP_2);
                         }                   
                 }
                 else if (action == ACTION_TWILIGHT)
@@ -302,7 +302,7 @@ class npc_archbishop_benedictus_purifying_light : public CreatureScript
                             float speedZ = 10.0f;
                             float dist = me->GetExactDist2d(pTarget->GetPositionX(), pTarget->GetPositionY());
                             float speedXY = dist * 10.0f / speedZ;
-                            me->GetMotionMaster()->MoveJump(pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ(), speedXY, speedZ, EVENT_JUMP_2);
+                            me->GetMotionMaster()->MoveJump(Position(pTarget->GetPositionX(), pTarget->GetPositionY(), pTarget->GetPositionZ()), speedXY, speedZ, EVENT_JUMP_2);
                         } 
                 }
             }

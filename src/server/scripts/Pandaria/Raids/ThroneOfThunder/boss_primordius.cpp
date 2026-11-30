@@ -393,7 +393,7 @@ public:
                         else
                         {
                             me->GetMotionMaster()->Clear(false);
-                            me->GetMotionMaster()->MoveJump(primordius->GetPositionX(), primordius->GetPositionY(), me->GetPositionZ(), 2.0f, 0.0f, 5);
+                            me->GetMotionMaster()->MoveJump(Position(primordius->GetPositionX(), primordius->GetPositionY(), me->GetPositionZ()), 2.0f, 0.0f, 5);
                             events.RescheduleEvent(EVENT_MOVE_TO_PRIMORDIUS, 1000);
                         }
                     }
@@ -412,7 +412,7 @@ public:
                         else
                         {
                             me->GetMotionMaster()->Clear(false);
-                            me->GetMotionMaster()->MoveJump(primordius->GetPositionX(), primordius->GetPositionY(), me->GetPositionZ(), 1.0f, 0.0f, 5);
+                            me->GetMotionMaster()->MoveJump(Position(primordius->GetPositionX(), primordius->GetPositionY(), me->GetPositionZ()), 1.0f, 0.0f, 5);
                             events.RescheduleEvent(EVENT_MOVE_TO_PRIMORDIUS_VOLATILE, 1000);
                         }
                     }

@@ -68,7 +68,7 @@ struct npc_shadopan_ambusher : public ScriptedAI
         {
             inFight = true;
             me->RemoveAurasDueToSpell(SPELL_STEALTH_COSMETIC);
-            me->GetMotionMaster()->MoveJump(who->GetPositionX() + frand(-2.0f, 2.0f), who->GetPositionY() + frand(-2.0f, 2.0f), who->GetPositionZ(), 20.0f, 20.0f, 1);
+            me->GetMotionMaster()->MoveJump(Position(who->GetPositionX() + frand(-2.0f, 2.0f), who->GetPositionY() + frand(-2.0f, 2.0f), who->GetPositionZ()), 20.0f, 20.0f, 1);
         }
     }
 

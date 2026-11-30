@@ -793,7 +793,7 @@ public:
                                     GetTarget()->CastSpell(GetTarget(), SPELL_THUNDERING_THROW_STUN, true);
                                     go->SetGoState(GO_STATE_ACTIVE);
                                     uint8 num = GetFontNum(go->GetEntry());
-                                    GetTarget()->GetMotionMaster()->MoveJump(jumpdestpos[num].GetPositionX(), jumpdestpos[num].GetPositionY(), jumpdestpos[num].GetPositionZ(), 35.0f, 15.0f, 137161);
+                                    GetTarget()->GetMotionMaster()->MoveJump(jumpdestpos[num], 35.0f, 15.0f, 137161);
                                     jinrokh->SummonCreature(NPC_MOGU_FONT, fontspos[num].GetPositionX(), fontspos[num].GetPositionY(), fontspos[num].GetPositionZ(), fontspos[num].GetOrientation(), TEMPSUMMON_TIMED_DESPAWN, 50000);
                                     break;
                                 }

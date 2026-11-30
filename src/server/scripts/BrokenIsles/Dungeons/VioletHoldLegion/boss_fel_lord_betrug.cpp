@@ -138,7 +138,7 @@ public:
             if (action == 1)
             {
                 me->SetVisible(true);
-                me->GetMotionMaster()->MoveJump(saboFightPos.GetPositionX(), saboFightPos.GetPositionY(), saboFightPos.GetPositionZ(), 20.0f, 20.0f, 10);
+                me->GetMotionMaster()->MoveJump(saboFightPos, 20.0f, 20.0f, 10);
                 me->SetHomePosition(saboFightPos);
             }
 

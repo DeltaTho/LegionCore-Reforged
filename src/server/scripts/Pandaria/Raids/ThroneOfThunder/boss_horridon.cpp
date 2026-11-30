@@ -492,7 +492,7 @@ public:
         void DoAction(int32 const action)
         {
             if (action == ACTION_INTRO)
-                me->GetMotionMaster()->MoveJump(5433.32f, 5745.32f, 129.6066f, 25.0f, 25.0f, 0);
+                me->GetMotionMaster()->MoveJump(Position(5433.32f, 5745.32f, 129.6066f), 25.0f, 25.0f, 0);
         }
 
         void JustDied(Unit* /*killer*/)
@@ -895,26 +895,26 @@ public:
                     switch (data)
                     {
                     case 1:
-                        me->GetMotionMaster()->MoveJump(farrakdestpos[1].GetPositionX(), farrakdestpos[1].GetPositionY(), farrakdestpos[1].GetPositionZ(), 7.0f, 0.0f, 1);
+                        me->GetMotionMaster()->MoveJump(farrakdestpos[1], 7.0f, 0.0f, 1);
                         break;
                     case 2:
-                        me->GetMotionMaster()->MoveJump(farrakdestpos[2].GetPositionX(), farrakdestpos[2].GetPositionY(), farrakdestpos[2].GetPositionZ(), 7.0f, 0.0f, 2);
+                        me->GetMotionMaster()->MoveJump(farrakdestpos[2], 7.0f, 0.0f, 2);
                         break;
                     }
                     break;
                 case NPC_GURUBASHI_BLOODLORD:
                     if (!data)
-                        me->GetMotionMaster()->MoveJump(gurubashidestpos[0].GetPositionX(), gurubashidestpos[0].GetPositionY(), gurubashidestpos[0].GetPositionZ(), 7.0f, 0.0f, 0);
+                        me->GetMotionMaster()->MoveJump(gurubashidestpos[0], 7.0f, 0.0f, 0);
                     break;
                 case NPC_RISEN_DRAKKARI_CHAMPION:
                 case NPC_RISEN_DRAKKARI_WARRIOR:
                     switch (data)
                     {
                     case 1:
-                        me->GetMotionMaster()->MoveJump(drakkaridestpos[1].GetPositionX(), drakkaridestpos[1].GetPositionY(), drakkaridestpos[1].GetPositionZ(), 7.0f, 0.0f, 1);
+                        me->GetMotionMaster()->MoveJump(drakkaridestpos[1], 7.0f, 0.0f, 1);
                         break;
                     case 2:
-                        me->GetMotionMaster()->MoveJump(drakkaridestpos[2].GetPositionX(), drakkaridestpos[2].GetPositionY(), drakkaridestpos[2].GetPositionZ(), 7.0f, 0.0f, 2);
+                        me->GetMotionMaster()->MoveJump(drakkaridestpos[2], 7.0f, 0.0f, 2);
                         break;
                     }
                     break;
@@ -923,10 +923,10 @@ public:
                     switch (data)
                     {
                     case 1:
-                        me->GetMotionMaster()->MoveJump(amanidestpos[1].GetPositionX(), amanidestpos[1].GetPositionY(), amanidestpos[1].GetPositionZ(), 7.0f, 0.0f, 1);
+                        me->GetMotionMaster()->MoveJump(amanidestpos[1], 7.0f, 0.0f, 1);
                         break;
                     case 2:
-                        me->GetMotionMaster()->MoveJump(amanidestpos[2].GetPositionX(), amanidestpos[2].GetPositionY(), amanidestpos[2].GetPositionZ(), 7.0f, 0.0f, 1);
+                        me->GetMotionMaster()->MoveJump(amanidestpos[2], 7.0f, 0.0f, 1);
                         break;
                     }
                     break;

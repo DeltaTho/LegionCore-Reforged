@@ -1587,7 +1587,7 @@ public:
                             ang = durumu->GetAngle(me) + 0.5f; //right
                         durumu->GetNearPoint2D(x, y, disttodurumu, ang);
                         me->GetMotionMaster()->Clear(false);
-                        me->GetMotionMaster()->MoveJump(x, y, -2.433161f, 10.0f, 0.0f, 1);
+                        me->GetMotionMaster()->MoveJump(Position(x, y, -2.433161f), 10.0f, 0.0f, 1);
                     }
                     events.RescheduleEvent(EVENT_START_MOVE, 250);
                 }

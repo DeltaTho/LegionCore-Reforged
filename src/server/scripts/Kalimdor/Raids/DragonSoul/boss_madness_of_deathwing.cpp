@@ -1065,7 +1065,7 @@ class npc_dragon_soul_thrall_1 : public CreatureScript
                                 pAspect->AI()->Talk(SAY_KALECGOS_OUTRO);
                             break;
                         case EVENT_THRALL_JUMP:
-                            me->GetMotionMaster()->MoveJump(jumpThrallPos.GetPositionX(), jumpThrallPos.GetPositionY(), jumpThrallPos.GetPositionZ(), 30.0f, 10.0f, jumpThrallPos.GetOrientation());
+                            me->GetMotionMaster()->MoveJump(jumpThrallPos, 30.0f, 10.0f, EVENT_JUMP, true);
                             events.ScheduleEvent(EVENT_DS_CHARGING_1, 2500);
                             break;
                         case EVENT_DS_CHARGING_1:

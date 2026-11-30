@@ -235,7 +235,7 @@ public:
                             {
                                 num++;
                                 if (Creature* wt = me->SummonCreature(NPC_WHIRL_TURTLE, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), 0.0f))
-                                    wt->GetMotionMaster()->MoveJump((*itr)->GetPositionX(), (*itr)->GetPositionY(), me->GetPositionZ(), 8.0f, 0.0f, 2);
+                                    wt->GetMotionMaster()->MoveJump(Position((*itr)->GetPositionX(), (*itr)->GetPositionY(), me->GetPositionZ()), 8.0f, 0.0f, 2);
                                 if (num == 3)
                                     break;
                             }
@@ -311,7 +311,7 @@ public:
                     float x, y;
                     float ang = pl->GetOrientation();
                     GetPositionWithDistInOrientation(pl, 100.0f, ang, x, y);
-                    me->GetMotionMaster()->MoveJump(x, y, -61.2176f, 42.0f, 0.0f, 1);
+                    me->GetMotionMaster()->MoveJump(Position(x, y, -61.2176f), 42.0f, 0.0f, 1);
                     me->AddAura(SPELL_KICK_SHELL_I_AURA, me);
                 }
             }
@@ -364,7 +364,7 @@ public:
                 case EVENT_CHANGE_POSITION:
                     if (!me->HasAura(SPELL_SHELL_BLOCK))
                         if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true))
-                            me->GetMotionMaster()->MoveJump(target->GetPositionX(), target->GetPositionY(), me->GetPositionZ(), 8.0f, 0.0f, 2);
+                            me->GetMotionMaster()->MoveJump(Position(target->GetPositionX(), target->GetPositionY(), me->GetPositionZ()), 8.0f, 0.0f, 2);
                     break;
                 }
             }
