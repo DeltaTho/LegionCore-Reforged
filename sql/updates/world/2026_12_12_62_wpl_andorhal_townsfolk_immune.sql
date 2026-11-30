@@ -1,0 +1,15 @@
+-- Western Plaguelands, Andorhal: Horde players can no longer attack the bodies of Benjamin Henderson 47717, Alexis Torry 47719
+-- and Foreman Milos 47721 by the inn (nor the three living Alliance vendors at their stalls).
+-- Cause: world_legion has unit_flags 0 on the three templates. Their faction 1075 is hostile to the Horde, and the bodies
+-- (137463, 137458, 137462, phase 180) are shown to Horde players from Ace in the Hole on (2026_11_20_28/29). Their aura 31261
+-- Permanent Feign Death (Root) is only a dummy and a root (SpellEffect auras 4 and 26, no feign-death aura), so to the server
+-- they are living units, and Unit::_IsValidAttackTarget has no feign-death check anyway.
+-- Sources: MoP creature_template unit_flags 768 (IMMUNE_TO_PC | IMMUNE_TO_NPC) on all three; TDB 12.1 768 on 47717 and
+-- 768 | 0x20000000 on 47719/47721 (that extra bit is left out: MoP's value).
+-- Creatures don't reach them in this core today: the hostile NPCs nearby are in other phases (Lesser Val'kyr 45239 phase 272,
+-- Deathguards 44447 phase 192; WorldObject::InSamePhaseId needs a shared phase id), so IMMUNE_TO_NPC only restores the template.
+-- Every spawn and use: six spawns (bodies 137458/137462/137463 in phase 180, vendors 137495/137496/137497 in phase 185), all with
+-- per-spawn unit_flags 0 (the template's); no quest, condition, C++ or SmartAI targets them, and their only SmartAI (the bodies'
+-- guid rows that clear npcflags) does not touch unit_flags. Immune flags don't block gossip, vending or repairs.
+-- Overwrites: creature_template.unit_flags 0 -> 768 on 47717, 47719, 47721.
+UPDATE `creature_template` SET `unit_flags`=768 WHERE `entry` IN (47717,47719,47721);
