@@ -23,6 +23,8 @@
 #include "Player.h"
 #include "SmartAI.h"
 #include "SpellScript.h"
+#include <mutex>
+#include <set>
 
 /*######
 # npc_skorn_whitecloud
@@ -257,6 +259,102 @@ private:
     static int32 const SparringHealthPct = 85;
 };
 
+enum RiteOfTheWinds
+{
+    QUEST_RITE_OF_THE_WINDS     = 24215,
+    NPC_EAGLE_SPIRIT            = 36790
+};
+
+// The Eagle Spirit's last waypoint (Legion's waypoints 36790 point 6), 4.5 yd from Ahmo Thunderhorn (spawn 93439) in Bloodhoof,
+// facing him
+Position const EagleSpiritLanding = { -2337.18f, -395.682f, -8.1339f, 0.62f };
+
+static std::mutex EagleSpiritLock;
+static std::set<ObjectGuid> EagleSpiritSetDowns;    // logged out on an Eagle Spirit: set down at the next login
+
+// Rite of the Winds (24215): a logout (or a shutdown's) during the Eagle Spirit's flight from Fargaze Mesa to Bloodhoof.
+// WorldSession::LogoutPlayer saves the player before the vehicle exit, so the saved position is the passenger's spot in the air
+// (Legion's path runs at z 203-34 until its last point), and nothing at login puts a player who is not on a taxi back on the ground: he would
+// log in up there on foot and fall to his death. Ours (MoP, in the form of player_durotar_watershed_telescope):
+// decided at logout on the map thread, where the vehicle is known; applied with Relocate in OnLoadFromDB (world thread: only the
+// player and the set are touched), before the client is told where he is. A flight cut by a server stop or crash leaves no
+// record: at login, a player on map 1 within the flight's box (x -2960..-2320, y -560..-20: Dyami's mesa top to Bloodhoof and the
+// swing out to y -451, with a margin), with Rite of the Winds in the log, on foot (no vehicle, flight, mount, flying, fly or hover
+// aura), more than 4 yd above the ground or water under him, is set down at the landing. OnLogin runs on the world thread: the
+// check is queued on the player (Unit::AddDelayedEvent) and runs in Player::Update on the map thread.
+class player_mulgore_rite_of_the_winds : public PlayerScript
+{
+public:
+    player_mulgore_rite_of_the_winds() : PlayerScript("player_mulgore_rite_of_the_winds") { }
+
+    void OnLogout(Player* player) override
+    {
+        Unit* base = player->GetVehicleBase();
+        if (!base || base->GetTypeId() != TYPEID_UNIT || base->GetEntry() != NPC_EAGLE_SPIRIT || player->GetMapId() != 1)
+            return;
+
+        std::lock_guard<std::mutex> guard(EagleSpiritLock);
+        EagleSpiritSetDowns.insert(player->GetGUID());
+    }
+
+    void OnLoadFromDB(Player* player) override
+    {
+        bool recorded;
+        {
+            std::lock_guard<std::mutex> guard(EagleSpiritLock);
+            recorded = EagleSpiritSetDowns.erase(player->GetGUID()) != 0;
+        }
+
+        if (!recorded || player->GetMapId() != 1)
+            return;
+
+        TC_LOG_DEBUG("scripts", "player_mulgore_rite_of_the_winds: %s logged out on an Eagle Spirit at %.1f %.1f %.1f, setting them down in Bloodhoof",
+            player->GetName(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+        player->Relocate(EagleSpiritLanding.GetPositionX(), EagleSpiritLanding.GetPositionY(), EagleSpiritLanding.GetPositionZ(),
+            EagleSpiritLanding.GetOrientation());
+        player->SetFallInformation(0, EagleSpiritLanding.GetPositionZ());
+        // LoadFromDB stored the recall position at the saved spot
+        player->SaveRecallPosition();
+    }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->GetMapId() != 1)
+            return;
+
+        // A second later, once the player is in the world for the client too (a teleport during the loading screen is lost)
+        player->AddDelayedEvent(1000, [player]() -> void
+        {
+            if (!player->IsInWorld() || player->IsBeingTeleported() || !MayBeEagleLeftover(player))
+                return;
+
+            float const below = player->GetMap()->GetWaterOrGroundLevel(player->GetPhases(), player->GetPositionX(), player->GetPositionY(),
+                player->GetPositionZ());
+            if (player->GetPositionZ() - below <= 4.0f)
+                return;
+
+            TC_LOG_DEBUG("scripts", "player_mulgore_rite_of_the_winds: %s logged in over Mulgore at %.1f %.1f %.1f (ground %.1f), setting them down in Bloodhoof",
+                player->GetName(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(), below);
+            player->SetFallInformation(0, EagleSpiritLanding.GetPositionZ());
+            player->NearTeleportTo(EagleSpiritLanding);
+        });
+    }
+
+private:
+    static bool MayBeEagleLeftover(Player* player)
+    {
+        QuestStatus const status = player->GetQuestStatus(QUEST_RITE_OF_THE_WINDS);
+        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
+            return false;
+
+        return player->GetMapId() == 1 && player->GetPositionX() > -2960.0f && player->GetPositionX() < -2320.0f
+            && player->GetPositionY() > -560.0f && player->GetPositionY() < -20.0f
+            && !player->GetVehicle() && !player->isInFlight() && !player->IsMounted() && !player->IsFlying()
+            && !player->HasAuraType(SPELL_AURA_FLY) && !player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED)
+            && !player->HasAuraType(SPELL_AURA_HOVER);
+    }
+};
+
 /*######
 ## end of K1
 ######*/
@@ -269,5 +367,6 @@ void AddSC_mulgore()
     // K1 (Mulgore port)
     RegisterSpellScript(spell_mulgore_funeral_offering);
     RegisterCreatureAI(npc_camp_narache_sparring);
+    new player_mulgore_rite_of_the_winds();
     // end of K1
 }
