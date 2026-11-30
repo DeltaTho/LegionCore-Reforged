@@ -21,6 +21,7 @@
 #include "ScriptedGossip.h"
 // K1 (Mulgore port): Camp Narache events, War Dance, Rite of the Winds
 #include "Player.h"
+#include "SmartAI.h"
 #include "SpellScript.h"
 
 /*######
@@ -226,6 +227,36 @@ class spell_mulgore_funeral_offering : public SpellScript
     }
 };
 
+// 36942 Fledgling Brave, 36943 Bristleback Invader (Rite of Strength 14452, Camp Narache)
+// Sourced: TDB 12.1 creature_template_sparring 36942 85 / 36943 85: the braves and invaders brawl around Grull and never finish
+// each other; NPC damage stops at 85 % health, players' damage does not (36943 is the quest's kill objective through KillCredit
+// 2952). Both entries keep their SmartAI rows (Legion's 36942 ranged-fighter set + the TDB Shoot Gun row, 36943 = TDB): this AI
+// is SmartAI with a cap in DamageTaken. Not SET_INVINCIBILITY_HP_LEVEL: SmartAI::DamageTaken applies it to players too.
+// Damage arrives in the attacker's scale of the victim's health (Unit::DealDamage uses GetHealth(attacker)), so the cap is
+// computed in that scale.
+struct npc_camp_narache_sparring : public SmartAI
+{
+    explicit npc_camp_narache_sparring(Creature* creature) : SmartAI(creature) { }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageTaken(attacker, damage, dmgType);
+
+        if (!damage || !attacker || attacker == me || attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return;
+
+        uint64 const health = me->GetHealth(attacker);
+        uint64 const floor = me->CountPctFromMaxHealth(SparringHealthPct, attacker);
+        if (health <= floor)
+            damage = 0;
+        else if (damage > health - floor)
+            damage = uint32(health - floor);
+    }
+
+private:
+    static int32 const SparringHealthPct = 85;
+};
+
 /*######
 ## end of K1
 ######*/
@@ -237,5 +268,6 @@ void AddSC_mulgore()
 
     // K1 (Mulgore port)
     RegisterSpellScript(spell_mulgore_funeral_offering);
+    RegisterCreatureAI(npc_camp_narache_sparring);
     // end of K1
 }
