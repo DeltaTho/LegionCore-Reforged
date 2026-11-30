@@ -83,6 +83,7 @@ enum PurgationIsle
     // plain passenger seat the player can leave (CAN_ENTER_OR_EXIT). Orkus takes seat 0, the player seat 1.
     SEAT_ORKUS                                  = 0,
     SEAT_PLAYER                                 = 1,
+    VEHICLE_CROMUSH_CARRIES_BODY                = 4557,     // Carry Oculeth (Set Vehicle Id 201195): seat 16231 holds a body in the arms
 
     GOSSIP_MENU_ORKUS_SOUTHSHORE                = 12430,
     GOSSIP_OPTION_ORKUS_SHALLOW_WATER           = 1,
@@ -179,6 +180,7 @@ enum PurgationEvents
     EVENT_KASHA_ARRIVE,
     EVENT_KASHA_PERCH,
     EVENT_KASHA_PERCH_LAND,
+    EVENT_KASHA_TAKE_BODY,                                  // 41: she takes Orkus' body from Cromush for the roof
     EVENT_KASHA_ORKUS_TALK                      = 42,       // .. + 4
     EVENT_KASHA_ORKUS_DIES                      = 48,
     EVENT_KASHA_CROMUSH_TALK                    = 50,       // .. + 6
@@ -2329,8 +2331,10 @@ uint32 const HeroesFlightOverdueMs = 10000;
 
 // 48504 - Kasha
 // Called by Orkus once the player holds the plans (Summon Kasha 90278, personal, spell_target_position in the sky north-east of the
-// camp). She comes down beside the player and takes them up (seat 1), snatches Orkus out of the fight (seat 0) and flies to Tarren
-// Mill while he dies; there she sets the player and his body down before Cromush, and the player is credited. The credit is given
+// camp). She comes down beside the player and takes them up (seat 1), circles once over the fight and swoops down to snatch Orkus
+// out of it (seat 0), and flies to Tarren Mill while he dies; there she sets the player and his body down before Cromush, and the
+// player is credited. During Cromush's lines he walks to the body and lifts it in his arms (a vehicle for the moment); she takes it
+// from him and carries it up to the roof, where the perched Kasha holds it from then on (48576 with accessory 48575). The credit is given
 // directly: Quest Complete 28400 (90379) is aimed at her master, which a summon with no owner does not have here. Cromush's lines
 // follow (to the player only); she settles on the roof where the perched Kasha takes over when the player is given its detection
 // in Finish (the credit's spell_area gives it at the landing already: it is taken off again until then, so that the two never
@@ -2500,8 +2504,10 @@ struct npc_hillsbrad_kasha_heroes : public VehicleAI
                 case EVENT_KASHA_FETCH_ORKUS:
                     if (Creature* orkus = FindPrivateCreatureOf(player, NPC_ORKUS_HEROES, 150.0f))
                     {
+                        // She circles once over the fight, "watching as Orkus' health drops, but flies around and picks him up
+                        // before he dies" (warcraft.wiki.gg), then swoops down onto him (he cannot die before: DamageTaken)
                         _orkusGUID = orkus->GetGUID();
-                        me->GetMotionMaster()->MovePoint(POINT_KASHA_ABOVE_ORKUS, orkus->GetPositionX(), orkus->GetPositionY(), orkus->GetPositionZ() + 5.0f, false);
+                        FlySmooth(me, POINT_KASHA_ABOVE_ORKUS, CircleOverOrkus(orkus));
                     }
                     else
                         _events.ScheduleEvent(EVENT_KASHA_TAKE_OFF, 1s);
@@ -2604,8 +2610,9 @@ struct npc_hillsbrad_kasha_heroes : public VehicleAI
                     // still has to settle on that roof spot: she shows there only from Finish on, as on MoP
                     player->RemoveAurasDueToSpell(SPELL_DETECT_QUEST_INVIS_ZONE_5);
                     ScheduleGravityRestore(player);
+                    // She waits by the body: Cromush lifts it during his lines, and she takes it from him for the roof
+                    // (EVENT_KASHA_TAKE_BODY, then EVENT_KASHA_PERCH)
                     _events.ScheduleEvent(EVENT_KASHA_CROMUSH_TALK, 2s);
-                    _events.ScheduleEvent(EVENT_KASHA_PERCH, 5s);
                     break;
                 case EVENT_KASHA_PERCH:
                 {
@@ -2620,6 +2627,19 @@ struct npc_hillsbrad_kasha_heroes : public VehicleAI
                 case EVENT_KASHA_PERCH_LAND:
                     me->GetMotionMaster()->MoveLand(POINT_KASHA_PERCH, HeroesKashaPerchPos);
                     break;
+                case EVENT_KASHA_TAKE_BODY:
+                    // From Cromush's arms (or from the ground, if he could not lift it) into her claws, and up onto the roof,
+                    // where the perched Kasha 48576 holds it from Finish on (vehicle 1337, accessory 48575)
+                    if (Creature* orkus = ObjectAccessor::GetCreature(*me, _orkusGUID))
+                    {
+                        if (orkus->GetVehicle())
+                            orkus->ExitVehicle();
+                        orkus->EnterVehicle(me, SEAT_ORKUS);
+                        SetLifeless(orkus);
+                    }
+                    ReleaseCromush();
+                    _events.ScheduleEvent(EVENT_KASHA_PERCH, 2s);
+                    break;
                 case EVENT_KASHA_CROMUSH_TALK:
                 case EVENT_KASHA_CROMUSH_TALK + 1:
                 case EVENT_KASHA_CROMUSH_TALK + 2:
@@ -2631,8 +2651,17 @@ struct npc_hillsbrad_kasha_heroes : public VehicleAI
                     // To the player only: a line of a world NPC said normally would reach everyone at Tarren Mill
                     static uint32 const pausesMs[] = { 4000, 4000, 4000, 4000, 7000, 8000, 8000 };
                     uint32 line = eventId - EVENT_KASHA_CROMUSH_TALK;
-                    if (Creature* cromush = me->FindNearestCreature(NPC_HIGH_WARLORD_CROMUSH, 40.0f))
+                    Creature* cromush = me->FindNearestCreature(NPC_HIGH_WARLORD_CROMUSH, 40.0f);
+                    // "He... He died to get this here?": he goes to the body; "%s lifts Orkus' lifeless body up.": he does
+                    if (cromush && line == 2)
+                        CromushToBody(cromush);
+                    else if (cromush && line == 3)
+                        CromushLiftsBody(cromush);
+                    if (cromush)
                         TalkToPlayer(cromush, uint8(TALK_CROMUSH_WHAT_HAPPENED + line), player);
+                    // After "Do not mourn Orkus...", Kasha takes the body from him
+                    if (line == 4)
+                        _events.ScheduleEvent(EVENT_KASHA_TAKE_BODY, 3s);
                     if (line == 6)
                         _events.ScheduleEvent(EVENT_KASHA_FINISH, Milliseconds(pausesMs[line]));
                     else
@@ -2738,7 +2767,6 @@ private:
         }
 
         _events.ScheduleEvent(EVENT_KASHA_CROMUSH_TALK, 2s);
-        _events.ScheduleEvent(EVENT_KASHA_PERCH, 5s);
     }
 
     // Orkus is dead: lying still, as Cromush finds him
@@ -2762,9 +2790,80 @@ private:
             player->RemoveAurasDueToSpell(SPELL_SUMMON_KASHA_HEROES);
             player->UpdateAreaDependentAuras(player->GetAreaId());
         }
+        ReleaseCromush();
         if (Creature* orkus = ObjectAccessor::GetCreature(*me, _orkusGUID))
             orkus->DespawnOrUnsummon();
         me->DespawnOrUnsummon();
+    }
+
+    // One loop around Orkus at 16 yd, 14 yd over him (and 10 or more over the ground under each point), starting on her side of
+    // him, and down to 5 yd over him for the grab
+    std::vector<Position> CircleOverOrkus(Creature* orkus) const
+    {
+        float const radius = 16.0f;
+        float const start = orkus->GetAngle(me);
+        std::vector<Position> path;
+        path.push_back(me->GetPosition());
+        for (uint8 i = 0; i <= 8; ++i)
+        {
+            float const angle = Position::NormalizeOrientation(start + float(i) * float(M_PI) / 4.0f);
+            float const x = orkus->GetPositionX() + radius * std::cos(angle);
+            float const y = orkus->GetPositionY() + radius * std::sin(angle);
+            float const z = std::max(orkus->GetPositionZ() + 14.0f, GroundZ(me, x, y, orkus->GetPositionZ()) + 10.0f);
+            path.push_back({ x, y, z, 0.0f });
+        }
+        path.push_back({ orkus->GetPositionX(), orkus->GetPositionY(), orkus->GetPositionZ() + 5.0f, 0.0f });
+        return path;
+    }
+
+    // High Warlord Cromush (a world NPC: only one player's scene at a time can borrow him) walks up to Orkus' body
+    void CromushToBody(Creature* cromush)
+    {
+        Creature* orkus = ObjectAccessor::GetCreature(*me, _orkusGUID);
+        if (!orkus || orkus->GetVehicle() || cromush->GetVehicleKit() || cromush->isInCombat())
+            return;
+
+        Position spot;
+        orkus->GetNearPoint2D(spot.m_positionX, spot.m_positionY, 1.5f, orkus->GetAngle(cromush));
+        spot.m_positionZ = GroundZ(cromush, spot.GetPositionX(), spot.GetPositionY(), orkus->GetPositionZ());
+        _cromushGUID = cromush->GetGUID();
+        cromush->SetWalk(true);
+        cromush->GetMotionMaster()->MovePoint(0, spot);
+    }
+
+    // ... and lifts it up in his arms: for the moment he is a vehicle, Carry Oculeth's (4557, seat 16231: a body carried in the
+    // arms, Legion's own carry pose, Set Vehicle Id 201195), which the clients around are told of (CreateVehicleKit)
+    void CromushLiftsBody(Creature* cromush)
+    {
+        Creature* orkus = ObjectAccessor::GetCreature(*me, _orkusGUID);
+        if (!orkus || orkus->GetVehicle() || cromush->GetGUID() != _cromushGUID || cromush->GetVehicleKit()
+            || cromush->GetExactDist2d(orkus) > 4.0f)
+            return;
+
+        cromush->StopMoving();
+        cromush->SetFacingToObject(orkus);
+        if (!cromush->CreateVehicleKit(VEHICLE_CROMUSH_CARRIES_BODY, NPC_HIGH_WARLORD_CROMUSH))
+            return;
+        _cromushCarries = true;
+        orkus->EnterVehicle(cromush, 0);
+        SetLifeless(orkus);
+    }
+
+    // Cromush is himself again: no vehicle (the body is off him by now), back to his spot
+    void ReleaseCromush()
+    {
+        if (_cromushGUID.IsEmpty())
+            return;
+
+        if (Creature* cromush = ObjectAccessor::GetCreature(*me, _cromushGUID))
+        {
+            if (_cromushCarries && cromush->GetVehicleKit())
+                cromush->RemoveVehicleKit();
+            if (cromush->IsAlive() && !cromush->isInCombat())
+                cromush->GetMotionMaster()->MoveTargetedHome();
+        }
+        _cromushGUID.Clear();
+        _cromushCarries = false;
     }
 
     // Cut short. Before the player was on board (she could not pick them up): only she goes, and Orkus calls another Kasha. Once
@@ -2824,6 +2923,8 @@ private:
     bool _gotOff = false;                       // the player got off on the way (EVENT_KASHA_GOT_OFF decides)
     bool _riderLeft = false;                    // the player is off her (PassengerBoarded)
     bool _hidePerch = false;                    // landed at Tarren Mill, Finish not yet: the perched Kasha's detection stays off
+    ObjectGuid _cromushGUID;                    // Cromush, while this scene has him at the body
+    bool _cromushCarries = false;               // this scene made him a vehicle (CromushLiftsBody)
     uint32 _gotOffMapId = 0;
     Position _gotOffAt;
 };
