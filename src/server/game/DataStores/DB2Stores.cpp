@@ -1032,7 +1032,7 @@ uint32 DB2Manager::LoadStores(std::string const& dataPath, uint32 defaultLocale)
     LOAD_DB2(sBroadcastTextStore);
     //LOAD_DB2(sCameraEffectStore);
     //LOAD_DB2(sCameraEffectEntryStore);
-    //LOAD_DB2(sCameraModeStore);
+    LOAD_DB2(sCameraModeStore);
     //LOAD_DB2(sCastableRaidBuffsStore);
     LOAD_DB2(sCelestialBodyStore);
     //LOAD_DB2(sCfg_CategoriesStore);
