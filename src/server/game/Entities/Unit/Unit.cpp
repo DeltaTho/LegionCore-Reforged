@@ -24658,6 +24658,10 @@ void Unit::_ExitVehicle(Position const* exitPosition)
 
     if (player)
     {
+        // A passenger who does not steer sends no movement while seated, so his last fall height is still the spot where he
+        // boarded: start it again where the exit puts him (TrinityCore resets it here too), or the landing after the exit
+        // counts a fall from the boarding height. Should he really fall from there (a flying vehicle), it is counted from here.
+        player->SetFallInformation(0, pos.GetPositionZ());
         player->ResummonPetTemporaryUnSummonedIfAny();
         player->SummonLastSummonedBattlePet();
     }
