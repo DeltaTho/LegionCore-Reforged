@@ -180,7 +180,9 @@ protected:
     // Moves the rider to another seat of the camera, whose CameraMode the client then uses. In Legion the change is
     // asynchronous: Unit::ChangeSeat takes the rider off the seat at once (PassengerBoarded apply false) and seats them
     // again on the next update of the player (VehicleJoinEvent, PassengerBoarded apply true); in between the rider has no
-    // vehicle at all. The camera treats that gap as no exit, for up to 3 s.
+    // vehicle at all. The camera treats that gap as no exit, for up to 3 s. The rider's gravity goes off first and stays off
+    // until Finish (HoldInAir, as MoP's AddPassenger did): with gravity on, the new seat's boarding spline is a ground spline,
+    // and the client put the rider and the seat's view down on the terrain under the camera.
     void ChangeRiderSeat(Player* player, int8 seatId);
 
     // An actor of the scene: a personal summon of the rider (only the rider sees it), passive, immune, without npc flags,
@@ -208,7 +210,7 @@ protected:
     // until the teleport came). Not rooted: rooting stops the exit's jump with a stop spline in the same tick. If the end
     // spell fails, the player is sent to its spot directly rather than dropped; if it could not complete the quest, the
     // quest is credited directly. Then the return hook, then the gravity back (ScheduleGravityRestore). A player who got out
-    // early is not held. Despawns the actors now and the camera 500 ms later.
+    // early is not held, unless a seat change already held them (ChangeRiderSeat). Despawns the actors now and the camera 500 ms later.
     void Finish();
 
     // Runs the hook once the end spell's teleport is over and the player is at its spot (within 10 yd). The teleport cast in
@@ -232,6 +234,7 @@ private:
     bool _done;
     bool _changingSeat;
     bool _riderLeft;
+    bool _heldInAir;    // the rider's gravity is off (ChangeRiderSeat) until Finish sets them down
 };
 
 // A passive actor of a scene: the camera moves and speaks for it. It never attacks and never notices anyone.

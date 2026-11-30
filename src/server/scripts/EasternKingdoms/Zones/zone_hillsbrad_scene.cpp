@@ -211,7 +211,7 @@ void ScheduleGravityRestore(Player* player)
 
 npc_hillsbrad_scene_camera::npc_hillsbrad_scene_camera(Creature* creature, uint32 questId, uint32 endSpellId, float speedRate) :
     VehicleAI(creature), _questId(questId), _endSpellId(endSpellId), _speedRate(speedRate), _boardTries(0), _seatChangeTimer(0),
-    _started(false), _done(false), _changingSeat(false), _riderLeft(false) { }
+    _started(false), _done(false), _changingSeat(false), _riderLeft(false), _heldInAir(false) { }
 
 void npc_hillsbrad_scene_camera::IsSummonedBy(Unit* summoner)
 {
@@ -425,6 +425,16 @@ void npc_hillsbrad_scene_camera::ChangeRiderSeat(Player* player, int8 seatId)
 {
     _changingSeat = true;
     _seatChangeTimer = 3000;
+
+    // The new seat's boarding spline (VehicleJoinEvent) is a ground spline unless the rider has gravity off: the camera seats
+    // have no VEHICLE_SEAT_FLAG_DISABLE_GRAVITY, and Legion does not turn it off for a rider otherwise (MoP's AddPassenger did,
+    // for every player not in a control seat). From a camera high over the ground, the client then put the rider, and the view
+    // that seat's CameraMode builds on the rider, down on the terrain under it (Stormpike Apocalypse, the three stops after a
+    // seat change; the first seat is boarded on the ground and was fine). Held in the air for the rest of the ride, as on MoP:
+    // Finish gives the gravity back once the player is set down.
+    HoldInAir(player);
+    _heldInAir = true;
+
     player->ChangeSeat(seatId);
 
     // Unit::ChangeSeat returned without taking the rider off (same seat, no such seat, seat taken): nothing to wait for
@@ -502,11 +512,16 @@ void npc_hillsbrad_scene_camera::Finish()
         bool const switching = !seated && _changingSeat;
         _changingSeat = false;
 
-        bool const hover = seated || switching;
+        // A rider who got out early after a seat change has gravity off too (ChangeRiderSeat): set down like a seated one
+        bool const hover = seated || switching || _heldInAir;
         if (seated)
             player->ExitVehicle();
         else if (switching)
             me->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE, _playerGUID);
+
+        // Vehicle::RemovePassenger casts Parachute on a rider with gravity off: the set-down below is no fall
+        if (_heldInAir)
+            player->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
 
         if (hover)
         {
