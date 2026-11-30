@@ -164,6 +164,8 @@ enum PurgationEvents
     EVENT_HEROES_CHECK_PLANS,
     EVENT_HEROES_CALL_KASHA,
     EVENT_HEROES_FOLLOW                         = 24,
+    EVENT_HEROES_OFFER,
+    EVENT_HEROES_SHOUT,
 
     // Kasha, Heroes of the Horde!
     EVENT_KASHA_APPROACH                        = 30,
@@ -1266,7 +1268,8 @@ PurgationActorSpawn const HeroesActorSpawns[] =
 // is turned in (and, as a plain summon of Kasha's, the Orkus who rides her there). Purgation Isle Summon Controller I (90130)
 // brings him with Summon Orkus (90132), which makes him the player's guardian (SummonProperties 3045: ally, without the personal
 // flag, so other players see him too). He ends The Road to Purgation and starts and ends They Will Never Expect This...; at that
-// turn-in he runs off and the event Orkus 48503 takes over. Wowhead comments: "he acts like a pet during this section", "Orkus
+// turn-in the event Orkus 48503 takes his place where he stands (SummonHeroesOrkus; a Wowhead comment has him run off and a new
+// one come, which looked like a stranger taking over). Wowhead comments: "he acts like a pet during this section", "Orkus
 // gives you a buff of 2500 health" (Commanding Shout 82061; when he casts it is ours: whenever the player is without it).
 // Legion has no OwnerAttackedBy: OwnerDamagedBy, and the owner's own target, start his fights.
 struct npc_hillsbrad_orkus_purgation_isle : public ScriptedAI
@@ -1369,6 +1372,9 @@ private:
 // up as soon as they are on Purgation Isle. If the Battle Master's body is gone before the player took the plans, or the player
 // goes too far, the event ends and he goes with his actors; the controller then brings a new Orkus, so the event can always be
 // started again. He cannot fall in the fight; Kasha takes him off the hill and he dies on the way to Tarren Mill.
+// Until the walk up starts he goes on as the companion did: he joins the player's fights (ours: defensive, the player's target or
+// attacker, never players) and keeps Commanding Shout on them, and goes back to his passive, immune event state after each fight.
+// He comes in the companion's place at the turn-in of They Will Never Expect This... and offers Heroes of the Horde! at once.
 // His lines go to his player only (TalkToPlayer): Legion's creature_text has no personal range.
 struct npc_hillsbrad_orkus_heroes : public ScriptedAI
 {
@@ -1390,9 +1396,20 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
         if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
         {
             me->SetWalk(false);
-            me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, float(M_PI / 2));
+            me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, _followAngle);
         }
         _events.ScheduleEvent(EVENT_HEROES_FOLLOW, 1s);
+        _events.ScheduleEvent(EVENT_HEROES_SHOUT, 2s);
+    }
+
+    // In the companion's place (SummonHeroesOrkus): he keeps the companion's spot beside the player, and his offer of Heroes of the
+    // Horde! follows the turn-in once the client knows him (the companion's quest window closes with the reward)
+    void TakeOver(Creature* companion)
+    {
+        _followAngle = companion->GetFollowAngle();
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+            me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, _followAngle);
+        _events.ScheduleEvent(EVENT_HEROES_OFFER, 1s);
     }
 
     void DoAction(int32 const action) override
@@ -1420,6 +1437,7 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
         // Kasha has him: the Stormpike are left behind
         _carried = true;
         _fighting = false;
+        _guarding = false;
         _events.Reset();
         me->CombatStop(true);
         me->SetReactState(REACT_PASSIVE);
@@ -1503,6 +1521,17 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
 
             switch (eventId)
             {
+                case EVENT_HEROES_OFFER:
+                    OfferHeroes(player);
+                    break;
+                case EVENT_HEROES_SHOUT:
+                    // The companion's buff (Commanding Shout), until the walk up starts
+                    if (_started)
+                        break;
+                    if (player->IsAlive() && !player->HasAura(SPELL_COMMANDING_SHOUT) && me->IsWithinDist(player, 20.0f))
+                        DoCast(me, SPELL_COMMANDING_SHOUT, true);
+                    _events.ScheduleEvent(EVENT_HEROES_SHOUT, 10s);
+                    break;
                 case EVENT_HEROES_FOLLOW:
                     if (_started)
                         break;
@@ -1511,6 +1540,7 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
                         // Back with the plans after an interrupted event: Kasha comes for the player
                         if (player->HasItemCount(ITEM_ALLIANCE_BATTLE_PLANS))
                         {
+                            StopGuarding(player, true);
                             _started = true;
                             me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
                             _events.ScheduleEvent(EVENT_HEROES_CALL_KASHA, 1s);
@@ -1598,6 +1628,11 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
                     me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
                     me->SetReactState(REACT_AGGRESSIVE);
                     _fighting = true;
+                    // The plans are the player's loot (a quest drop of his, creature_loot_template 48515): the player taps him now, as
+                    // before the killing blow below, so whatever kills him leaves the body lootable for the player (a kill by Orkus
+                    // alone has no player loot recipient and no player damage, and Unit::Kill then gives no loot)
+                    master->SetLootRecipient(player);
+                    master->LowerPlayerDamageReq(uint32(master->GetMaxHealth()));
                     AttackStart(master);
                     master->SetReactState(REACT_AGGRESSIVE);
                     if (master->IsAIEnabled)
@@ -1679,14 +1714,104 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
                 _events.ScheduleEvent(eventId + 1, Milliseconds(nextMs));
         }
 
-        if (_fighting && UpdateVictim())
-            DoMeleeAttackIfReady();
+        if (_fighting)
+        {
+            if (UpdateVictim())
+                DoMeleeAttackIfReady();
+        }
+        else if (!_started)
+            GuardPlayer(player);
     }
 
 private:
+    // The offer of Heroes of the Horde! right after the companion's turn-in, as a quest giver offers the next quest of a chain
+    void OfferHeroes(Player* player)
+    {
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_HEROES_OF_THE_HORDE);
+        if (!quest || _started || !player->IsAlive() || player->GetQuestStatus(QUEST_HEROES_OF_THE_HORDE) != QUEST_STATUS_NONE
+            || !player->CanTakeQuest(quest, false) || !me->IsWithinDist(player, 30.0f))
+            return;
+
+        player->PlayerTalkClass->SendQuestGiverQuestDetails(quest, me->GetGUID(), true, false);
+    }
+
+    // A foe of the player's he may fight: an NPC near the player, no player and nothing of a player's (IMMUNE_TO_PC stays on)
+    bool IsGuardTarget(Player* player, Unit* target) const
+    {
+        return target && target->IsAlive() && !target->GetCharmerOrOwnerPlayerOrPlayerItself()
+            && target->IsWithinDistInMap(player, 40.0f) && me->IsValidAttackTarget(target);
+    }
+
+    // The companion's way, until the walk up starts: the player's target, or whatever attacks the player. He cannot fall
+    // (DamageTaken), and after each fight he is back in his passive event state at the player's side.
+    void GuardPlayer(Player* player)
+    {
+        if (_guarding)
+        {
+            if (player->IsAlive() && !player->GetVehicle() && UpdateVictim())
+            {
+                Unit* victim = me->getVictim();
+                if (victim && victim->IsWithinDistInMap(player, 60.0f))
+                {
+                    DoMeleeAttackIfReady();
+                    return;
+                }
+            }
+            StopGuarding(player, true);
+            return;
+        }
+
+        if (!player->isInCombat() || !player->IsAlive() || player->GetVehicle())
+            return;
+
+        // IMMUNE_TO_NPC off for the search: IsValidAttackTarget refuses NPCs to a unit immune to them
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        Unit* target = player->getVictim();
+        if (!IsGuardTarget(player, target))
+        {
+            target = nullptr;
+            for (Unit* attacker : *player->getAttackers())
+            {
+                if (IsGuardTarget(player, attacker))
+                {
+                    target = attacker;
+                    break;
+                }
+            }
+        }
+
+        if (!target)
+        {
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            return;
+        }
+
+        _guarding = true;
+        me->SetReactState(REACT_DEFENSIVE);
+        AttackStart(target);
+    }
+
+    // Back to his event state (passive, immune to NPCs) and, unless the event moves him on, to the player's side
+    void StopGuarding(Player* player, bool follow)
+    {
+        if (!_guarding)
+            return;
+
+        _guarding = false;
+        me->CombatStop(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        if (follow && player)
+        {
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, _followAngle);
+        }
+    }
+
     // Up to his cover with the actors in place; the landed Kasha flies off to wait for his call (the player loses her detection)
     void StartWalk(Player* player)
     {
+        StopGuarding(player, false);
         _started = true;
         me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
         player->RemoveAurasDueToSpell(SPELL_DETECT_QUEST_INVIS_ZONE_4);
@@ -1775,6 +1900,8 @@ private:
     bool _fighting = false;
     bool _carried = false;
     bool _kashaCalled = false;
+    bool _guarding = false;
+    float _followAngle = float(M_PI / 2);
 };
 
 // 48515 - Stormpike Battle Master, 48508 - Vanndar Stormpike, 48507 - Captain Balinda Stonehearth, 48485 - Packleader Ivar
@@ -1807,7 +1934,10 @@ struct npc_hillsbrad_purgation_actor : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
     {
-        if (me->GetEntry() != NPC_STORMPIKE_BATTLE_MASTER && damage >= me->GetHealth())
+        // The Battle Master too: he falls only to Orkus' scripted blow (EVENT_HEROES_KILL_BATTLE_MASTER: Unit::Kill, which asks no
+        // DamageTaken, with the player as his loot recipient); the level-80 Orkus' melee killed him before it, with no loot for the
+        // player
+        if (damage >= me->GetHealth())
             damage = me->GetHealth() > 1 ? me->GetHealth() - 1 : 0;
     }
 
@@ -1857,8 +1987,9 @@ private:
 ######*/
 
 // 7.3.5 has two controllers, one per Orkus. Purgation Isle Summon Controller I (90130) keeps the companion 48470 with the player on
-// Purgation Isle until They Will Never Expect This... is turned in; then he runs off, and Purgation Isle Summon Controller II
-// (90206) brings the event Orkus 48503, who runs to the player, gives Heroes of the Horde! and leads the event (Wowhead comments on
+// Purgation Isle until They Will Never Expect This... is turned in; then Purgation Isle Summon Controller II
+// (90206) brings the event Orkus 48503 in the companion's place (or, later, running to the player), who gives Heroes of the Horde!
+// and leads the event (Wowhead comments on
 // 48470 and 28400; retail TDB 1210 has only 48503 as the starter of 28400). Neither controller has data in either TDB: the quest
 // bounds are spell_area's (2026_11_16_28) and ours. spell_area follows every quest status change in Legion (Player::SetQuestUpdate),
 // so the turn-in of 28397 swaps the controllers at once (MoP needed a QuestScript for it).
@@ -1925,10 +2056,20 @@ void SummonPurgationIsleOrkus(Player* player)
     player->CastSpell(player, SPELL_SUMMON_ORKUS_PURGATION_ISLE, true);
 }
 
-// The companion's leave when his controller goes: he turns away from the player and runs off (Wowhead comment on 48470: he "runs
-// off and disappears when They Will Never Expect This... is turned in"; the distance and the time are ours)
+void SummonHeroesOrkus(Player* player);
+bool WantsHeroesOrkus(Player* player);
+
+// The companion's leave when his controller goes. At the turn-in of They Will Never Expect This... the event Orkus takes his place
+// (SummonHeroesOrkus: spell_area applies Controller II before it removes Controller I, Player::SetQuestUpdate, so this is only the
+// fallback). Otherwise (the player leaves the isle, or the takeover could not be done) he turns away from the player and runs off
+// (Wowhead comment on 48470: he "runs off and disappears when They Will Never Expect This... is turned in"; the distance and the
+// time are ours).
 void SendPurgationIsleOrkusAway(Unit* owner)
 {
+    if (Player* player = owner->ToPlayer())
+        if (WantsHeroesOrkus(player))
+            SummonHeroesOrkus(player);
+
     std::list<Creature*> companions;
     owner->GetAllMinionsByEntry(companions, NPC_ORKUS_PURGATION_ISLE);
     for (Creature* orkus : companions)
@@ -2004,6 +2145,28 @@ void SummonHeroesOrkus(Player* player)
 
     if (found)
         return;
+
+    // At the turn-in of They Will Never Expect This... the companion is still with the player: the event Orkus comes in his spot,
+    // facing his way and on his side of the player, so the player sees one Orkus go on. The companion stays under him for a second
+    // (a summon of a player's is sent as CREATE_OBJECT2, Object::BuildCreateUpdateBlockForPlayer, which the client fades in [inferred])
+    // and then goes; he is passive and without quest flags meanwhile. A companion on his way out or far behind is not taken over.
+    if (Creature* companion = GetPurgationIsleOrkus(player))
+    {
+        if (companion->IsWithinDist(player, 100.0f) && !companion->GetVehicle())
+        {
+            Position pos = companion->GetPosition();
+            if (TempSummon* orkus = player->SummonCreature(NPC_ORKUS_HEROES, pos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID()))
+            {
+                if (npc_hillsbrad_orkus_heroes* ai = dynamic_cast<npc_hillsbrad_orkus_heroes*>(orkus->AI()))
+                    ai->TakeOver(companion);
+                companion->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+                companion->CombatStop(true);
+                companion->SetReactState(REACT_PASSIVE);
+                companion->ToTempSummon()->UnSummon(1 * IN_MILLISECONDS);
+                return;
+            }
+        }
+    }
 
     float x, y, z;
     player->GetNearPoint(player, x, y, z, 0.0f, 15.0f, player->GetOrientation() + float(M_PI));
