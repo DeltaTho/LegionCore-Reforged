@@ -23295,6 +23295,14 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
 
 bool Player::isAllowedToLoot(const Creature* creature)
 {
+    // TEMP loot debug (Stormpike Battle Master 48515)
+    bool const lootDebug = creature->GetEntry() == 48515;
+    if (lootDebug)
+        TC_LOG_DEBUG("loot", "isAllowedToLoot DBG %s: dead %u deathState %u dmgReq %u lootable %u pendingBind %u personal %p group %p hasRecipient %u",
+            creature->GetGUID().ToString().c_str(), uint32(creature->isDead()), uint32(const_cast<Creature*>(creature)->getDeathState()), creature->m_PlayerDamageReq,
+            uint32(creature->HasFlag(OBJECT_FIELD_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE)), uint32(HasPendingBind()),
+            (void*)GetPersonalLoot(creature->GetGUID()), (void*)GetGroup(), uint32(creature->hasLootRecipient()));
+
     if (!creature->isDead() || !creature->IsDamageEnoughForLootingAndReward())
         return false;
 
@@ -23306,6 +23314,9 @@ bool Player::isAllowedToLoot(const Creature* creature)
 
     if(Loot* lootPesonal = GetPersonalLoot(creature->GetGUID()))
     {
+        if (lootDebug)
+            TC_LOG_DEBUG("loot", "isAllowedToLoot DBG personal looted %u creatureLoot hasItemFor %u", uint32(lootPesonal->isLooted()),
+                uint32(const_cast<Creature*>(creature)->loot.hasItemFor(this)));
         if (!lootPesonal->isLooted())
             return true;
         // The personal loot never holds quest items (Loot::AddItem leaves them to the creature's loot, which keeps them per
