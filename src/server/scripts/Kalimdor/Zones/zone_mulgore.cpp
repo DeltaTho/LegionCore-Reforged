@@ -22,6 +22,9 @@
 // K1 (Mulgore port): Camp Narache events, War Dance, Rite of the Winds
 #include "Player.h"
 #include "SmartAI.h"
+#include "TemporarySummon.h"
+#include "ObjectAccessor.h"
+#include "Group.h"
 #include "SpellScript.h"
 #include <mutex>
 #include <set>
@@ -356,6 +359,686 @@ private:
 };
 
 /*######
+## War Dance (24540): Orno Grimtotem 36931, Baine Bloodhoof 37058, Grimtotem Ambusher 37062
+######*/
+
+// What the player should see (Wowhead 24540 comment 2010-11-24 [+40] with the full script, wiki "War Dance", Orno comments
+// 2010-11-26 [+8] and 2011-02-11 [+16]): Orno, a level 10 elite, is fought down to below 800 of his 990 health; he says "I've had
+// enough of this!", stops fighting and stands red but unattackable; Baine runs in: "So have I, Grimtotem."; Orno shouts "GET HIM!"
+// and two Grimtotem Ambushers spring up behind Baine and swing at him (players may kill them, but need not); Orno taunts ("You will
+// die in shame..."), Baine answers with his two voiced lines and war-stomps - the ambushers still standing are knocked back and
+// die - then charges Orno, knocking him back to 1 health; "This isn't over, Baine..." / "It is for you." and one blow kills Orno;
+// Baine's two closing lines, then he walks off and is gone. Alliance players see the same scene; Baine is red to them but cannot be
+// attacked. Broadcast texts 36893-36917 / 42893-42894 (creature_text 36931 groups 0-3, 37058 groups 0-5).
+// Sourced: the threshold (about 80 %), the line order and speakers, who fights whom, War Stomp killing the ambushers, the charge to
+// 1 hp, the final blow, Baine leaving, red but unattackable. Spells: War Stomp 69847 (SRC_AREA_ENTRY knock back; condition 13/1 ->
+// 37062 only), War Harness 69756; "Grimtotem Ambush!" 69827 / 69834 summon 37062 at Baine's back / back right (on Baine's template
+// spell list with Difficulties, never cast in the open world: the summons are made here at those spots).
+// Ours (MoP): every timing, Baine's entry point, where he stops (8 yd from Orno, wherever Orno gave up), the
+// ambushers' swings being emotes (an NPC entering combat loses IMMUNE_TO_PC in Unit::SetInCombatState, Unit.cpp ~15017), the charge
+// done as a charge move + knock back + 1 hp instead of Charge 69879 (it needs both units NPC-attackable and puts Baine in combat),
+// the 120 s failsafe, the credit (when Orno gives up, to every player on his threat list and his tapper, and their groups), Orno back
+// 60 s after his death.
+// Legion: health and damage are compared in the attacker's scale (Orno scales 4-20; Unit::DealDamage subtracts from
+// GetHealth(attacker)). The scene's actors are active objects while it plays (a cell beyond ~90 yd of every player stops updating).
+// Baine's kill of Orno also gives his tapper the kill's XP and loot (Unit::Kill rewards the loot recipient; any player damage is
+// enough in this core); the objective (count 1) was credited at the give-up.
+enum WarDance
+{
+    NPC_ORNO_GRIMTOTEM          = 36931,
+    NPC_WAR_DANCE_BAINE         = 37058,
+    NPC_GRIMTOTEM_AMBUSHER      = 37062,
+
+    SPELL_BLOODY_STRIKE         = 77558,
+    SPELL_WAR_HARNESS           = 69756,
+    SPELL_BAINE_WAR_STOMP       = 69847,
+
+    // creature_text groups (broadcast text ids)
+    SAY_ORNO_ENOUGH             = 0,        // 36893
+    SAY_ORNO_GET_HIM            = 1,        // 36896
+    SAY_ORNO_SHAME              = 2,        // 36899
+    SAY_ORNO_NOT_OVER           = 3,        // 36917
+
+    SAY_BAINE_SO_HAVE_I         = 0,        // 36894
+    SAY_BAINE_COWARDS_POISON    = 1,        // 36900
+    SAY_BAINE_WHAT_CHANCE       = 2,        // 36901
+    SAY_BAINE_IT_IS_FOR_YOU     = 3,        // 36916
+    SAY_BAINE_DONE_HERE         = 4,        // 42893
+    SAY_BAINE_MEET_AGAIN        = 5,        // 42894
+
+    POINT_BAINE_ARRIVE          = 1,
+    POINT_BAINE_CHARGE          = 2,
+    POINT_BAINE_STRIKE          = 3,
+    POINT_BAINE_LEAVE           = 4,
+    POINT_AMBUSHER_ENGAGE       = 1,
+
+    // Orno
+    EVENT_ORNO_BLOODY_STRIKE    = 1,
+    EVENT_ORNO_SUMMON_BAINE,
+    EVENT_ORNO_CHECK_BAINE,
+    EVENT_ORNO_SCENE_TIMEOUT,
+
+    // Baine
+    EVENT_BAINE_ARRIVE_FALLBACK = 1,
+    EVENT_BAINE_SO_HAVE_I,
+    EVENT_BAINE_GET_HIM,
+    EVENT_BAINE_SHAME,
+    EVENT_BAINE_COWARDS_POISON,
+    EVENT_BAINE_WHAT_CHANCE,
+    EVENT_BAINE_KILL_AMBUSHERS,
+    EVENT_BAINE_CHARGE,
+    EVENT_BAINE_CHARGE_HIT,
+    EVENT_BAINE_NOT_OVER,
+    EVENT_BAINE_IT_IS_FOR_YOU,
+    EVENT_BAINE_FINAL_BLOW,
+    EVENT_BAINE_DONE_HERE,
+    EVENT_BAINE_MEET_AGAIN,
+    EVENT_BAINE_LEAVE
+};
+
+uint32 const WarDanceSceneFlags = UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC;
+
+// Baine's arrival spot, on the path up from the pass 31 yd west of Orno's spawn (MoP's; on the terrain, extracted map 1: 52.96)
+Position const BaineEntryPoint = { -626.309f, 207.384f, 53.1094f, 5.6f };
+
+// Orno: an ordinary elite (Bloody Strike, TDB 4.4.2 / 12.1.0 SmartAI 36931 = Legion's row) until the threshold, then out of every
+// fight, passive, IMMUNE_TO_PC | IMMUNE_TO_NPC and without regeneration until Baine kills him; one scene at a time (the state is his)
+struct npc_orno_grimtotem : public ScriptedAI
+{
+    explicit npc_orno_grimtotem(Creature* creature) : ScriptedAI(creature), summons(creature) { }
+
+    void Reset() override
+    {
+        events.Reset();
+        summons.DespawnAll();
+        inScene = false;
+        scenePending = false;
+        baineGUID.Clear();
+        me->RemoveFlag(UNIT_FIELD_FLAGS, WarDanceSceneFlags);
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->setRegeneratingHealth(true);
+        if (madeActive)
+        {
+            me->setActive(false);
+            madeActive = false;
+        }
+        // Back 60 s after a death (ours): corpse 30 s (Baine's closing lines take about 15 s) + 30 s, instead of the spawn's 120 s
+        // plus the open world's 120 s corpse
+        me->SetCorpseDelay(30);
+        me->SetRespawnDelay(30);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        events.ScheduleEvent(EVENT_ORNO_BLOODY_STRIKE, urand(2000, 4500));
+    }
+
+    // Nothing but Baine's script ends him while he waits. A blow that kills him from above the threshold (a high-level player) is
+    // an ordinary kill and credits the objective through the kill itself
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (inScene || scenePending)
+        {
+            damage = 0;
+            return;
+        }
+
+        int64 const health = int64(me->GetHealth(attacker));
+        if (int64(damage) < health && health - int64(damage) < int64(me->CountPctFromMaxHealth(80, attacker)))
+            scenePending = true;    // the fight is stopped in the next UpdateAI, not inside Unit::DealDamage
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!inScene && !scenePending)
+            ScriptedAI::AttackStart(who);
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!inScene && !scenePending)
+            ScriptedAI::MoveInLineOfSight(who);
+    }
+
+    // During the scene Orno neither evades nor resets: he waits for Baine (EnterEvadeMode calls Reset in this core)
+    void EnterEvadeMode() override
+    {
+        if (inScene || scenePending)
+            return;
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        summons.Summon(summon);
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        summons.Despawn(summon);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        // Baine stays for his closing lines and leaves by himself
+        events.Reset();
+        inScene = false;
+        scenePending = false;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (scenePending)
+        {
+            StartScene();
+            return;
+        }
+
+        if (inScene)
+        {
+            UpdateScene(diff);
+            return;
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            if (eventId == EVENT_ORNO_BLOODY_STRIKE)
+            {
+                DoCastVictim(SPELL_BLOODY_STRIKE);
+                events.ScheduleEvent(EVENT_ORNO_BLOODY_STRIKE, urand(19000, 25000));
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void StartScene()
+    {
+        scenePending = false;
+        inScene = true;
+
+        CreditAttackers();
+
+        me->InterruptNonMeleeSpells(false);
+        me->RemoveAllAuras();               // the players' dots and snares; Orno has no addon auras
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, WarDanceSceneFlags);
+        me->setRegeneratingHealth(false);
+        if (!me->isActiveObject())
+        {
+            me->setActive(true);
+            madeActive = true;
+        }
+        LeaveFight();
+
+        Talk(SAY_ORNO_ENOUGH);
+
+        events.Reset();
+        events.ScheduleEvent(EVENT_ORNO_SUMMON_BAINE, 2500);
+        events.ScheduleEvent(EVENT_ORNO_SCENE_TIMEOUT, 120000);
+    }
+
+    // Credit when Orno gives up (the 2010 script: Baine finishes him "for you"): every player on his threat list or tapping him, and
+    // the members of their groups in this map at group reward distance of Orno (alive, or dead with the body not released), each
+    // credited directly with KilledMonsterCredit. Not Player::RewardPlayerAndGroupAtEvent: its TalkedToCreature credits the kill
+    // objective of a player who has the quest and then returns before the group loop (Player.cpp ~32245-32272), so his group
+    // members were never reached. A second credit for a player already credited does nothing (objective count 1)
+    void CreditAttackers()
+    {
+        std::set<Player*> attackers;
+        for (HostileReference* ref : me->getThreatManager().getThreatList())
+            if (Unit* victim = ref->getTarget())
+                if (Player* player = victim->GetCharmerOrOwnerPlayerOrPlayerItself())
+                    attackers.insert(player);
+
+        if (Player* tapper = me->GetLootRecipient())
+            attackers.insert(tapper);
+
+        std::set<Player*> credited;
+        for (Player* player : attackers)
+        {
+            if (!player->IsInWorld() || !player->IsInMap(me))
+                continue;
+
+            credited.insert(player);
+            if (Group* group = player->GetGroup())
+            {
+                Creature* orno = me;
+                group->ForEachMemberInMap(me->GetMap(), [orno, &credited](Player* member)
+                {
+                    if (member->IsInWorld() && member->IsAtGroupRewardDistance(orno) && (member->IsAlive() || !member->GetCorpse()))
+                        credited.insert(member);
+                });
+            }
+        }
+
+        for (Player* player : credited)
+            player->KilledMonsterCredit(NPC_ORNO_GRIMTOTEM, me->GetGUID());
+    }
+
+    // Out of every fight with nothing that could pull him back: no threat, no combat, no chase
+    void LeaveFight()
+    {
+        me->DeleteThreatList();
+        me->CombatStop(true);
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveIdle();
+            me->StopMoving();
+        }
+    }
+
+    void UpdateScene(uint32 diff)
+    {
+        // A missile or a dot already on its way can still start a fight (Spell::DoAllEffectOnTarget -> CombatStart), and entering
+        // combat drops IMMUNE_TO_PC (Unit::SetInCombatState): undo both at once
+        if (me->isInCombat() || me->getVictim())
+            LeaveFight();
+        if ((me->GetUInt32Value(UNIT_FIELD_FLAGS) & WarDanceSceneFlags) != WarDanceSceneFlags)
+            me->SetFlag(UNIT_FIELD_FLAGS, WarDanceSceneFlags);
+
+        events.Update(diff);
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_ORNO_SUMMON_BAINE:
+                {
+                    // From the pass; if Orno gave up far from his spot, 20 yd from him on that side
+                    Position pos = BaineEntryPoint;
+                    if (me->GetExactDist2d(&BaineEntryPoint) > 50.0f)
+                    {
+                        float x, y, z;
+                        me->GetNearPoint(me, x, y, z, 0.0f, 20.0f, me->GetAngle(&BaineEntryPoint));
+                        pos.Relocate(x, y, z);
+                    }
+                    pos.SetOrientation(pos.GetAngle(me));
+                    if (Creature* baine = me->SummonCreature(NPC_WAR_DANCE_BAINE, pos, TEMPSUMMON_TIMED_DESPAWN, 180000))
+                        baineGUID = baine->GetGUID();
+                    events.ScheduleEvent(EVENT_ORNO_CHECK_BAINE, 1000);
+                    break;
+                }
+                case EVENT_ORNO_CHECK_BAINE:
+                {
+                    Creature* baine = ObjectAccessor::GetCreature(*me, baineGUID);
+                    if (!baine || !baine->IsAlive())
+                    {
+                        Abort();
+                        return;
+                    }
+                    events.ScheduleEvent(EVENT_ORNO_CHECK_BAINE, 1000);
+                    break;
+                }
+                case EVENT_ORNO_SCENE_TIMEOUT:
+                    Abort();
+                    return;
+                default:
+                    break;
+            }
+        }
+    }
+
+    // Failsafe (ours): the scene could not finish. Orno goes away and comes back 60 s later at his spot, clean (Reset)
+    void Abort()
+    {
+        TC_LOG_DEBUG("scripts", "npc_orno_grimtotem: War Dance scene aborted (guid %u), despawning for a clean respawn", me->GetDBTableGUIDLow());
+        events.Reset();
+        summons.DespawnAll();
+        inScene = false;
+        me->DespawnOrUnsummon(0, Seconds(60));
+    }
+
+    EventMap events;
+    SummonList summons;
+    ObjectGuid baineGUID;
+    bool inScene = false;
+    bool scenePending = false;
+    bool madeActive = false;
+};
+
+// The scene's Baine: summoned by Orno, never fights (the fights are emotes and scripted moves), red to the Alliance as his faction
+// 104 says but IMMUNE_TO_PC and IMMUNE_TO_NPC throughout (template unit_flags 768, which Unit::ClearInCombat restores, and re-applied
+// every update), and he takes no damage. He runs the scene's timeline
+struct npc_war_dance_baine : public ScriptedAI
+{
+    explicit npc_war_dance_baine(Creature* creature) : ScriptedAI(creature), summons(creature) { }
+
+    void Reset() override { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_UNIT || summoner->GetEntry() != NPC_ORNO_GRIMTOTEM)
+            return;
+
+        ornoGUID = summoner->GetGUID();
+        entryPoint = me->GetPosition();
+        me->setActive(true);
+        me->SetReactState(REACT_PASSIVE);
+        KeepUntouchable();
+        DoCast(me, SPELL_WAR_HARNESS, true);
+
+        float x, y, z;
+        summoner->GetNearPoint(me, x, y, z, 0.0f, 8.0f, summoner->GetAngle(me));
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_BAINE_ARRIVE, x, y, z);
+        events.ScheduleEvent(EVENT_BAINE_ARRIVE_FALLBACK, 20000);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        damage = 0;
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        summons.Summon(summon);
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        summons.Despawn(summon);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != POINT_MOTION_TYPE)
+            return;
+
+        switch (pointId)
+        {
+            case POINT_BAINE_ARRIVE:
+                if (!arrived)
+                {
+                    arrived = true;
+                    events.CancelEvent(EVENT_BAINE_ARRIVE_FALLBACK);
+                    events.ScheduleEvent(EVENT_BAINE_SO_HAVE_I, 1);
+                }
+                break;
+            case POINT_BAINE_CHARGE:
+                events.RescheduleEvent(EVENT_BAINE_CHARGE_HIT, 1);
+                break;
+            case POINT_BAINE_STRIKE:
+                events.RescheduleEvent(EVENT_BAINE_FINAL_BLOW, 500);
+                break;
+            case POINT_BAINE_LEAVE:
+                me->DespawnOrUnsummon();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        KeepUntouchable();
+
+        if (ornoGUID.IsEmpty())
+            return;
+
+        // Until the final blow every step needs a living Orno; after it, only Baine's own lines and his leaving are left
+        Creature* orno = ObjectAccessor::GetCreature(*me, ornoGUID);
+        if (!ornoKilled && (!orno || !orno->IsAlive()))
+        {
+            // Orno's failsafe despawned him (or he is gone some other way): the scene is over
+            summons.DespawnAll();
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        events.Update(diff);
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            // After the final blow Orno may be gone (corpse removed); only the events below that need no Orno are left then
+            switch (eventId)
+            {
+                case EVENT_BAINE_ARRIVE_FALLBACK:
+                {
+                    // The run did not end (no path): put him in place, the facing in the teleport
+                    float x, y, z;
+                    orno->GetNearPoint(me, x, y, z, 0.0f, 8.0f, orno->GetAngle(me));
+                    me->GetMotionMaster()->Clear();
+                    me->StopMoving();
+                    Position const spot(x, y, z, 0.0f);
+                    me->NearTeleportTo(x, y, z, spot.GetAngle(orno));
+                    arrived = true;
+                    events.ScheduleEvent(EVENT_BAINE_SO_HAVE_I, 500);
+                    break;
+                }
+                case EVENT_BAINE_SO_HAVE_I:
+                    me->SetFacingToObject(orno);
+                    orno->SetFacingToObject(me);
+                    Talk(SAY_BAINE_SO_HAVE_I);
+                    events.ScheduleEvent(EVENT_BAINE_GET_HIM, 3000);
+                    break;
+                case EVENT_BAINE_GET_HIM:
+                    orno->AI()->Talk(SAY_ORNO_GET_HIM);
+                    SummonAmbusher(float(M_PI));                // 69827: the caster's back
+                    SummonAmbusher(float(M_PI) * 1.25f);        // 69834: the caster's back right
+                    events.ScheduleEvent(EVENT_BAINE_SHAME, 4000);
+                    break;
+                case EVENT_BAINE_SHAME:
+                    orno->AI()->Talk(SAY_ORNO_SHAME);
+                    events.ScheduleEvent(EVENT_BAINE_COWARDS_POISON, 4000);
+                    break;
+                case EVENT_BAINE_COWARDS_POISON:
+                    Talk(SAY_BAINE_COWARDS_POISON);
+                    events.ScheduleEvent(EVENT_BAINE_WHAT_CHANCE, 7000);
+                    break;
+                case EVENT_BAINE_WHAT_CHANCE:
+                    Talk(SAY_BAINE_WHAT_CHANCE);
+                    DoCast(me, SPELL_BAINE_WAR_STOMP, true);
+                    events.ScheduleEvent(EVENT_BAINE_KILL_AMBUSHERS, 1000);
+                    break;
+                case EVENT_BAINE_KILL_AMBUSHERS:
+                {
+                    // "Baine warstomps, killing any remaining Grimtotem Ambushers"
+                    GuidList ambushers = summons;
+                    for (ObjectGuid const& guid : ambushers)
+                        if (Creature* ambusher = ObjectAccessor::GetCreature(*me, guid))
+                            if (ambusher->IsAlive())
+                                me->Kill(ambusher);
+                    events.ScheduleEvent(EVENT_BAINE_CHARGE, 1500);
+                    break;
+                }
+                case EVENT_BAINE_CHARGE:
+                {
+                    float x, y, z;
+                    orno->GetNearPoint(me, x, y, z, 0.0f, 0.5f, orno->GetAngle(me));
+                    me->GetMotionMaster()->MoveCharge(x, y, z, SPEED_CHARGE, POINT_BAINE_CHARGE);
+                    events.ScheduleEvent(EVENT_BAINE_CHARGE_HIT, 3000);     // if the charge never lands
+                    break;
+                }
+                case EVENT_BAINE_CHARGE_HIT:
+                    // "charges into Orno, knocking him back, depleting his health to 1"
+                    if (chargeHit)
+                        break;
+                    chargeHit = true;
+                    me->SetFacingToObject(orno);
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    orno->SetHealth(1);
+                    orno->KnockbackFrom(me->GetPositionX(), me->GetPositionY(), 8.0f, 4.0f);
+                    events.ScheduleEvent(EVENT_BAINE_NOT_OVER, 2500);
+                    break;
+                case EVENT_BAINE_NOT_OVER:
+                    orno->AI()->Talk(SAY_ORNO_NOT_OVER);
+                    events.ScheduleEvent(EVENT_BAINE_IT_IS_FOR_YOU, 3000);
+                    break;
+                case EVENT_BAINE_IT_IS_FOR_YOU:
+                {
+                    Talk(SAY_BAINE_IT_IS_FOR_YOU);
+                    float x, y, z;
+                    orno->GetNearPoint(me, x, y, z, 0.0f, 0.5f, orno->GetAngle(me));
+                    me->SetWalk(true);
+                    me->GetMotionMaster()->MovePoint(POINT_BAINE_STRIKE, x, y, z);
+                    events.ScheduleEvent(EVENT_BAINE_FINAL_BLOW, 4000);     // if he never gets there
+                    break;
+                }
+                case EVENT_BAINE_FINAL_BLOW:
+                    if (ornoKilled)
+                        break;
+                    me->SetFacingToObject(orno);
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    ornoKilled = true;
+                    me->Kill(orno);
+                    events.ScheduleEvent(EVENT_BAINE_DONE_HERE, 4000);
+                    break;
+                case EVENT_BAINE_DONE_HERE:
+                    Talk(SAY_BAINE_DONE_HERE);
+                    events.ScheduleEvent(EVENT_BAINE_MEET_AGAIN, 6000);
+                    break;
+                case EVENT_BAINE_MEET_AGAIN:
+                    Talk(SAY_BAINE_MEET_AGAIN);
+                    events.ScheduleEvent(EVENT_BAINE_LEAVE, 5000);
+                    break;
+                case EVENT_BAINE_LEAVE:
+                    me->SetWalk(true);
+                    me->GetMotionMaster()->MovePoint(POINT_BAINE_LEAVE, entryPoint);
+                    me->DespawnOrUnsummon(30000);   // gone on arrival (MovementInform); this only covers a walk that never ends
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    void KeepUntouchable()
+    {
+        if ((me->GetUInt32Value(UNIT_FIELD_FLAGS) & WarDanceSceneFlags) != WarDanceSceneFlags)
+            me->SetFlag(UNIT_FIELD_FLAGS, WarDanceSceneFlags);
+        if (me->isInCombat())
+            me->CombatStop(true);
+    }
+
+    void SummonAmbusher(float relativeAngle)
+    {
+        Position pos = me->GetNearPosition(4.0f, relativeAngle);
+        me->UpdateAllowedPositionZ(pos.m_positionX, pos.m_positionY, pos.m_positionZ);
+        pos.SetOrientation(pos.GetAngle(me));
+        me->SummonCreature(NPC_GRIMTOTEM_AMBUSHER, pos, TEMPSUMMON_TIMED_DESPAWN, 60000);
+    }
+
+    EventMap events;
+    SummonList summons;
+    ObjectGuid ornoGUID;
+    Position entryPoint;
+    bool arrived = false;
+    bool chargeHit = false;
+    bool ornoKilled = false;
+};
+
+// Grimtotem Ambusher: summoned behind Baine, it runs to him and swings at him (emotes; Baine is immune to NPCs and never in combat).
+// Players may kill it for its loot (creature_loot_template 37062); attacked, it fights back. It does not pull passers-by, leaves when
+// Baine is gone and in any case despawns 60 s after the summon (corpse included), so none are left behind
+struct npc_grimtotem_ambusher : public ScriptedAI
+{
+    explicit npc_grimtotem_ambusher(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        swingTimer = urand(500, 1500);
+        moving = false;
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_UNIT || summoner->GetEntry() != NPC_WAR_DANCE_BAINE)
+            return;
+
+        baineGUID = summoner->GetGUID();
+        me->setActive(true);
+        me->SetReactState(REACT_DEFENSIVE);
+        me->SetNoCallAssistance(true);
+        MoveToBaine(summoner);
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (baineGUID.IsEmpty())
+            ScriptedAI::MoveInLineOfSight(who);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == POINT_MOTION_TYPE && pointId == POINT_AMBUSHER_ENGAGE)
+            moving = false;
+    }
+
+    void JustReachedHome() override
+    {
+        moving = false;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (baineGUID.IsEmpty() || me->IsInEvadeMode() || me->isInCombat())
+            return;
+
+        Creature* baine = ObjectAccessor::GetCreature(*me, baineGUID);
+        if (!baine || !baine->IsAlive())
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (moving)
+            return;
+
+        if (!me->IsWithinDist(baine, 4.0f))
+        {
+            MoveToBaine(baine);
+            return;
+        }
+
+        if (swingTimer <= diff)
+        {
+            me->SetFacingToObject(baine);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+            swingTimer = 2000;
+        }
+        else
+            swingTimer -= diff;
+    }
+
+private:
+    void MoveToBaine(Unit* baine)
+    {
+        float x, y, z;
+        baine->GetNearPoint(me, x, y, z, 0.0f, 0.5f, baine->GetAngle(me));
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_AMBUSHER_ENGAGE, x, y, z);
+        moving = true;
+    }
+
+    ObjectGuid baineGUID;
+    uint32 swingTimer = 1000;
+    bool moving = false;
+};
+
+/*######
 ## end of K1
 ######*/
 
@@ -368,5 +1051,8 @@ void AddSC_mulgore()
     RegisterSpellScript(spell_mulgore_funeral_offering);
     RegisterCreatureAI(npc_camp_narache_sparring);
     new player_mulgore_rite_of_the_winds();
+    RegisterCreatureAI(npc_orno_grimtotem);
+    RegisterCreatureAI(npc_war_dance_baine);
+    RegisterCreatureAI(npc_grimtotem_ambusher);
     // end of K1
 }
