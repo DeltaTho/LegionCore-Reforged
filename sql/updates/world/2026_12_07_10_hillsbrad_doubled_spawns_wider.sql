@@ -1,0 +1,13 @@
+-- Hillsbrad Foothills: 32 more creatures that stood twice on one spot now stand once.
+-- 2026_11_16_86 removed the later-layer copies (respawn 180 s, guids from 343967) that stood under 1 yd from an older-layer
+-- spawn (respawn 120 s, Spirit Healer 600 s) of the same entry and phase. These 32 stand 1.03-3.1 yd from their older twin,
+-- still close enough that players pull two as one: 18 Crushridge ogres (Warmongers, Maulers, Ogres, Mages, Enforcers), Targ,
+-- 2 Giant Yetis, 3 Forest Creepers, 5 Arcane Remnants, an Argus Shadow Mage, a Syndicate Wizard and the Spirit Healer.
+-- TDB 12.1 has one spawn at each of these spots, and it stands exactly where the older twin stands (0.0 yd); the later copy
+-- goes, the older one stays. This includes the two pairs _86 left at 1.03/1.05 yd (Enforcer 344225 / 131689, Argus Shadow
+-- Mage 344280 / 130817). Left as it is: Crushridge Warmonger 344209 / 131639 (1.03 yd), where TDB 12.1 has two spawns 1.5 yd
+-- apart. Checked on world_legion 2026-11-30: none of the 32 removed guids nor their kept twins has a creature_addon, pool,
+-- game_event, formation, linked_respawn, movement override, waypoint, guid-keyed smart_scripts (own or as a target or summon),
+-- condition or script-command row; all are MovementType 0 / spawndist 0; no src or sql file names them. Targ is not pooled.
+-- Zone 267 only.
+DELETE FROM `creature` WHERE `guid` IN (344203,344204,344208,344210,344212,344221,344242,344251,344252,344253,344255,344263,344273,344274,344240,344248,344224,344225,344232,344195,344198,344185,344191,344283,343967,343968,343974,343984,343990,344280,344291,343983) AND `id` IN (2251,2252,2254,2255,2256,2287,2318,2319,2350,2420,6491,45728) AND `spawntimesecs`=180;
