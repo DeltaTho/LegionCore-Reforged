@@ -1,0 +1,82 @@
+-- Hillsbrad Foothills: 34 creature entries fought melee only in Legion (no smart_scripts row; the 5 that carry AIName SmartAI
+-- had no rows to run). MoP (mop_world) gives them SmartAI combat casts: Southshore/Dreadguard/Blightguard Revenge and Shield
+-- Block, the Dun Garok Rifleman Shoot, Priest Smite/Heal, Risen Hillsbrad Eat Face and Disarm, Stormpike Battle Shout, the
+-- Captain Iceheart/Dreadguard Molina/Spiering Sunder Armor, Thunderclap, Charge and Commanding Shout, and so on. All event, action
+-- and target numbers used (0 UPDATE_IC, 2 HEALTH_PCT, 4 AGGRO, 6 DEATH, 7 EVADE, 9 RANGE, 11 RESPAWN, 74 FRIENDLY_HEALTH_PCT;
+-- action 11 CAST, 25 FLEE_FOR_ASSIST; targets 1 SELF, 2 VICTIM, 5 HOSTILE_RANDOM, 7 ACTION_INVOKER, 9 CREATURE_RANGE; cast flags
+-- 1/2/3/64) have the same names and numbers in both cores. All 47 spells exist in 7.3.5 with the same effect kinds; only damage
+-- scaling differs (and Enrage 18501 now gives +30% haste/speed aura instead of a damage aura). No ScriptName on any entry, no other
+-- smart_scripts row on them (entry or spawn guid). AIName is set to SmartAI only where ScriptName is empty.
+-- Left out: 41295 Ocean Crawler (also spawns in Wetlands and Arathi, other zones' lists), 6707 Fahrad (gossip cast only).
+
+UPDATE `creature_template` SET `AIName` = 'SmartAI' WHERE `entry` IN (2345,2346,2356,2386,2628,13217,13219,13841,14221,47010,47214,47484,47759,47789,47792,47793,47859,47861,47871,48158,48184,48268,48322,48482,48483,48484,48628,48878,48880,48924,49245,49249,49348,49349) AND `ScriptName` = '';
+DELETE FROM `smart_scripts` WHERE `source_type` = 0 AND `entryorguid` IN (2345,2346,2356,2386,2628,13217,13219,13841,14221,47010,47214,47484,47759,47789,47792,47793,47859,47861,47871,48158,48184,48268,48322,48482,48483,48484,48628,48878,48880,48924,49245,49249,49348,49349);
+INSERT INTO `smart_scripts` (`entryorguid`, `source_type`, `id`, `link`, `Difficulties`, `event_type`, `event_phase_mask`, `event_chance`, `event_flags`, `event_param1`, `event_param2`, `event_param3`, `event_param4`, `event_param5`, `action_type`, `action_param1`, `action_param2`, `action_param3`, `action_param4`, `action_param5`, `action_param6`, `target_type`, `target_param1`, `target_param2`, `target_param3`, `target_param4`, `target_x`, `target_y`, `target_z`, `target_o`, `comment`) VALUES
+(2345, 0, 0, 0, '', 0, 0, 100, 0, 0, 0, 2300, 3900, 0, 11, 6660, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Rifleman - In Combat CMC - Cast ''Shoot'''),
+(2345, 0, 1, 0, '', 0, 0, 100, 0, 12000, 18000, 30000, 30000, 0, 11, 6685, 1, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Rifleman - In Combat - Cast ''Piercing Shot'''),
+(2345, 0, 2, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Rifleman - Between 0-30% Health - Flee For Assist'),
+(2346, 0, 0, 0, '', 0, 0, 100, 0, 0, 0, 3400, 4800, 0, 11, 9734, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Priest - In Combat CMC - Cast ''Holy Smite'''),
+(2346, 0, 1, 0, '', 74, 0, 100, 0, 0, 40, 15000, 21000, 0, 11, 11642, 1, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Priest - On Friendly Between 0-40% Health - Cast ''Heal'''),
+(2346, 0, 2, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Dun Garok Priest - Between 0-30% Health - Flee For Assist'),
+(2356, 0, 0, 0, '', 0, 0, 100, 0, 2200, 2600, 7400, 8100, 0, 11, 31279, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Elder Gray Bear - In Combat - Cast ''Swipe'''),
+(2386, 0, 0, 0, '', 2, 0, 100, 1, 0, 15, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Alliance Guard - Southshore Guard - Between 0-15% Health - Flee For Assist (No Repeat)'),
+(2386, 0, 1, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 12170, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Alliance Guard - Cast Revenge'),
+(2386, 0, 2, 0, '', 2, 0, 100, 0, 0, 70, 15000, 15000, 0, 11, 12169, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Alliance Guard - Cast Shield Block at 70% HP'),
+(2628, 0, 0, 0, '', 2, 0, 100, 1, 0, 15, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Dalaran Worker - Between 0-15% Health - Flee For Assist'),
+(2628, 0, 1, 0, '', 0, 0, 100, 0, 5000, 6000, 15000, 19000, 0, 11, 33661, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dalaran Worker - Cast Crush Armor'),
+(13217, 0, 0, 0, '', 0, 0, 100, 0, 5000, 7000, 8000, 11000, 0, 11, 19642, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Thanthaldis Snowgleam - In Combat - Cast ''Cleave'' (Phase 1)'),
+(13217, 0, 1, 0, '', 0, 0, 100, 0, 3000, 5000, 5000, 7000, 0, 11, 19644, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Thanthaldis Snowgleam - In Combat - Cast ''Strike'' (Phase 1)'),
+(13219, 0, 0, 0, '', 0, 0, 80, 0, 1000, 1000, 7000, 7000, 0, 11, 45026, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Jorek Ironside - Jekyll Flandring - In Combat - Cast ''Heroic Strike'' (Phase 1)'),
+(13841, 0, 0, 0, '', 0, 0, 100, 0, 5000, 7000, 8000, 11000, 0, 11, 19130, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Lieutenant Haggerdin - In Combat - Cast ''Revenge'''),
+(13841, 0, 1, 0, '', 0, 0, 100, 0, 1000, 4000, 9000, 14000, 0, 11, 12169, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Lieutenant Haggerdin - In Combat - Cast ''Shield Block'''),
+(14221, 0, 0, 0, '', 2, 0, 100, 1, 0, 15, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Gravis Slipknot - Between 0-15% Health - Flee For Assist'),
+(14221, 0, 1, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 11, 18501, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Gravis Slipknot - Cast Enrage at 30% HP'),
+(47010, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 15000, 15000, 0, 11, 60903, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Indigos - Cast Arcane Breath'),
+(47010, 0, 1, 0, '', 2, 0, 100, 1, 0, 40, 0, 0, 0, 11, 86817, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Indigos - Cast Spell Ward at 40% HP'),
+(47214, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 12170, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard - Cast Revenge'),
+(47214, 0, 1, 0, '', 2, 0, 100, 0, 0, 70, 15000, 15000, 0, 11, 12169, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard - Cast Shield Block at 70% HP'),
+(47484, 0, 0, 0, '', 9, 0, 100, 0, 0, 35, 15000, 25000, 0, 11, 88533, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Yetimus the Yeti Lord - Cast Yetimus Jump on Close'),
+(47759, 0, 0, 0, '', 0, 0, 100, 0, 0, 0, 3400, 4700, 0, 11, 9532, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Muckgill - Cast Lightning Bolt'),
+(47789, 0, 0, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 11, 42745, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Clerk Horrace Whitesteed - Cast Enrage at 30% HP'),
+(47792, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 83019, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Blacksmith Verringtan - Cast Toxic Waste'),
+(47792, 0, 1, 0, '', 6, 0, 100, 1, 0, 0, 0, 0, 0, 11, 83021, 3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 'Blacksmith Verringtan - Cast Blight Bomb on Death'),
+(47793, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 95002, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'The Ray-Getz-Kalaba Monstrosity - Cast Belch'),
+(47859, 0, 0, 0, '', 0, 0, 100, 0, 7000, 8000, 15000, 19000, 0, 11, 6713, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Farmer - Cast Disarm'),
+(47859, 0, 1, 0, '', 2, 0, 100, 0, 0, 40, 22000, 25000, 0, 11, 89272, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Farmer - Cast Eat Face at 40% HP'),
+(47859, 0, 2, 0, '', 11, 0, 100, 1, 0, 0, 0, 0, 0, 11, 26047, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Farmer - Cast Birth on Spawn'),
+(47861, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 15000, 16000, 0, 11, 6016, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Peasant - Cast Pierce Armor'),
+(47861, 0, 1, 0, '', 2, 0, 100, 0, 0, 40, 22000, 25000, 0, 11, 89272, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Peasant - Cast Eat Face at 40% HP'),
+(47861, 0, 2, 0, '', 11, 0, 100, 1, 0, 0, 0, 0, 0, 11, 26047, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Risen Hillsbrad Peasant - Cast Birth on Spawn'),
+(47871, 0, 0, 0, '', 0, 0, 100, 0, 0, 0, 2300, 3900, 0, 11, 6660, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Sludge Guard - Cast Shoot'),
+(48158, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 12170, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Blightguard - Cast Revenge'),
+(48158, 0, 1, 0, '', 2, 0, 100, 0, 0, 70, 15000, 15000, 0, 11, 12169, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Blightguard - Cast Shield Block at 70% HP'),
+(48184, 0, 0, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 6268, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Hill Stag - Cast Rushing Charge on Aggro'),
+(48184, 0, 1, 0, '', 0, 0, 100, 0, 5000, 7000, 14000, 15000, 0, 11, 81087, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Hill Stag - Cast Puncture Wound'),
+(48268, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 15000, 19000, 0, 11, 3396, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Battle Creeper - Cast Corrosive Poison'),
+(48322, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 15000, 16000, 0, 11, 9459, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Chet the Slime-Breeder - Cast Corrosive Ooze'),
+(48322, 0, 1, 0, '', 0, 0, 100, 0, 0, 0, 3400, 4700, 0, 11, 31281, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Chet the Slime-Breeder - Cast Bloodbolt'),
+(48482, 0, 0, 0, '', 0, 0, 100, 0, 0, 0, 2300, 3900, 0, 11, 15495, 64, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Stormpike Mountaineer - Cast Explosive Shot'),
+(48483, 0, 0, 0, '', 9, 0, 100, 0, 0, 5, 15000, 25000, 0, 11, 15284, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Stormpike Ram Rider - Cast Cleave on Close'),
+(48483, 0, 1, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 16856, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Stormpike Ram Rider - Cast Mortal Strike'),
+(48484, 0, 0, 0, '', 11, 0, 100, 1, 0, 0, 0, 0, 0, 11, 86237, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Bloodfang Sentry - Cast Stalking on Spawn'),
+(48484, 0, 1, 0, '', 7, 0, 100, 1, 0, 0, 0, 0, 0, 11, 86237, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Bloodfang Sentry - Cast Stalking on Evade'),
+(48484, 0, 2, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 11, 63227, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Bloodfang Sentry - Cast Enrage at 30% HP'),
+(48484, 0, 3, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 79881, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Bloodfang Sentry - Cast Slam'),
+(48628, 0, 0, 0, '', 2, 0, 100, 1, 0, 30, 0, 0, 0, 11, 8599, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Ferocious Yeti - Cast Enrage at 30% HP'),
+(48878, 0, 0, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 32064, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Stormpike Soldier - Cast Battle Shout on Aggro'),
+(48880, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 10000, 13000, 0, 11, 11971, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Iceheart - Cast Sunder Armor'),
+(48880, 0, 1, 0, '', 0, 0, 100, 0, 8000, 8000, 18000, 22000, 0, 11, 8078, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Iceheart - Cast Thunderclap'),
+(48880, 0, 2, 0, '', 0, 0, 100, 0, 10000, 10000, 120000, 125000, 0, 11, 80983, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Iceheart - Cast Commanding Shout'),
+(48880, 0, 3, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 22120, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Iceheart - Cast Charge on Aggro'),
+(48924, 0, 0, 0, '', 0, 0, 100, 0, 5000, 8000, 12000, 15000, 0, 11, 79901, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Crudbeard - Cast Blood Plague'),
+(48924, 0, 1, 0, '', 0, 0, 100, 0, 4000, 7000, 10000, 18000, 0, 11, 79903, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Crudbeard - Cast Death Coil'),
+(48924, 0, 2, 0, '', 0, 0, 100, 0, 3000, 10000, 10000, 22000, 0, 11, 79902, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Captain Crudbeard - Cast Plague Strike'),
+(49245, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 12000, 14000, 0, 11, 3252, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Rampaging Owlbeast - Cast Shred'),
+(49249, 0, 0, 0, '', 0, 0, 100, 0, 8000, 8000, 18000, 25000, 0, 11, 15727, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Vicious Black Bear - Cast Demoralizing Roar'),
+(49249, 0, 1, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 87187, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Vicious Black Bear - Cast Feral Charge on Aggro'),
+(49348, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 10000, 13000, 0, 11, 11971, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Molina - Cast Sunder Armor'),
+(49348, 0, 1, 0, '', 0, 0, 100, 0, 8000, 8000, 18000, 22000, 0, 11, 8078, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Molina - Cast Thunderclap'),
+(49348, 0, 2, 0, '', 0, 0, 100, 0, 10000, 10000, 120000, 125000, 0, 11, 80983, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Molina - Cast Commanding Shout'),
+(49348, 0, 3, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 22120, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Molina - Cast Charge on Aggro'),
+(49349, 0, 0, 0, '', 0, 0, 100, 0, 5000, 5000, 10000, 13000, 0, 11, 11971, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Spiering - Cast Sunder Armor'),
+(49349, 0, 1, 0, '', 4, 0, 100, 1, 0, 0, 0, 0, 0, 11, 22120, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Dreadguard Spiering - Cast Charge on Aggro');
