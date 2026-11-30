@@ -23316,9 +23316,13 @@ bool Player::isAllowedToLoot(const Creature* creature)
 
     // TC_LOG_DEBUG("loot", "Player::isAllowedToLoot 2");
 
+    // Solo: Unit::GenerateLoot puts the player on the loot list only when their personal loot got something, and an empty personal
+    // loot is not kept (GetPersonalLoot above finds none). A creature whose only drop is a quest item for this player (the
+    // Stormpike Battle Master's Alliance Battle Plans, killed by Orkus with the player as its loot recipient) left them off the
+    // list, so its body never showed as lootable: the quest item waits in the creature's own loot, per player
     Group* thisGroup = GetGroup();
     if (!thisGroup)
-        return creature->HasInLootList(GetGUID());
+        return creature->HasInLootList(GetGUID()) || (creature->isTappedBy(this) && creature->loot.hasItemFor(this));
     if (thisGroup != creature->GetLootRecipientGroup())
         return false;
 
