@@ -1350,7 +1350,7 @@ class spell_gen_launch : public SpellScriptLoader
                     float dist = position->GetExactDist2d(player->GetPositionX(), player->GetPositionY());
                     float speedXY = dist;
 
-                    player->GetMotionMaster()->MoveJump(position->GetPositionX(), position->GetPositionY(), position->GetPositionZ(), speedXY, speedZ);
+                    player->GetMotionMaster()->MoveJump(Position(position->GetPositionX(), position->GetPositionY(), position->GetPositionZ()), speedXY, speedZ);
                 }
             }
 

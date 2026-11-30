@@ -1255,7 +1255,7 @@ class npc_kinetic_bomb : public CreatureScript
                     damage = 0;
                     me->SetFullHealth();
                     me->GetMotionMaster()->Clear(false);
-                    me->GetMotionMaster()->MoveJump(me->GetPositionX(), me->GetPositionY(), inair, 1, 1);
+                    me->GetMotionMaster()->MoveJump(Position(me->GetPositionX(), me->GetPositionY(), inair), 1, 1);
                 }
             }
             
@@ -1269,14 +1269,14 @@ class npc_kinetic_bomb : public CreatureScript
                     explose = true;
                     me->GetMotionMaster()->Clear(false);
                     DoCast(me, SPELL_KINETIC_BOMB_EXPLOSION, true);
-                    me->GetMotionMaster()->MoveJump(me->GetPositionX(), me->GetPositionY(), inair, 1, 1);
+                    me->GetMotionMaster()->MoveJump(Position(me->GetPositionX(), me->GetPositionY(), inair), 1, 1);
                 }
                 else if (z >= inair)
                 {
                     // In Air(Max point)
                     explose = false;
                     me->GetMotionMaster()->Clear(false);
-                    me->GetMotionMaster()->MoveJump(me->GetPositionX(), me->GetPositionY(), ground, 1, 1);
+                    me->GetMotionMaster()->MoveJump(Position(me->GetPositionX(), me->GetPositionY(), ground), 1, 1);
                 }
             }
 

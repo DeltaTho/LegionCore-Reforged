@@ -1862,10 +1862,10 @@ public:
             float speedZ = float(GetSpellInfo()->Effects[effIndex]->CalcValue() / 10);
             float speedXY = float(GetSpellInfo()->Effects[effIndex]->MiscValue / 10);
 
-            GetHitUnit()->GetMotionMaster()->MoveJump(
+            GetHitUnit()->GetMotionMaster()->MoveJump(Position(
                 GetCaster()->GetPositionX(),
                 GetCaster()->GetPositionY(),
-                GetCaster()->GetPositionZ(),
+                GetCaster()->GetPositionZ()),
                 speedXY, speedZ);
         }
 

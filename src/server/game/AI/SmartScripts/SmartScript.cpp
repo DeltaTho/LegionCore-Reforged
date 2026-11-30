@@ -2280,10 +2280,23 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
 
             me->GetMotionMaster()->Clear();
 
+            // Build the destination as a Position: MoveJump has no (x, y, z, speedXY, speedZ) overload, and five
+            // floats used to bind to MoveJump(Position, speedXY, speedZ, id, hasOrientation) through Position's
+            // implicit constructor - a jump to (x, 0, 0) with speedXY = y and speedZ = z.
+            // Speeds are yards per second, as in TrinityCore (no /10: that is the spell-effect convention).
+            Position dest;
             if (e.GetTargetType() == SMART_TARGET_ACTION_INVOKER)
-                me->GetMotionMaster()->MoveJump(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), static_cast<float>(e.action.jump.speedxy), static_cast<float>(e.action.jump.speedz));
+                dest.Relocate(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ());
             else
-                me->GetMotionMaster()->MoveJump(e.target.x, e.target.y, e.target.z, static_cast<float>(e.action.jump.speedxy), static_cast<float>(e.action.jump.speedz));
+            {
+                // A row without coordinates has nowhere to go; it used to be a no-op (speedXY 0), keep it one
+                // instead of sending the creature to the map origin.
+                if (!e.target.x && !e.target.y && !e.target.z)
+                    break;
+                dest.Relocate(e.target.x, e.target.y, e.target.z);
+            }
+
+            me->GetMotionMaster()->MoveJump(dest, static_cast<float>(e.action.jump.speedxy), static_cast<float>(e.action.jump.speedz));
             // TODO: Resume path when reached jump location
             break;
         }

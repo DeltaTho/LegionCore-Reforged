@@ -490,7 +490,7 @@ class spell_wailing_winds : public SpellScript
         {
             float dist = frand(10.0f, 30.0f);
             target->GetNearPoint2D(x, y, dist, angle);
-            target->GetMotionMaster()->MoveJump(x, y, FLOR_COORD_Z, SpeedXY, SpeedZ);
+            target->GetMotionMaster()->MoveJump(Position(x, y, FLOR_COORD_Z), SpeedXY, SpeedZ);
         }
     }
 
