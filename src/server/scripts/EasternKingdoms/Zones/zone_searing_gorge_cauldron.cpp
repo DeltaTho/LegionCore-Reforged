@@ -30,6 +30,7 @@
 #include "Player.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "zone_hillsbrad_scene.h"   // HoldInAir / ScheduleGravityRestore: the rider kept in the air across a seat change
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -225,6 +226,10 @@ struct npc_searing_gorge_flying_machine : public VehicleAI
             rider->SetFallInformation(0, ground.GetPositionZ());
             // Vehicle::RemovePassenger casts Parachute on a rider it thinks is flying; the exit spline puts him on the ground
             rider->RemoveAurasDueToSpell(VEHICLE_SPELL_PARACHUTE);
+
+            // Held in the air since a seat change (ChangeRiderSeat): gravity back once the exit has put him on the ground
+            if (_heldInAir)
+                ScheduleGravityRestore(rider);
         }
 
         // He is already being taken off (Unit::_ExitVehicle is on the stack): End must not exit him again
@@ -532,6 +537,15 @@ private:
 
         _seatWanted = seatId;
         _seatGrace = SeatChangeGrace;
+
+        // Both seats (8969 0x4010800b, 8970 0x6010880b) lack VEHICLE_SEAT_FLAG_DISABLE_GRAVITY, and Legion turns a rider's
+        // gravity off only for such a seat (MoP's AddPassenger did it for every non-control seat): with gravity on, the new
+        // seat's boarding spline (VehicleJoinEvent) is a ground spline, and the client puts the rider and his view down on the
+        // terrace ~17 yd under the hovering machine (as the Hillsbrad scene cameras, 5a110821). Held in the air for the rest
+        // of the flight; the exit gives the gravity back (PassengerBoarded, End)
+        HoldInAir(player);
+        _heldInAir = true;
+
         _changingSeat = true;
         player->ChangeSeat(seatId);
         _changingSeat = false;
@@ -562,8 +576,15 @@ private:
 
         if (!riderLeaving)
             if (Player* player = GetRider())
+            {
                 if (player->GetVehicleBase() == me)
                     player->ExitVehicle();
+                // Between the two halves of a seat change: no exit comes, so the gravity goes back here (RestoreGravity waits
+                // while he is on a vehicle; should the pending join seat him again, the machine's despawn takes him off
+                // through PassengerBoarded)
+                else if (_heldInAir)
+                    ScheduleGravityRestore(player);
+            }
 
         me->DespawnOrUnsummon(500);
     }
@@ -578,6 +599,7 @@ private:
     bool _started = false;
     bool _gunPhase = false;
     bool _changingSeat = false;
+    bool _heldInAir = false;    // gravity off since a seat change (ChangeRiderSeat), until he is taken off
     bool _done = false;
 };
 
