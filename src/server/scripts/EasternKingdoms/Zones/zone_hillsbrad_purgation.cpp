@@ -38,6 +38,7 @@
 #include "SpellAuras.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "TemporarySummon.h"
 #include "Vehicle.h"
 #include "CombatAI.h"
 #include "TemporarySummon.h"
@@ -1278,6 +1279,15 @@ struct npc_hillsbrad_orkus_purgation_isle : public ScriptedAI
         Player* player = summoner->ToPlayer();
         if (!player || !me->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
             return;
+
+        // The Kingslayer fights at level 80, as on Kasha's back and in Heroes of the Horde!: a guardian is built at its owner's
+        // level (Guardian::InitStats), so rebuild him for 80 and drop the owner's effective level InitStatsForLevel copies
+        if (Guardian* guardian = dynamic_cast<Guardian*>(me))
+        {
+            guardian->InitStatsForLevel(80);
+            guardian->SetEffectiveLevel(0);
+            guardian->SetFullHealth();
+        }
 
         // Guardians start aggressive (TemporarySummon.cpp) and get no follow until their first evade: set both here
         _ownerGUID = player->GetGUID();
