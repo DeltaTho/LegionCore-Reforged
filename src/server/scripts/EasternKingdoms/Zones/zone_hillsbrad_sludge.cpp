@@ -184,6 +184,12 @@ enum SludgeFieldsCompanions
 static uint32 const SludgeFieldsCompanionEntries[SLUDGE_FIELDS_COMPANION_COUNT] = { NPC_MASTER_APOTHECARY_LYDON, NPC_JOHNNY_AWESOME };
 static uint32 const SludgeFieldsCompanionSummonSpells[SLUDGE_FIELDS_COMPANION_COUNT] = { SPELL_SUMMON_LYDON, SPELL_SUMMON_JOHNNY };
 
+// Their follow spots, behind the player on the left (Lydon) and on the right (Johnny), 2.5 yd out (ours). Unit::SetMinion would
+// spread a player's guardians, but it returns before that for a minion with a summoner GUID (Unit.cpp: GetSummonedByGUID), which
+// these spell summons have, so both kept the default angle and distance and stood on one spot.
+static float const SludgeFieldsCompanionFollowAngles[SLUDGE_FIELDS_COMPANION_COUNT] = { float(M_PI * 3 / 4), float(M_PI * 5 / 4) };
+float const SludgeFieldsCompanionFollowDistance = 2.5f;
+
 // How far a companion may be left behind before it is replaced by one at the player's side (ours, as Silverpine's Battlefront)
 float const SludgeFieldsCompanionRange = 100.0f;
 
@@ -315,8 +321,10 @@ static void SummonSludgeFieldsCompanions(Player* player, AuraEffect* greeted)
         // themselves and the player instead (MoP: defensive on summon). Their SmartAI does not change it.
         companion->SetReactState(REACT_DEFENSIVE);
 
-        // The two summon spells share one destination: put the new one on its follow spot (Unit::SetMinion spreads the follow
-        // angles of the player's guardians)
+        companion->SetFollowAngle(SludgeFieldsCompanionFollowAngles[i]);
+        companion->SetFollowDistance(SludgeFieldsCompanionFollowDistance);
+
+        // The two summon spells share one destination: put the new one on its follow spot
         if (!companion->isInCombat())
         {
             float x, y, z;
