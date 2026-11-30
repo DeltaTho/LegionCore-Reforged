@@ -26,7 +26,7 @@ INSERT INTO `smart_scripts` (`entryorguid`, `source_type`, `id`, `link`, `Diffic
 (2628, 0, 1, 0, '', 0, 0, 100, 0, 5000, 6000, 15000, 19000, 0, 11, 33661, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Dalaran Worker - Cast Crush Armor'),
 (13217, 0, 0, 0, '', 0, 0, 100, 0, 5000, 7000, 8000, 11000, 0, 11, 19642, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Thanthaldis Snowgleam - In Combat - Cast ''Cleave'' (Phase 1)'),
 (13217, 0, 1, 0, '', 0, 0, 100, 0, 3000, 5000, 5000, 7000, 0, 11, 19644, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Thanthaldis Snowgleam - In Combat - Cast ''Strike'' (Phase 1)'),
-(13219, 0, 0, 0, '', 0, 0, 80, 0, 1000, 1000, 7000, 7000, 0, 11, 45026, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Jorek Ironside - Jekyll Flandring - In Combat - Cast ''Heroic Strike'' (Phase 1)'),
+(13219, 0, 0, 0, '', 0, 0, 80, 0, 1000, 1000, 7000, 7000, 0, 11, 45026, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Jorek Ironside - Jorek Ironside - In Combat - Cast ''Heroic Strike'' (Phase 1)'),
 (13841, 0, 0, 0, '', 0, 0, 100, 0, 5000, 7000, 8000, 11000, 0, 11, 19130, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Lieutenant Haggerdin - In Combat - Cast ''Revenge'''),
 (13841, 0, 1, 0, '', 0, 0, 100, 0, 1000, 4000, 9000, 14000, 0, 11, 12169, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 'Lieutenant Haggerdin - In Combat - Cast ''Shield Block'''),
 (14221, 0, 0, 0, '', 2, 0, 100, 1, 0, 15, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 'Gravis Slipknot - Between 0-15% Health - Flee For Assist'),
