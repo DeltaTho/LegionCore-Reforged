@@ -1451,6 +1451,12 @@ bool GameObject::ActivateToQuest(Player* target) const
             }
             break;
         }
+        // A quest herb or the like (GO_FLAG_INTERACT_COND) can be gathered by a player its loot has a quest item for, as a chest
+        // (TrinityCore master); without this case no player could ever click it
+        case GAMEOBJECT_TYPE_GATHERING_NODE:
+            if (LootTemplates_Gameobject.HaveQuestLootForPlayer(GetGOInfo()->GetLootId(), target))
+                return true;
+            break;
         case GAMEOBJECT_TYPE_GENERIC:
             if (GetGOInfo()->generic.questID == -1 || target->GetQuestStatus(GetGOInfo()->generic.questID) == QUEST_STATUS_INCOMPLETE)
                 return true;
@@ -3066,6 +3072,7 @@ void GameObject::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* t
                     case GAMEOBJECT_TYPE_CHEST:
                     case GAMEOBJECT_TYPE_GOOBER:
                     case GAMEOBJECT_TYPE_CAPTURE_POINT:
+                    case GAMEOBJECT_TYPE_GATHERING_NODE:
                         if (ActivateToQuest(target))
                             dynFlags |= GO_DYNFLAG_LO_ACTIVATE | GO_DYNFLAG_LO_SPARKLE;
                         else if (targetIsGM)

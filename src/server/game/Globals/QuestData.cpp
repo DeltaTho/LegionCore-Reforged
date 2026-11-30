@@ -1615,6 +1615,16 @@ void QuestDataStoreMgr::LoadGameObjectForQuests()
                 }
                 break;
             }
+            // quest herbs and the like: GameObject::ActivateToQuest opens them to a player their loot has a quest item for
+            case GAMEOBJECT_TYPE_GATHERING_NODE:
+            {
+                if (LootTemplates_Gameobject.HaveQuestLootFor(itr->second.GetLootId()))
+                {
+                    _gameObjectForQuestStore.insert(itr->second.entry);
+                    ++count;
+                }
+                break;
+            }
             case GAMEOBJECT_TYPE_GENERIC:
             {
                 if (itr->second.generic.questID > 0)            //quests objects
