@@ -1217,6 +1217,13 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
             victim->ToCreature()->LowerPlayerDamageReq(health < damage ?  health : damage);
     }
 
+    // Part of the evade mechanics, as in TrinityCore: a creature hurt in the last MAX_AGGRO_RESET_TIME seconds keeps
+    // a target that is beyond its threat radius from home (Creature::canCreatureAttack). DoTs and damage shields
+    // (Thorns, Retribution Aura) do not count, nor creatures a player owns.
+    if (victim->IsCreature() && victim != this && damagetype != DOT && !victim->GetOwnerGUID().IsPlayer()
+        && (!spellProto || !spellProto->HasAura(SPELL_AURA_DAMAGE_SHIELD)))
+        victim->SetLastDamagedTime(GameTime::GetGameTime() + MAX_AGGRO_RESET_TIME);
+
     if (health <= damage)
     {
         if (victim->IsPlayer() && victim != this)

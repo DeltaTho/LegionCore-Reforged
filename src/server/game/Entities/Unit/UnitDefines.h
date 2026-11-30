@@ -28,6 +28,7 @@ static float constexpr MELEE_RANGE = NOMINAL_MELEE_RANGE - MIN_MELEE_REACH * 2; 
 #define BASE_MINDAMAGE 1.0f
 #define BASE_MAXDAMAGE 2.0f
 #define BASE_ATTACK_TIME 2000
+#define MAX_AGGRO_RESET_TIME 10 // in seconds: how long a hurt creature ignores the threat radius from home
 
 
 // byte value (UNIT_FIELD_BYTES_1, 0) (cainfo->bytes1 & 0xFF)

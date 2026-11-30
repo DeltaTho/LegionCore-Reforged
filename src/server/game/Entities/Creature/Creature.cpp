@@ -3403,6 +3403,12 @@ bool Creature::canCreatureAttack(Unit const* victim, bool /*force*/) const
     if (sMapStore.LookupEntry(GetMapId())->IsDungeon())
         return true;
 
+    // No distance check to home while recently hurt or taunted, as in TrinityCore: a creature that knocks its target
+    // far away (Yetimus the Yeti Lord's Yetimus Smash throws a player some 50 yards) or is kited while being hit
+    // otherwise evaded at once, with the target more than the threat radius from where the fight began
+    if (!isWorldBoss() && (GetLastDamagedTime() > GameTime::GetGameTime() || HasAuraType(SPELL_AURA_MOD_TAUNT)))
+        return true;
+
     //Use AttackDistance in distance check if threat radius is lower. This prevents creature bounce in and out of combat every update tick.
     float dist = std::max(GetAttackDistance(victim), sWorld->getFloatConfig(CONFIG_THREAT_RADIUS)) + m_CombatDistance;
 
