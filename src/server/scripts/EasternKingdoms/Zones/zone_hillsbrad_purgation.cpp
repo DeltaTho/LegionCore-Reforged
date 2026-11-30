@@ -1365,7 +1365,7 @@ private:
 // them ("STOP! GET DOWN, $n!"), shows them the Battle Master and tells his plan, then waits for the player's word ("Tell me when
 // you are ready and we will go!", 48757; gossip 12440 "I'm ready, Orkus. Let's do this!"). Wowhead comments on 28400: "When you
 // reach the top of the Purgation Isle, it starts", "You have to talk to Orkus again to start the event". Where the walk starts is
-// ours. A player who says the word on the way up gets the old order: he goes up, tells the plan and attacks.
+// ours. The word is offered only then, once he is in position (the user's choice, 2026-11-29).
 // Then he kills the Stormpike Battle Master and holds the trio while the player loots the Alliance Battle Plans from the body, and
 // calls Kasha (Summon Kasha 90278, cast by the player), again every few seconds until she has the player. He watches for the plans
 // (their item spell's event is empty). A player who already holds the plans when he comes (after an interrupted event) is picked
@@ -1457,6 +1457,8 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
             || player->GetQuestStatus(QUEST_HEROES_OF_THE_HORDE) != QUEST_STATUS_INCOMPLETE || !player->IsAlive() || player->GetVehicle())
             return;
 
+        // The word only once he is in position at the camp's edge and has told his plan ("Tell me when you are ready", 48757);
+        // the option is not shown before that (sGossipHello), and a stale window from before is ignored here
         if (_waitingForWord)
         {
             _wordGiven = true;
@@ -1464,15 +1466,17 @@ struct npc_hillsbrad_orkus_heroes : public ScriptedAI
             me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
             _events.ScheduleEvent(EVENT_HEROES_TALK + 6, 1s);
         }
-        // The word on the way: only on Purgation Isle (the option's condition says the same); elsewhere he asks for it there
-        else if (!_started)
-        {
-            if (player->GetAreaId() != AREA_PURGATION_ISLE)
-                return;
+    }
 
-            _wordGiven = true;
-            StartWalk(player);
-        }
+    // Before he is in position the default menu (12440) would offer "I'm ready, Orkus. Let's do this!" to anyone with the quest on
+    // Purgation Isle (its conditions): replace that window with the same text and no option
+    void sGossipHello(Player* player) override
+    {
+        if (_waitingForWord)
+            return;
+
+        player->PlayerTalkClass->ClearMenus();
+        player->PlayerTalkClass->SendGossipMenu(player->GetGossipTextId(me), me->GetGUID());
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
