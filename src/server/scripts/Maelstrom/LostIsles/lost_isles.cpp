@@ -5150,6 +5150,238 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// C-L5b: Wild Mine Cart Ride (25184).
+// What the player sees: accepting the quest at the Mine Cart at the top of the track (39341) seats him in a mine cart with
+// his labor-mine followers (Greely, Ace, Izzy, Gobber) in the back seats; the cart rolls down the 13-point track over the
+// trestle to the lumber yard (about 360 yd, 45 s), and at the end of the line a blast throws him out next to Greely
+// while the followers stay behind. A lost ride (logout, death, teleport) leaves the quest open: talking to the Mine Cart
+// again starts a new one.
+// Sourced: the quest text ("jump in"), comment 2014-07-19 [+1] (blown out of the cart against the tarp at the end), DB2
+// 73746 "Wild Mine Cart Ride: Summon Mine Cart" (39329, SummonProperties 827 = vehicle, ride 73747 "Riding Mine Cart"),
+// Vehicle 688 (seat 7625 for the rider, 7626-7629 behind). Ours (as MoP): the track (MoP's script_waypoint 39329, point 0 =
+// TDB 12.1's Mine Cart spot), the follower seating, the re-ride on gossip, the end-of-line jump spot, 41505's blast.
+// Area check: every point and every yard between them lies in 4924 / 4951 (ADT area grid), inside AreaGroup 2533 of the
+// followers' summons, so nobody is unsummoned on the way.
+// ---------------------------------------------------------------------------------------------------------------------
+enum LostIslesMineCart
+{
+    LI_CART_NPC_VEHICLE                 = 39329, // Mine Cart (the ride, Vehicle 688)
+    LI_CART_NPC_EXPLOSION               = 41505, // Cauldron Trigger
+    LI_CART_NPC_RIDDEN_CREDIT           = 39335,
+    LI_CART_SPELL_SUMMON                = 73746, // Wild Mine Cart Ride: Summon Mine Cart
+    LI_CART_SPELL_RIDING                = 73747, // Riding Mine Cart (the summon's ride; its caster-side dummy shows it went through)
+    LI_CART_SPELL_EXPLOSION             = 93569, // Mechanism Explosion
+    LI_CART_SPELL_SMOKE                 = 71094, // It's A Town-In-A-Box: Dalaran ForgeArms SmokeFX
+    LI_CART_POINT_END                   = 12,
+    LI_CART_CREDIT_DELAY                = 1500,  // the blast is the mine phase's (16384): credit once he has landed
+};
+
+// the labor-mine followers (L5 B2): Greely, Ace, Izzy, Gobber, then the Resummon copies of the three
+static uint32 const LostIslesMineCartFollowerEntries[] = { 39199, 39198, 39200, 39201, 39203, 39204, 39205 };
+static Position const LostIslesMineCartLanding = { 2354.36f, 1943.21f, 24.0f, 0.0f };
+
+// Mine Cart 39341, the quest giver of 25184 at the top of the track (mask 16384)
+class npc_lost_isles_mine_cart : public CreatureScript
+{
+public:
+    npc_lost_isles_mine_cart() : CreatureScript("npc_lost_isles_mine_cart") { }
+
+    bool OnQuestAccept(Player* player, Creature* creature, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == LI_MINE_QUEST_WILD_MINE_CART_RIDE)
+            StartRide(player, creature);
+
+        return false;
+    }
+
+    // a ride lost on the track (logout, death, a teleport) leaves 25184 open: talking to the cart starts a new one (ours)
+    bool OnGossipHello(Player* player, Creature* creature) override
+    {
+        if (player->GetQuestStatus(LI_MINE_QUEST_WILD_MINE_CART_RIDE) != QUEST_STATUS_INCOMPLETE || !player->IsAlive() || player->GetVehicle())
+            return false;
+
+        player->CLOSE_GOSSIP_MENU();
+        StartRide(player, creature);
+        return true;
+    }
+
+private:
+    static void StartRide(Player* player, Creature* creature)
+    {
+        if (!player->IsAlive() || player->GetVehicle())
+            return;
+
+        // a cart left from an earlier ride of this player goes first
+        std::list<Creature*> carts;
+        creature->GetCreatureListWithEntryInGrid(carts, LI_CART_NPC_VEHICLE, 400.0f);
+        for (Creature* cart : carts)
+            if (TempSummon* summon = cart->ToTempSummon())
+                if (summon->GetSummonerGUID() == player->GetGUID())
+                    summon->DespawnOrUnsummon();
+
+        // the ride spell is refused to a mounted or shapeshifted player
+        player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        player->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+
+        // 73746 summons the cart at the Mine Cart (conditions 13: DEST_NEARBY_ENTRY 39341) and makes him cast the ride 73747
+        player->CastSpell(player, LI_CART_SPELL_SUMMON, true);
+        if (player->HasAura(LI_CART_SPELL_RIDING))
+            return;
+
+        TC_LOG_ERROR("scripts", "npc_lost_isles_mine_cart: spell %u did not seat player %s, summoning the cart by script", uint32(LI_CART_SPELL_SUMMON), player->GetGUID().ToString().c_str());
+        if (TempSummon* cart = player->SummonCreature(LI_CART_NPC_VEHICLE, creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(), creature->GetOrientation(), TEMPSUMMON_MANUAL_DESPAWN))
+            player->EnterVehicle(cart, 0);
+    }
+};
+
+// Mine Cart 39329, the ride (Vehicle 688), on script_waypoint 39329 (13 points)
+class npc_lost_isles_mine_cart_vehicle : public CreatureScript
+{
+public:
+    npc_lost_isles_mine_cart_vehicle() : CreatureScript("npc_lost_isles_mine_cart_vehicle") { }
+
+    struct npc_lost_isles_mine_cart_vehicleAI : public npc_escortAI
+    {
+        npc_lost_isles_mine_cart_vehicleAI(Creature* creature) : npc_escortAI(creature), _seatPending(false), _throwOut(false)
+        {
+            SetGeneratePath(false);     // the rails run over a trestle and through the rock: straight lines between points
+            SetDespawnAtEnd(false);     // WaypointReached(12) despawns it
+            // DespawnAtFar stays: a rider lost on the track (> 50 yd) takes the cart away within 1 s
+        }
+
+        // seat 7625 has CAN_CONTROL: boarding charms the cart to the rider; an empty OnCharmed keeps this AI
+        // (CreatureAI::OnCharmed would hand it to PossessedAI)
+        void OnCharmed(bool /*apply*/) override { }
+        void AttackStart(Unit* /*who*/) override { }
+        void MoveInLineOfSight(Unit* /*who*/) override { }
+        void EnterEvadeMode() override { }
+        void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override { damage = 0; }
+
+        void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+        {
+            if (Player* player = who->ToPlayer())
+            {
+                if (apply)
+                {
+                    if (!HasEscortState(STATE_ESCORT_ESCORTING))
+                    {
+                        _riderGuid = player->GetGUID();
+                        _seatPending = true;
+                        Start(false, true, player->GetGUID());
+                    }
+                }
+                else if (!_throwOut)
+                    me->DespawnOrUnsummon(1000);    // rider lost on the track (death, logout, teleport)
+                return;
+            }
+
+            // a follower leaving the cart is not needed any more (the lumber yard has its own Greely, Ace, Izzy, Gobber)
+            if (!apply && who->GetTypeId() == TYPEID_UNIT && who->ToCreature()->isSummon())
+                who->ToCreature()->DespawnOrUnsummon(100);
+        }
+
+        // at the end of the line the rider comes out on the landing spot (fall information included, Unit::_ExitVehicle)
+        void CalcExitVehiclePos(Position& pos) override
+        {
+            if (_throwOut)
+                pos.Relocate(LostIslesMineCartLanding);
+        }
+
+        void WaypointReached(uint32 pointId) override
+        {
+            if (pointId != LI_CART_POINT_END)
+                return;
+
+            // only a summoner still sitting in this cart rode it to the end
+            Player* player = nullptr;
+            if (TempSummon* summon = me->ToTempSummon())
+                if (Unit* summoner = summon->GetSummoner())
+                    if (summoner->GetVehicleBase() == me)
+                        player = summoner->ToPlayer();
+
+            _throwOut = true;
+            if (Vehicle* kit = me->GetVehicleKit())
+                kit->RemoveAllPassengers();
+
+            if (Creature* blast = me->SummonCreature(LI_CART_NPC_EXPLOSION, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 10000))
+            {
+                blast->CastSpell(blast, LI_CART_SPELL_EXPLOSION, true);
+                blast->CastSpell(blast, LI_CART_SPELL_SMOKE, true);
+            }
+
+            if (player)
+            {
+                // the followers stay behind: controllers off (dismisses Ace / Izzy / Gobber) and the rest sent away
+                for (LostIslesMineFollowerInfo const& info : LostIslesMineFollowerList)
+                    player->RemoveAurasDueToSpell(info.Controller);
+                for (uint32 entry : LostIslesMineCartFollowerEntries)
+                {
+                    std::list<Creature*> minions;
+                    player->GetAllMinionsByEntry(minions, entry);
+                    for (Creature* minion : minions)
+                        minion->DespawnOrUnsummon();
+                }
+
+                player->GetMotionMaster()->MoveJump(LostIslesMineCartLanding, 20.0f, 20.0f);
+                player->AddDelayedEvent(LI_CART_CREDIT_DELAY, [player]() -> void
+                {
+                    if (player->IsInWorld() && player->GetQuestStatus(LI_MINE_QUEST_WILD_MINE_CART_RIDE) == QUEST_STATUS_INCOMPLETE)
+                        player->KilledMonsterCredit(LI_CART_NPC_RIDDEN_CREDIT);
+                });
+            }
+
+            me->DespawnOrUnsummon(500);
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            npc_escortAI::UpdateAI(diff);
+
+            if (!_seatPending)
+                return;
+
+            _seatPending = false;
+            Player* player = ObjectAccessor::GetPlayer(*me, _riderGuid);
+            if (!player || player->GetVehicleBase() != me)
+                return;
+
+            // take the cart back from the rider's client (Vehicle.cpp: a CAN_CONTROL seat makes it the mover), as
+            // npc_footbomb_uniform does
+            player->SetClientControl(me, false);
+
+            // his followers take the back seats 1-4 (VehicleSeat 7626-7629)
+            int8 seat = 1;
+            for (uint32 entry : LostIslesMineCartFollowerEntries)
+            {
+                std::list<Creature*> minions;
+                player->GetAllMinionsByEntry(minions, entry);
+                for (Creature* follower : minions)
+                {
+                    if (seat > 4)
+                        return;
+                    if (!follower->IsAlive() || follower->IsOnVehicle())
+                        continue;
+
+                    follower->StopMoving();
+                    follower->GetMotionMaster()->Clear();
+                    follower->EnterVehicle(me, seat++);
+                }
+            }
+        }
+
+    private:
+        ObjectGuid _riderGuid;
+        bool _seatPending;
+        bool _throwOut;
+    };
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        return new npc_lost_isles_mine_cart_vehicleAI(creature);
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -5201,4 +5433,6 @@ void AddSC_lost_isle()
     new npc_li_ramp_orc();
     new npc_li_alliance_paratrooper();
     new spell_lost_isles_mine_follower_controller();
+    new npc_lost_isles_mine_cart();
+    new npc_lost_isles_mine_cart_vehicle();
 }
