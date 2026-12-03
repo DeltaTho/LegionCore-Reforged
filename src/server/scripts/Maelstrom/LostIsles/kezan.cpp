@@ -171,6 +171,10 @@ enum Rod_Enum // also read by spell_gen_radio and spell_gen_stop_playing_current
     GOBLIN_ZONE_MUSIC               = 15962,
 };
 
+// zone_hillsbrad_scene.cpp: one creature_text line to this player only (Legion's creature_text has no personal range; a
+// say from a personal summon reaches every player around)
+void TalkToPlayer(Creature* speaker, uint8 group, Player* player);
+
 namespace KezanHotRod
 {
     enum HotRodData
@@ -383,137 +387,494 @@ namespace KezanHotRod
             return new npc_roling_friendsAI(creature);
         }
     };
-} // namespace KezanHotRod
 
-using KezanHotRod::npc_roling_friends;
+    enum HomieFollowData
+    {
+        MAP_KEZAN                       = 648,
+        ZONE_KEZAN                      = 4737,
+        QUEST_DO_IT_YOURSELF            = 14070,
 
-enum FriendsGuard
-{
-    NPC_IZZY_GUARD        = 34959,  //Seat 3
-    NPC_ACE_GUARD         = 34957,  //Seat 1
-    NPC_GOBER_GUARD       = 34958,  //Seat 2
+        // the four deadbeats of Do it Yourself; they give up at 0-20 % health (SmartAI, 2026_12_22_03)
+        NPC_BRUNO_FLAMERETARDANT        = 34835,
+        NPC_FRANKIE_GEARSLIPPER         = 34876,
+        NPC_JACK_THE_HAMMER             = 34877,
+        NPC_SUDSY_MAGEE                 = 34878,
 
-    EVENT_EMOTE           = 1,
+        // creature_text 34957 Ace / 34959 Izzy (Legion's groups; Gobber 34958 has none)
+        TALK_HOMIE_TAUNT                = 0,
+        TALK_HOMIE_AGGRO                = 1,
+        TALK_HOMIE_DEATHWING            = 2,
 
-    TEXT_KILL             = 0,
-    TEXT_AGGRO            = 1,
+        // for the football scripts (C-K2): after Deathwing flies over, Ace and Izzy say their group 2 line (wiki 24503)
+        ACTION_HOMIES_DEATHWING_LINES   = 3,
+    };
 
-};
+    float const HOMIE_FOLLOW_DIST           = 2.5f;
+    float const HOMIE_RESUMMON_RANGE        = 100.0f;   // a copy further away (teleport, graveyard) is replaced
+    float const HOMIE_DEADBEAT_RANGE        = 40.0f;
+    float const HOMIE_SURRENDER_FLOOR_PCT   = 21.0f;    // Gobber leaves the give-up blow (0-20 %) to the player
+    uint32 const HOMIE_CHECK_INTERVAL       = 500;
+    uint32 const HOMIE_WATCH_INTERVAL       = 2000;
 
-int EmoteData [6] = { 273, 274, 11, 5, 25, 1 };
-int GoberGuardEmote [6] = { 463, 20, 15, 1, 11, 440 };
+    // Hot Rod seats (vehicle 448: seat 0 driver, 1-3 passengers) and the copies' resummon spells (SummonProperties 2021)
+    int8 GetHomieSeat(uint32 copyEntry)
+    {
+        switch (copyEntry)
+        {
+            case NPC_ACE_COPY:    return 1;
+            case NPC_GOBBER_COPY: return 2;
+            case NPC_IZZY_COPY:   return 3;
+            default:              return -1;
+        }
+    }
 
-class npc_roling_friends_guard : public CreatureScript
-{
-    public:
-        npc_roling_friends_guard() : CreatureScript("npc_roling_friends_guard") { }
+    uint32 GetHomieResummonSpell(uint32 copyEntry)
+    {
+        switch (copyEntry)
+        {
+            case NPC_ACE_COPY:    return 66644;
+            case NPC_GOBBER_COPY: return 66645;
+            case NPC_IZZY_COPY:   return 66646;
+            default:              return 0;
+        }
+    }
 
+    // From the first pickup (14071 taken) until Do it Yourself (14070) is handed in, in Kezan.
+    bool IsHomieRideAlongState(Player* player)
+    {
+        return player->GetMapId() == MAP_KEZAN && player->GetZoneId() == ZONE_KEZAN &&
+            player->GetQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES) != QUEST_STATUS_NONE &&
+            player->GetQuestStatus(QUEST_DO_IT_YOURSELF) != QUEST_STATUS_REWARDED;
+    }
+
+    // 14071 handed in and 14070 not yet: the beat-downs (Gobber helps).
+    bool IsHomieBeatDownState(Player* player)
+    {
+        return IsHomieRideAlongState(player) && player->GetQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES) == QUEST_STATUS_REWARDED;
+    }
+
+    bool IsKezanDeadbeat(Unit const* unit)
+    {
+        if (!unit || !unit->IsCreature())
+            return false;
+
+        switch (unit->GetEntry())
+        {
+            case NPC_BRUNO_FLAMERETARDANT:
+            case NPC_FRANKIE_GEARSLIPPER:
+            case NPC_JACK_THE_HAMMER:
+            case NPC_SUDSY_MAGEE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void DismissKezanHomies(Player* player)
+    {
+        std::list<Creature*> homies;
+        for (HomieInfo const& info : homieInfo)
+            player->GetAllMinionsByEntry(homies, info.copyEntry);
+
+        for (Creature* homie : homies)
+            if (TempSummon* summon = homie->ToTempSummon())
+                summon->UnSummon();
+    }
+
+    int32 const homieSeatEmotes[6] = { 273, 274, 11, 5, 25, 1 };        // Legion's npc_roling_friends_guard (Ace, Izzy)
+    int32 const gobberSeatEmotes[6] = { 463, 20, 15, 1, 11, 440 };      // (Gobber)
+
+    // 34957 Ace, 34958 Gobber, 34959 Izzy: the player's own copies (pickup 66597 / 66599 / 66600, resummon 66644-66646;
+    // SummonProperties 2021: MINIPET, personal, permanent, IMMUNE_TO_PC | IMMUNE_TO_NPC, Spell::EffectSummonType).
+    // Sources: Wowhead 14071 2010-12-08 [+4] ("Ace, Gobber & Izzy will become your companions until you turn in the quest
+    // Do It Yourself. Gobber will assist you with most of the beat-downs ... Once you turn in Do It Yourself they will
+    // disappear"); wiki 14070 (Sassy: "you three make sure you tag along with $n and help him", Legion's SmartAI 34668 id 3
+    // says it; Ace and Izzy cheer). Legion's script seated a copy only when it was summoned beside a driver (the MINIPET
+    // summon then ran EnterEvadeMode -> MoveFollow on the boarding copy), let none of them fight (IMMUNE_TO_NPC) and never
+    // sent them away. Now, in Kezan between the first pickup and the 14070 hand-in:
+    // - they take their seats (Ace 1, Gobber 2, Izzy 3) whenever their player sits in a Hot Rod, get out with him (the car
+    //   despawns 200 ms after its driver leaves, Unit::_ExitVehicle) and otherwise follow him on foot, Ace on his left,
+    //   Gobber behind, Izzy on his right; seated they gesture as in Legion's script;
+    // - after 14071 is handed in, when the player fights one of the four deadbeats, Ace and Izzy say a line each (to him
+    //   only: TalkToPlayer) and Gobber fights the deadbeat, never below 21 % (the deadbeat's give-up blow is the player's),
+    //   and stops when it gives up (faction 35) or the fight ends; Ace and Izzy only cheer;
+    // - they are resummoned after a relog, death or teleport and removed at the 14070 hand-in (player_kezan_homie_followers).
+    // Timings, the follow places, Gobber's 21 % floor and the line choice are ours (MoP).
     struct npc_roling_friends_guardAI : public ScriptedAI
     {
-        npc_roling_friends_guardAI(Creature* creature) : ScriptedAI(creature) {}
+        npc_roling_friends_guardAI(Creature* creature) : ScriptedAI(creature), _checkTimer(HOMIE_CHECK_INTERVAL), _emoteTimer(0),
+            _talkTimer(0), _talkGroup(0), _boardWait(0), _formationSet(false) { }
 
-        EventMap events;
-
-        void Reset() override { events.Reset(); }
-
-        void OnCharmed(bool apply) override
+        // a copy cannot be hurt (Legion's "god mode", kept)
+        void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
         {
-            //AI should work all time. in original mode id't disabled
-        }
-
-        void EnterCombat(Unit* /*victim*/) override
-        {
-            sCreatureTextMgr->SendChat(me, TEXT_AGGRO);
-        }
-
-        void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType dmgType) override
-        {
-            // God mode.
             damage = 0;
         }
 
-        void EnterEvadeMode() override
+        // the evade of the MINIPET summon (and any later one) starts a stock follow: take our place again
+        void Reset() override
         {
-            //should send when our group kill someone. so do it on evade.
-            if(me->isInCombat() && me->IsAlive())
-                sCreatureTextMgr->SendChat(me, TEXT_KILL);
-            ScriptedAI::EnterEvadeMode();
+            _formationSet = false;
         }
 
-        void IsSummonedBy(Unit* summoner) override
-        {
-            me->SetReactState(REACT_AGGRESSIVE);
+        void OnCharmed(bool /*apply*/) override { }
+        void MoveInLineOfSight(Unit* /*who*/) override { }
+        void AttackStart(Unit* /*who*/) override { }    // Gobber fights only through Check()
 
-            Player* player = summoner->ToPlayer();
-            if (!player || !player->m_movementInfo.transport.Guid)
+        void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
+        {
+            if (!IsKezanDeadbeat(victim))
                 return;
 
-            if (Unit* veh = player->GetVehicleBase())
-            {
-                uint8 seatID = 0;
-                switch(me->GetEntry())
-                {
-                    case NPC_IZZY_GUARD:  seatID = 3; break;
-                    case NPC_ACE_GUARD:   seatID = 1; break;
-                    case NPC_GOBER_GUARD: seatID = 2; break;
-                    default:
-                        return;
-                }
-
-                
-                if(veh->GetVehicleKit() && veh->GetVehicleKit()->HasEmptySeat(seatID))
-                {
-                    events.ScheduleEvent(EVENT_EMOTE, urand(1000, 5000));
-                    me->EnterVehicle(veh, seatID);
-                }
-                else
-                    me->ToCreature()->DespawnOrUnsummon();
-            }
+            uint32 floor = victim->CountPctFromMaxHealth(HOMIE_SURRENDER_FLOOR_PCT);
+            uint32 health = victim->GetHealth();
+            if (damage >= health || health - damage < floor)
+                damage = health > floor ? health - floor : 0;
         }
 
-        uint32 GenerateEmote()
+        void DoAction(int32 const action) override
         {
-            switch(me->GetEntry())
-            {
-                case NPC_IZZY_GUARD:
-                case NPC_ACE_GUARD:
-                    return EmoteData[urand(0,5)];
-                case NPC_GOBER_GUARD:
-                    return GoberGuardEmote[urand(0,5)];
-                default:
-                    return 0;
-            }
-            return 0;
+            if (action != ACTION_HOMIES_DEATHWING_LINES)
+                return;
+
+            // wiki 24503: Ace, then Izzy (timing ours)
+            if (me->GetEntry() == NPC_ACE_COPY)
+                QueueTalk(TALK_HOMIE_DEATHWING, 4000);
+            else if (me->GetEntry() == NPC_IZZY_COPY)
+                QueueTalk(TALK_HOMIE_DEATHWING, 7000);
         }
 
         void UpdateAI(uint32 diff) override
         {
-             events.Update(diff);
+            Player* owner = GetOwnerPlayer();
+            if (!owner || !owner->IsInWorld() || owner->GetMapId() != me->GetMapId())
+                return;
 
-            while (uint32 eventId = events.ExecuteEvent())
+            if (_boardWait)
+                _boardWait = _boardWait > diff ? _boardWait - diff : 0;
+
+            if (_talkTimer)
             {
-                switch (eventId)
+                if (_talkTimer <= diff)
                 {
-                    // emotes only when in vehicle.
-                    case EVENT_EMOTE:
-                        me->HandleEmoteCommand(GenerateEmote());
-                        events.ScheduleEvent(EVENT_EMOTE, urand(4000, 8000));
-                        break;
+                    _talkTimer = 0;
+                    TalkToPlayer(me, _talkGroup, owner);
                 }
+                else
+                    _talkTimer -= diff;
             }
 
-            if (!UpdateVictim())
-                return;
-            DoMeleeAttackIfReady();
+            if (me->GetVehicle())
+            {
+                if (_emoteTimer <= diff)
+                {
+                    me->HandleEmoteCommand(me->GetEntry() == NPC_GOBBER_COPY ? gobberSeatEmotes[urand(0, 5)] : homieSeatEmotes[urand(0, 5)]);
+                    _emoteTimer = urand(4000, 8000);
+                }
+                else
+                    _emoteTimer -= diff;
+            }
+
+            if (_checkTimer <= diff)
+            {
+                _checkTimer = HOMIE_CHECK_INTERVAL;
+                Check(owner);
+            }
+            else
+                _checkTimer -= diff;
+
+            if (Unit* victim = me->getVictim())
+            {
+                if (!victim->IsAlive() || me->GetVehicle() || !owner->IsValidAttackTarget(victim))
+                    StopFight(owner);
+                else
+                    DoMeleeAttackIfReady();
+            }
         }
- 
+
+    private:
+        Player* GetOwnerPlayer() const
+        {
+            if (TempSummon const* summon = me->ToTempSummon())
+                if (Unit* summoner = summon->GetSummoner())
+                    return summoner->ToPlayer();
+            return nullptr;
+        }
+
+        float GetFollowAngleForHomie() const
+        {
+            switch (me->GetEntry())
+            {
+                case NPC_ACE_COPY:  return float(M_PI) / 2.0f;
+                case NPC_IZZY_COPY: return float(M_PI) * 1.5f;
+                default:            return float(M_PI);
+            }
+        }
+
+        void QueueTalk(uint8 group, uint32 delay)
+        {
+            _talkGroup = group;
+            _talkTimer = delay;
+        }
+
+        void FollowOwner(Player* owner)
+        {
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveFollow(owner, HOMIE_FOLLOW_DIST, GetFollowAngleForHomie());
+            _formationSet = true;
+        }
+
+        // The deadbeat the player is fighting: his melee victim, his selected target, or one near him, each alive, near,
+        // still a valid target for him (a deadbeat that gave up is faction 35) and with the player on its threat list - not
+        // "its victim is the player": a deadbeat held by the player's pet, or turned on Gobber, is still the player's fight
+        // (Wowhead 14071 [+4] "Gobber will assist you with most of the beat-downs"; MoP tests IsInCombatWith(owner)).
+        Creature* FindDeadbeatFight(Player* owner) const
+        {
+            if (!owner->isInCombat())
+                return nullptr;
+
+            auto onThreatList = [owner](Unit* unit) -> bool
+            {
+                for (HostileReference* ref : unit->getThreatManager().getThreatList())
+                    if (ref->getUnitGuid() == owner->GetGUID())
+                        return true;
+                return false;
+            };
+
+            auto fits = [owner, &onThreatList](Unit* unit) -> bool
+            {
+                return IsKezanDeadbeat(unit) && unit->IsAlive() && unit->isInCombat() &&
+                    unit->IsWithinDistInMap(owner, HOMIE_DEADBEAT_RANGE) && owner->IsValidAttackTarget(unit) &&
+                    onThreatList(unit);
+            };
+
+            if (Unit* victim = owner->getVictim())
+                if (fits(victim))
+                    return victim->ToCreature();
+
+            if (Unit* selected = ObjectAccessor::GetUnit(*owner, owner->GetSelection()))
+                if (fits(selected))
+                    return selected->ToCreature();
+
+            for (uint32 entry : { uint32(NPC_BRUNO_FLAMERETARDANT), uint32(NPC_FRANKIE_GEARSLIPPER), uint32(NPC_JACK_THE_HAMMER), uint32(NPC_SUDSY_MAGEE) })
+            {
+                std::list<Creature*> deadbeats;
+                owner->GetCreatureListWithEntryInGrid(deadbeats, entry, HOMIE_DEADBEAT_RANGE);
+                for (Creature* deadbeat : deadbeats)
+                    if (fits(deadbeat))
+                        return deadbeat;
+            }
+
+            return nullptr;
+        }
+
+        void Board(Unit* hotRod)
+        {
+            if (_boardWait || !me->IsWithinDistInMap(hotRod, HOMIE_RESUMMON_RANGE))
+                return;
+
+            Vehicle* kit = hotRod->GetVehicleKit();
+            int8 seat = GetHomieSeat(me->GetEntry());
+            if (!kit || seat < 0 || !kit->HasEmptySeat(seat))
+                return;
+
+            _boardWait = 2000;  // the join is a delayed event (VehicleJoinEvent): don't ask again meanwhile
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveIdle();
+            me->EnterVehicle(hotRod, seat);
+        }
+
+        void StartFight(Unit* target)
+        {
+            // the MINIPET summon is IMMUNE_TO_NPC, which Unit::_IsValidAttackTarget refuses against a creature
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            if (me->Attack(target, true))
+                me->GetMotionMaster()->MoveChase(target);
+        }
+
+        void StopFight(Player* owner)
+        {
+            me->AttackStop();
+            me->CombatStop(true);
+            me->DeleteThreatList();
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            if (!me->GetVehicle())
+                FollowOwner(owner);
+        }
+
+        void Check(Player* owner)
+        {
+            if (!IsHomieRideAlongState(owner))
+                return;             // player_kezan_homie_followers sends us away
+
+            // a copy left behind (the player drove off) keeps moving: its cell would not update otherwise
+            if (!me->isActiveObject())
+                me->setActive(true);
+
+            Unit* ownerVehicle = owner->GetVehicleBase();
+            Unit* hotRod = ownerVehicle && ownerVehicle->GetEntry() == NPC_HOT_ROD ? ownerVehicle : nullptr;
+
+            if (Vehicle* seat = me->GetVehicle())
+            {
+                if (seat->GetBase() != hotRod)
+                    me->ExitVehicle();
+                return;
+            }
+
+            if (hotRod)
+            {
+                if (me->getVictim())
+                    StopFight(owner);
+                Board(hotRod);
+                return;
+            }
+
+            if (IsHomieBeatDownState(owner))
+            {
+                Creature* deadbeat = FindDeadbeatFight(owner);
+                if (!deadbeat)
+                    _lastDeadbeatGuid.Clear();
+                else if (deadbeat->GetGUID() != _lastDeadbeatGuid)
+                {
+                    // a new beat-down: Ace shouts first, then Izzy (Gobber has no lines)
+                    _lastDeadbeatGuid = deadbeat->GetGUID();
+                    if (me->GetEntry() == NPC_ACE_COPY)
+                        QueueTalk(TALK_HOMIE_AGGRO, 1000);
+                    else if (me->GetEntry() == NPC_IZZY_COPY)
+                        QueueTalk(TALK_HOMIE_TAUNT, 3500);
+                }
+
+                if (me->GetEntry() == NPC_GOBBER_COPY)
+                {
+                    if (deadbeat)
+                    {
+                        if (me->getVictim() != deadbeat)
+                            StartFight(deadbeat);
+                        return;
+                    }
+
+                    if (me->getVictim())
+                        StopFight(owner);
+                }
+            }
+            else if (me->getVictim())
+                StopFight(owner);
+
+            if (!me->getVictim() && (!_formationSet || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE))
+                FollowOwner(owner);
+        }
+
+        uint32 _checkTimer;
+        uint32 _emoteTimer;
+        uint32 _talkTimer;
+        uint8 _talkGroup;
+        uint32 _boardWait;
+        bool _formationSet;
+        ObjectGuid _lastDeadbeatGuid;
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    class npc_roling_friends_guard : public CreatureScript
     {
-        return new npc_roling_friends_guardAI(creature);
-    }
-};
+    public:
+        npc_roling_friends_guard() : CreatureScript("npc_roling_friends_guard") { }
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_roling_friends_guardAI(creature);
+        }
+    };
+
+    // Keeps a player's homie copies between the first pickup of 14071 and the 14070 hand-in, in Kezan: resummons a
+    // missing, dead or far (> 100 yd, not seated) copy with 66644-66646 and keeps one of each (while 14071 is still in
+    // progress, only the homies already picked up), and removes them all when 14071 is abandoned or 14070 handed in.
+    // Checked on the player's update every 2 s per player, after the cheap map/zone test. (MoP.)
+    class player_kezan_homie_followers : public PlayerScript
+    {
+    public:
+        player_kezan_homie_followers() : PlayerScript("player_kezan_homie_followers") { }
+
+        void OnUpdate(Player* player, uint32 /*diff*/) override
+        {
+            if (player->GetMapId() != MAP_KEZAN || player->GetZoneId() != ZONE_KEZAN)
+                return;
+
+            uint32 const now = getMSTime();
+            {
+                std::lock_guard<std::mutex> lock(_lock);
+                uint32& last = _lastCheck[player->GetGUID()];
+                if (last && getMSTimeDiff(last, now) < HOMIE_WATCH_INTERVAL)
+                    return;
+                last = now;
+            }
+
+            if (!player->IsInWorld() || player->IsBeingTeleported())
+                return;
+
+            if (!IsHomieRideAlongState(player))
+            {
+                DismissKezanHomies(player);
+                return;
+            }
+
+            if (!player->IsAlive() || player->isInFlight())
+                return;
+
+            Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_ROLLING_WITH_MY_HOMIES);
+            if (!quest)
+                return;
+
+            bool const rewarded = player->GetQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES) == QUEST_STATUS_REWARDED;
+            for (HomieInfo const& info : homieInfo)
+            {
+                // while 14071 is in progress only a homie already picked up comes back; the others still wait at their spots
+                if (!rewarded && !player->GetQuestObjectiveData(quest, info.storageIndex))
+                    continue;
+
+                std::list<Creature*> copies;
+                player->GetAllMinionsByEntry(copies, info.copyEntry);
+
+                Creature* keep = nullptr;
+                for (Creature* copy : copies)
+                {
+                    bool usable = copy->IsAlive() && (copy->GetVehicle() || copy->IsWithinDistInMap(player, HOMIE_RESUMMON_RANGE));
+                    if (usable && !keep)
+                        keep = copy;
+                    else if (TempSummon* summon = copy->ToTempSummon())
+                        summon->UnSummon();
+                }
+
+                if (!keep)
+                    player->CastSpell(player, GetHomieResummonSpell(info.copyEntry), true);
+            }
+        }
+
+        void OnQuestReward(Player* player, Quest const* quest) override
+        {
+            // "Once you turn in Do It Yourself they will disappear"
+            if (quest->GetQuestId() == QUEST_DO_IT_YOURSELF)
+                DismissKezanHomies(player);
+        }
+
+        void OnQuestAbandon(Player* player, Quest const* quest) override
+        {
+            if (quest->GetQuestId() == QUEST_ROLLING_WITH_MY_HOMIES)
+                DismissKezanHomies(player);
+        }
+
+        void OnLogout(Player* player) override
+        {
+            std::lock_guard<std::mutex> lock(_lock);
+            _lastCheck.erase(player->GetGUID());
+        }
+
+    private:
+        std::mutex _lock;
+        std::unordered_map<ObjectGuid, uint32> _lastCheck;
+    };
+} // namespace KezanHotRod
+
+using KezanHotRod::npc_roling_friends;
+using KezanHotRod::npc_roling_friends_guard;
 
 /*
     Quest Necessary Roughness id=24502
@@ -1509,4 +1870,5 @@ void AddSC_kezan()
     new spell_kezan_gasbot_master();
     new npc_kezan_gasbot();
     new KezanHotRod::npc_hot_rod();
+    new KezanHotRod::player_kezan_homie_followers();
 }
