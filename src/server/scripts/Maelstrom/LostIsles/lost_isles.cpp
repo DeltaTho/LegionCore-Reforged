@@ -4204,6 +4204,65 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// C-L3b: 24864 Irresistible Pool Pony - the lured hatchlings leave with their player (L3 E4)
+// What the player sees: the Naga Hatchlings he lured (44588-44591, summoned by 71918/71919/83115/83116 with
+// SummonProperties 3023: Control ALLY, Title 0 -> a plain TempSummon owned by the player, TEMPSUMMON_TIMED_DESPAWN with the
+// spells' duration -1 = 4294967295 ms, ~49.7 days) trail after him only while the quest runs: they go when he hands 24864 in
+// to Megs, abandons it, or logs out.
+// Legion before: nothing unsummoned them (no usable duration, not in the owner's controlled list, Megs' SmartAI has no 24864
+// reward row): they followed after the hand-in and the abandon, and a logout left them standing in the world.
+// A PlayerScript (not Megs' AI: npc_li_megs belongs to section C-L3a). Ours: the hooks and the 150 yd search.
+// ---------------------------------------------------------------------------------------------------------------
+namespace LostIslesPoolPony
+{
+    uint32 const QUEST_POOL_PONY = 24864;
+    uint32 const LuredHatchlings[] = { 44588, 44589, 44590, 44591 };
+
+    static void DismissLuredHatchlings(Player* player, uint32 delayMs)
+    {
+        if (!player || !player->IsInWorld())
+            return;
+
+        std::list<Creature*> hatchlings;
+        for (uint32 entry : LuredHatchlings)
+            player->GetCreatureListWithEntryInGridAppend(hatchlings, entry, 150.0f);
+
+        for (Creature* hatchling : hatchlings)
+        {
+            TempSummon* summon = hatchling->ToTempSummon();
+            if (!summon || summon->GetSummonerGUID() != player->GetGUID())
+                continue;
+
+            summon->DespawnOrUnsummon(delayMs);
+        }
+    }
+}
+
+class player_li_pool_pony_hatchlings : public PlayerScript
+{
+public:
+    player_li_pool_pony_hatchlings() : PlayerScript("player_li_pool_pony_hatchlings") { }
+
+    void OnQuestReward(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == LostIslesPoolPony::QUEST_POOL_PONY)
+            LostIslesPoolPony::DismissLuredHatchlings(player, 1000);    // a moment after Megs takes them
+    }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == LostIslesPoolPony::QUEST_POOL_PONY)
+            LostIslesPoolPony::DismissLuredHatchlings(player, 0);
+    }
+
+    void OnLogout(Player* player) override
+    {
+        if (player->GetMapId() == 648)
+            LostIslesPoolPony::DismissLuredHatchlings(player, 0);
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -4249,4 +4308,5 @@ void AddSC_lost_isle()
     RegisterCreatureAI(npc_li_megs);
     new player_li_surrender_or_else();
     new spell_li_soe_shadow_crash();
+    new player_li_pool_pony_hatchlings();
 }
