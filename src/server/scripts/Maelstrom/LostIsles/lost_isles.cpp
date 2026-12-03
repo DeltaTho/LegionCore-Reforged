@@ -2412,7 +2412,7 @@ class npc_naga_hatchling : public CreatureScript
 // from below the void zone (TDB 12.1.0's retail spot, z -2.43) to Legion's hover point with Legion's visuals (Strange
 // Tentacle 71910 at the top, Beam Effect 72076 while it hovers, Absorption Shield 72055 until it lands), yells its four
 // lines when Ace tells it to (to the player and his group within 100 yd: Legion's creature_text has no personal range),
-// then comes straight down onto the void zone, turns hostile and attacks the player; Shadow Crash 75903 every 6 s as
+// then comes straight down onto the void zone, turns hostile and attacks the player; Shadow Crash every 6 s as
 // Legion's script had it. A group member can join (kill credit by entry). Until it lands it is friendly, passive and
 // immune, and it goes if its player leaves the world or drops the quest.
 // Legion's old trigger (MoveInLineOfSight starting the scene for any quest player in visibility range, Ace or not; a
@@ -2432,6 +2432,15 @@ namespace LiSoeFaceless
 
         POINT_HOVER             = 1,
         POINT_LAND              = 2,
+
+        // R15 (user 2026-12-03): creature spells at damage in line with the level. 75903 Shadow Crash (1 s cast, slow
+        // missile) triggers 75902: bp 132 + 1..29, SPELL_ATTR0_LEVEL_DAMAGE_CALCULATION x 0.25 e^(0.04 L) (SpellInfo.cpp
+        // CalcValue) = about 49-60 at level 10. spell_li_soe_shadow_crash sets the impact's hit to 17-23 when this entry
+        // casts it; the cast bar and the dodgeable missile stay Legion's.
+        SPELL_SHADOW_CRASH_IMPACT   = 75902,
+        SHADOW_CRASH_HIT_MIN        = 17,
+        SHADOW_CRASH_HIT_MAX        = 23,
+        NPC_FACELESS_OF_THE_DEEP    = 38448,
 
         FACTION_FRIENDLY        = 35,
         FACTION_MONSTER         = 14,   // the template's
@@ -2586,6 +2595,7 @@ class npc_faceless_of_the_deep : public CreatureScript
 
             if (_crashTimer <= diff)
             {
+                // Legion's cast; the impact's damage is set by spell_li_soe_shadow_crash (R15)
                 me->CastSpell(me->getVictim(), SPELL_SHADOW_CRASH, false);
                 _crashTimer = 6000;
             }
@@ -2651,6 +2661,41 @@ class npc_faceless_of_the_deep : public CreatureScript
     CreatureAI* GetAI(Creature* creature) const override
     {
         return new npc_faceless_of_the_deepAI(creature);
+    }
+};
+
+// R15: 75902 Shadow Crash (the impact of the Faceless of the Deep's 75903) hits for 17-23 when the Faceless 38448 casts
+// it, instead of 7.3.5's 133-161 x the level factor (about 49-60 against a level 10 player). Other casters keep the spell's
+// own value. Set in OnHit, after the launch computed m_damage and before Spell::DoAllEffectOnTarget applies the taken
+// modifiers (crit, resistances, absorbs).
+class spell_li_soe_shadow_crash : public SpellScriptLoader
+{
+public:
+    spell_li_soe_shadow_crash() : SpellScriptLoader("spell_li_soe_shadow_crash") { }
+
+    class spell_li_soe_shadow_crash_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_li_soe_shadow_crash_SpellScript);
+
+        void HandleHit()
+        {
+            Unit* caster = GetCaster();
+            if (!caster || caster->GetEntry() != LiSoeFaceless::NPC_FACELESS_OF_THE_DEEP || !caster->ToCreature())
+                return;
+
+            if (GetHitDamage() > 0)
+                SetHitDamage(int32(urand(LiSoeFaceless::SHADOW_CRASH_HIT_MIN, LiSoeFaceless::SHADOW_CRASH_HIT_MAX)));
+        }
+
+        void Register() override
+        {
+            OnHit += SpellHitFn(spell_li_soe_shadow_crash_SpellScript::HandleHit);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_li_soe_shadow_crash_SpellScript();
     }
 };
 
@@ -4087,4 +4132,5 @@ void AddSC_lost_isle()
     RegisterCreatureAI(npc_li_surrender_ace);
     RegisterCreatureAI(npc_li_megs);
     new player_li_surrender_or_else();
+    new spell_li_soe_shadow_crash();
 }
