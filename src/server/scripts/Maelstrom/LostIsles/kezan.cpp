@@ -3348,6 +3348,29 @@ public:
     }
 };
 
+
+// ---------------------------------------------------------------------------
+// 14113/14153 "Life of the Party": 66912 "Fireworks" (party bar): effect 1 launches one of the three cosmetic firework spells on
+// the caster (66917 blue, 66918 green, 66919 red: self-target dummies with the visual). In Legion the effect had no script and
+// nothing was seen. The partygoers' needs are SmartAI (they react to effect 0). Ours: the pick at random (MoP's base script).
+// ---------------------------------------------------------------------------
+class spell_kezan_fireworks : public SpellScript
+{
+    PrepareSpellScript(spell_kezan_fireworks);
+
+    void HandleFireworks(SpellEffIndex /*effIndex*/)
+    {
+        static uint32 const fireworks[3] = { 66917, 66918, 66919 }; // blue, green, red
+        if (Unit* caster = GetCaster())
+            caster->CastSpell(caster, fireworks[urand(0, 2)], true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_kezan_fireworks::HandleFireworks, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 } // namespace KezanC3
 
 // Registered from AddSC_kezan (one call, so the other C++ sections' registrations merge around it).
@@ -3359,6 +3382,7 @@ static void AddSC_kezan_c_k3()
     RegisterSpellScript(spell_life_savings_hot_rod_knockback);
     RegisterSpellScript(spell_life_savings_yacht_boarding);
     new player_kezan_life_savings();
+    RegisterSpellScript(spell_kezan_fireworks);
 }
 // ===========================================================================
 // end C-K3
