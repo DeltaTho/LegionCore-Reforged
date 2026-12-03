@@ -11,6 +11,7 @@ Cosmetic toDo:
 #include "ScriptedEscortAI.h"
 #include "QuestData.h"
 #include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
+#include "MovementTypedefs.h"                                   // Movement::gravity (the monkey launch, B-MONKEY)
 
 enum isle_quests
 {
@@ -637,6 +638,108 @@ public:
             }
         }
     };
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14019 Monkey Business (C-L1, B-MONKEY): item 49028 casts 67917 Nitro-Potassium Bananas (SCRIPT_EFFECT) at a
+// Bomb-Throwing Monkey 34699. The monkey "launched up into the air" and fell back after a while (completion text; Wowhead
+// comments 2010-07-20, 2010-12-07, 2011-01-19). Retail threw it with 67919 Exploding Bananas, a straight-up knock-back
+// (speedZ 75, speedXY 0) plus a dummy aura, but Legion moves no creature on a knock-back with no horizontal speed:
+// MoveKnockbackFrom -> MoveSplineInitArgs::Validate refuses a velocity <= 0.1 (MoveSpline.cpp), the spline is dropped and
+// the monkey died where it stood (SmartAI 34699 cast 67919 and DIE in one link chain). Now the monkey casts 67919 on itself
+// (aura and visual) and THEN jumps: MoveJump to a point 2 yd away, speedZ 75 (about 145 yd up), speedXY 2 / flight time,
+// landing after ~7.8 s. The order matters: a 67919 cast after the jump would put a new EffectMovementGenerator(0) in the
+// controlled slot and the landing would report id 0. SmartAI 34699 (2026_12_23_04) credits 35760 on every banana hit (two
+// quick bananas credit twice, comment 2010-12-13) and kills the monkey when the jump with id 67919 lands (dying on landing
+// and the 2 yd offset are ours, as MoP). A monkey already on its way up is not launched again.
+// In the air it is passive and drops its victim (no Bomb 8858 from mid-air: SmartAI 34699's RANGE row needs a victim); a
+// respawn re-initialises the react state (Creature::Respawn). A monkey killed in flight would hang in the air: setDeathState
+// stops the jump's spline where it is. So the flight is watched, and a corpse above the ground falls (MoP).
+// ---------------------------------------------------------------------------------------------------------------
+enum MonkeyBusiness
+{
+    NPC_BOMB_THROWING_MONKEY        = 34699,
+    SPELL_EXPLODING_BANANAS         = 67919,
+    POINT_MONKEY_LAUNCH             = 67919,    // MoveJump id; SmartAI 34699 id 2 (event 34 type 16) kills the monkey on it
+};
+
+// Runs on the monkey's own delayed-function queue (Unit::AddDelayedEvent): the queue lives and dies with the monkey and keeps
+// running on a corpse (Creature::Update CORPSE -> Unit::Update), so the pointer is the monkey's own and always valid here.
+static void WatchLaunchedMonkey(Creature* monkey, uint32 left)
+{
+    if (!monkey->IsInWorld())
+        return;
+
+    if (!monkey->IsAlive())
+    {
+        // killed in flight: MoveFall takes the corpse down to the ground (it returns at once when the ground is within 0.1 yd)
+        monkey->GetMotionMaster()->MoveFall();
+        return;
+    }
+
+    // landed (SmartAI id 2 kills it on landing) or out of time
+    if (left < 250 || monkey->GetMotionMaster()->GetCurrentMovementGeneratorType() != EFFECT_MOTION_TYPE)
+        return;
+
+    monkey->AddDelayedEvent(250, [monkey, left]()
+    {
+        WatchLaunchedMonkey(monkey, left - 250);
+    });
+}
+
+class spell_loi_nitro_potassium_bananas : public SpellScriptLoader
+{
+public:
+    spell_loi_nitro_potassium_bananas() : SpellScriptLoader("spell_loi_nitro_potassium_bananas") { }
+
+    class spell_loi_nitro_potassium_bananas_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_loi_nitro_potassium_bananas_SpellScript);
+
+        void HandleHit(SpellEffIndex /*effIndex*/)
+        {
+            Creature* monkey = GetHitCreature();
+            if (!monkey || monkey->GetEntry() != NPC_BOMB_THROWING_MONKEY || !monkey->IsAlive())
+                return;
+
+            // already on its way up: the hit still credits (SmartAI id 0), but it is not launched twice
+            if (monkey->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE)
+                return;
+
+            // no Bomb from mid-air: drop the victim and stay passive until the landing kills it
+            monkey->InterruptNonMeleeSpells(false);
+            monkey->AttackStop();
+            monkey->SetReactState(REACT_PASSIVE);
+
+            monkey->CastSpell(monkey, SPELL_EXPLODING_BANANAS, true);
+
+            float const angle = frand(0.0f, 2.0f * float(M_PI));
+            float x = monkey->GetPositionX() + 2.0f * std::cos(angle);
+            float y = monkey->GetPositionY() + 2.0f * std::sin(angle);
+            float z = monkey->GetPositionZ();
+            monkey->UpdateAllowedPositionZ(x, y, z);
+
+            float const speedZ = 75.0f;                                     // 67919 effect 0 base points 750 x 0.1
+            float const flightTime = 2.0f * speedZ / Movement::gravity;    // ~7.8 s up and down
+            monkey->GetMotionMaster()->MoveJump(Position(x, y, z, monkey->GetOrientation()), 2.0f / flightTime, speedZ, POINT_MONKEY_LAUNCH);
+
+            uint32 const watchMs = uint32(flightTime * 1000.0f) + 1000;
+            monkey->AddDelayedEvent(250, [monkey, watchMs]()
+            {
+                WatchLaunchedMonkey(monkey, watchMs);
+            });
+        }
+
+        void Register() override
+        {
+            OnEffectHitTarget += SpellEffectFn(spell_loi_nitro_potassium_bananas_SpellScript::HandleHit, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_loi_nitro_potassium_bananas_SpellScript();
+    }
 };
 
 
@@ -2558,4 +2661,5 @@ void AddSC_lost_isle()
     new npc_footbomb_uniform();
     new npc_captured_goblin();
     //new npc_trade_prince_gallywix_final();
+    new spell_loi_nitro_potassium_bananas();      // C-L1 B-MONKEY
 }
