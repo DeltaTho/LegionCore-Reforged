@@ -876,6 +876,148 @@ namespace KezanHotRod
 using KezanHotRod::npc_roling_friends;
 using KezanHotRod::npc_roling_friends_guard;
 
+#include "SmartAI.h"
+
+namespace KezanHotRod
+{
+    enum HiredLooterData
+    {
+        NPC_HIRED_LOOTER                = 35234,
+        ITEM_STOLEN_LOOT                = 47530,
+        STOLEN_LOOT_REQUIRED            = 12,
+    };
+
+    uint32 const LOOTER_CALM_TIME           = 3000;
+    uint32 const LOOTER_BAG_ERROR_INTERVAL  = 5000;
+
+    // 35234 Hired Looter: keeps its SmartAI (Torch Toss, TDB's row 0) and adds the Hot Rod's side of Robbing Hoods (14121).
+    // What the player should see (quest text "Use your Hot Rod to run over Hired Looters", Megs' hint BT 48844; Wowhead
+    // 14121 2010-12-29 [+3] "push into them"; the loot goes straight to the bags): a looter hit by the car's cone (66301,
+    // cast by the driver, npc_hot_rod) while the driver is on 14121 and still needs Stolen Loot dies and one Stolen Loot
+    // 47530 goes into his bags. Legion had no Hot Rod caster at all (npc_hot_rod unregistered) and its dormant version
+    // killed the looter after AddItem without a quest-count or bag check (the loot was lost with full bags).
+    // Ours (MoP): with full bags the looter is only pushed and the
+    // bag-full error shows at most once per looter every 5 s; any other hit only pushes him: if he is fighting someone
+    // else (a player on foot) that fight goes on, otherwise the driver's and car's threat is dropped, he leaves the fight if
+    // nobody else is on his list, evades if he turns on the driver or car within 3 s and walks back to his spot after 3 s.
+    // He dies by his own hand with no loot recipient: no corpse loot or XP on top of the item (Legion's dormant script used
+    // Bloody Explosion 3240, a self-kill, too). On foot the quest works as before (creature_loot 47530, quest-only).
+    struct npc_kezan_hired_looterAI : public SmartAI
+    {
+        npc_kezan_hired_looterAI(Creature* creature) : SmartAI(creature), _homeTimer(0), _calmTimer(0), _bagErrorTimer(0) { }
+
+        void Reset() override
+        {
+            SmartAI::Reset();
+            _homeTimer = 0;
+            _calmTimer = 0;
+        }
+
+        void SpellHit(Unit* caster, SpellInfo const* spellInfo) override
+        {
+            SmartAI::SpellHit(caster, spellInfo);
+
+            if (spellInfo->Id != SPELL_HOT_ROD_KNOCKBACK || !me->IsAlive())
+                return;
+
+            Player* player = caster->ToPlayer();
+            if (!player)
+                return;
+
+            if (player->GetQuestStatus(QUEST_ROBBING_HOODS) == QUEST_STATUS_INCOMPLETE && !player->HasItemCount(ITEM_STOLEN_LOOT, STOLEN_LOOT_REQUIRED))
+            {
+                ItemPosCountVec dest;
+                InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_STOLEN_LOOT, 1);
+                if (msg == EQUIP_ERR_OK)
+                {
+                    if (player->AddItem(ITEM_STOLEN_LOOT, 1))
+                    {
+                        me->SetLootRecipient(nullptr);
+                        me->Kill(me, false);
+                        return;
+                    }
+                }
+                else if (!_bagErrorTimer)
+                {
+                    player->SendEquipError(msg, nullptr, nullptr, ITEM_STOLEN_LOOT);
+                    _bagErrorTimer = LOOTER_BAG_ERROR_INTERVAL;
+                }
+            }
+
+            // only pushed aside
+            Unit* vehicle = player->GetVehicleBase();
+            Unit* victim = me->getVictim();
+            if (victim && victim != player && victim != vehicle)
+                return;     // he keeps his fight with someone on foot
+
+            // -101: below -100 % Legion removes the reference (ThreatContainer::modifyThreatPercent); -100 would keep it at 0
+            me->getThreatManager().modifyThreatPercent(player, -101);
+            if (vehicle)
+                me->getThreatManager().modifyThreatPercent(vehicle, -101);
+            if (me->getThreatManager().isThreatListEmpty())
+            {
+                me->AttackStop();
+                me->CombatStop(true);
+            }
+
+            _calmDriverGuid = player->GetGUID();
+            _calmVehicleGuid = vehicle ? vehicle->GetGUID() : ObjectGuid::Empty;
+            _calmTimer = LOOTER_CALM_TIME;
+            _homeTimer = LOOTER_CALM_TIME;
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            _bagErrorTimer = _bagErrorTimer > diff ? _bagErrorTimer - diff : 0;
+
+            if (_calmTimer)
+            {
+                _calmTimer = _calmTimer > diff ? _calmTimer - diff : 0;
+                Unit* victim = me->getVictim();
+                if (victim && me->IsAlive() && (victim->GetGUID() == _calmDriverGuid || victim->GetGUID() == _calmVehicleGuid))
+                {
+                    _calmTimer = 0;
+                    _homeTimer = 0;
+                    EnterEvadeMode();
+                    return;
+                }
+            }
+
+            if (_homeTimer)
+            {
+                if (_homeTimer <= diff)
+                {
+                    _homeTimer = 0;
+                    if (me->IsAlive() && !me->isInCombat())
+                        me->GetMotionMaster()->MoveTargetedHome();
+                }
+                else
+                    _homeTimer -= diff;
+            }
+
+            SmartAI::UpdateAI(diff);
+        }
+
+    private:
+        uint32 _homeTimer;
+        uint32 _calmTimer;
+        uint32 _bagErrorTimer;
+        ObjectGuid _calmDriverGuid;
+        ObjectGuid _calmVehicleGuid;
+    };
+
+    class npc_kezan_hired_looter : public CreatureScript
+    {
+    public:
+        npc_kezan_hired_looter() : CreatureScript("npc_kezan_hired_looter") { }
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_kezan_hired_looterAI(creature);
+        }
+    };
+} // namespace KezanHotRod
+
 /*
     Quest Necessary Roughness id=24502
     Vehicle Bilgewater Buccaneer id=37179 q.24502
@@ -1871,4 +2013,5 @@ void AddSC_kezan()
     new npc_kezan_gasbot();
     new KezanHotRod::npc_hot_rod();
     new KezanHotRod::player_kezan_homie_followers();
+    new KezanHotRod::npc_kezan_hired_looter();
 }
