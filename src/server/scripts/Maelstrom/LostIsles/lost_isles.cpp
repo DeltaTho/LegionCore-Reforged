@@ -1421,6 +1421,58 @@ public:
     };
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// C-L2a (Lost Isles L2 E1 / E4 / E5): the 14238 scout leaves with his aura.
+// ---------------------------------------------------------------------------------------------------------------
+#include <vector>
+
+enum LostIslesL2aData
+{
+    NPC_L2A_ORC_SCOUT_COMPANION     = 36100,    // summoned by 68336, which 68338's effect 1 force-casts
+};
+
+// 68338 Infrared = Infradead (14238): the player's Orc Scout 36100 goes with the aura. spell_area 68338 (4720, 14238, status
+// 2|8 = incomplete + complete) removes it on abandon and at the hand-in, and Kilag's "I... lost my scout" option removes it
+// before casting 68344 again; nothing despawned the scout (68345's 68337 Despawn Orc Scout is a script effect without a
+// handler), so the old scout stayed, beside the new one. The scout is a guardian in the player's m_Controlled (SummonProperties
+// 2341: ALLY, title 2): its GUIDs are taken now and the scouts despawned on the player's next update, on his map's thread
+// (the abandon and gossip handlers that remove the aura run on the world thread); a scout summoned after the removal (the
+// option's new one) is not among them. MoP: loi_aura_infrared_orc_scout (ledger 167 / 240).
+class spell_lost_isles_infrared_orc_scout : public AuraScript
+{
+    PrepareAuraScript(spell_lost_isles_infrared_orc_scout);
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld() || player->GetSession()->PlayerLogout())
+            return;     // a logout unsummons the player's guardians itself
+
+        std::vector<ObjectGuid> scouts;
+        for (ObjectGuid const& guid : player->m_Controlled)
+            if (guid.IsCreature() && guid.GetEntry() == NPC_L2A_ORC_SCOUT_COMPANION)
+                scouts.push_back(guid);
+
+        if (scouts.empty())
+            return;
+
+        player->AddDelayedEvent(1, [player, scouts]() -> void
+        {
+            if (!player->IsInWorld())
+                return;
+
+            for (ObjectGuid const& guid : scouts)
+                if (Creature* scout = ObjectAccessor::GetCreature(*player, guid))
+                    scout->DespawnOrUnsummon();
+        });
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_lost_isles_infrared_orc_scout::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 class npc_sling_rocket : public CreatureScript
 {
 public:
