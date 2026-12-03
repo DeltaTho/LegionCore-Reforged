@@ -1241,6 +1241,42 @@ public:
     };
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// C-L2b (Lost Isles L2 E3 / E6): the Vengeance Wake's rope ladders, Gallywix's own Sling Rocket.
+// ---------------------------------------------------------------------------------------------------------------
+enum LostIslesL2bData
+{
+    SPELL_L2B_ROPE_LADDER_A_COVER   = 68838,    // Warchief's Revenge: Rope Ladder A - Cover (GO 196396)
+    SPELL_L2B_ROPE_LADDER_B_COVER   = 68840,    // Warchief's Revenge: Rope Ladder B - Cover (GO 196397)
+    SPELL_L2B_ROPE_LADDER_A         = 68488,    // Warchief's Revenge: Rope Ladder A (JUMP_DEST, spell_target_position)
+    SPELL_L2B_ROPE_LADDER_B         = 68489,    // Warchief's Revenge: Rope Ladder B (JUMP_DEST, spell_target_position)
+};
+
+// 68838 / 68840 "Warchief's Revenge: Rope Ladder A/B - Cover": the player who clicks a Rope Ladder 196396 / 196397 at the
+// Vengeance Wake's hull (GO type 22, phase mask 1032) casts it on himself (GameObject::Use keeps the user as caster). Its only
+// effect is a SCRIPT_EFFECT, which nothing handled: the click did nothing and a player in the sea by the ships could not get
+// back aboard. Now he climbs: he casts the matching jump 68488 / 68489 (JUMP_DEST to spell_target_position, the lower deck
+// beside each ladder). Sourced: the GO -> spell -> jump pairing (names, id block); the destinations are MoP's rows (MoPCore
+// lineage, in neither TDB). MoP: loi_spell_rope_ladder_cover (ledger 237).
+class spell_lost_isles_rope_ladder_cover : public SpellScript
+{
+    PrepareSpellScript(spell_lost_isles_rope_ladder_cover);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        Unit* target = GetHitUnit();
+        if (!target || !target->IsPlayer() || target->GetVehicle())
+            return;
+
+        target->CastSpell(target, GetSpellInfo()->Id == SPELL_L2B_ROPE_LADDER_A_COVER ? SPELL_L2B_ROPE_LADDER_A : SPELL_L2B_ROPE_LADDER_B, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_lost_isles_rope_ladder_cover::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 // Meet Me Up Top: Quest Phase Controller Aura
 // castom phaser. Blizz use it for remove phase 8 | 4 by i did it by removing them at spell_area... so just set phase logic
 class spell_mmut_phase_controller : public SpellScriptLoader
@@ -3023,4 +3059,6 @@ void AddSC_lost_isle()
     // C-L2a (L2 E1 / E4 / E5)
     RegisterAuraScript(spell_lost_isles_infrared_orc_scout);
     new player_lost_isles_l2a_rides();
+    // C-L2b (L2 E3 / E6)
+    RegisterSpellScript(spell_lost_isles_rope_ladder_cover);
 }
