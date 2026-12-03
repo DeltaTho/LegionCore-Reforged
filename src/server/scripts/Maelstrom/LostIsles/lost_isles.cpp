@@ -3184,6 +3184,177 @@ class npc_trade_prince_gallywix_final : public CreatureScript
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// C-L3a (goblin start port, 2026-12; internal notes dossier L3 E3): 24817 A Goblin in Shark's Clothing.
+// Mechashark X-Steam 38318 = npc_li_mechashark (it was VehicleAI with no script).
+// What the player sees (comments 2012-11-15 "I started to leave the strait and it said I had to go back or my shark robot
+// would fall apart", 2012-09-01 "If the Mechashark dies, you are ejected back to land"; 7.3.5 spells 71749 / 71685): out
+// of the Dire Strait (area 4816; Legion's strait spawns carry it) the driver gets the whisper "Return to the Dire Strait or
+// the Mechashark X-Steam will mysteriously fall apart." and the 15 s "Leaving Dire Strait Warning" on him and the shark;
+// back inside it is lifted; still outside after 15 s he is put out and jumps onto the beach by the controllers (71685,
+// spell_target_position = the middle controller) and the shark goes. When the shark is destroyed he lands on the same
+// beach. Below half health the driver is told once "Use the Mechashark's REPAIR!" (broadcast 40146 of 74899), again after
+// a repair above 75 %.
+// Sourced: the messages, the spells, the area. Ours (as MoP's loi_npc_mechashark): the 1 s check, the exit by script
+// (71690 would force the jump on a seated passenger), the 0.5 s between the exit and the jump, the 75 % re-arm.
+// The rest stays VehicleAI (VehicleAI::OnCharmed does not swap the AI while the player drives the CAN_CONTROL seat 7527).
+// ---------------------------------------------------------------------------------------------------------------
+namespace LiMechashark
+{
+    enum
+    {
+        AREA_DIRE_STRAIT                    = 4816,
+        SPELL_LEAVING_DIRE_STRAIT_WARNING   = 71749,    // 15 s, on the shark (eff 0) and its master (eff 1)
+        SPELL_INVOLUNTARY_EXIT_EFFECT       = 71685,    // jump to spell_target_position + sanctuary
+        WHISPER_RETURN                      = 0,        // creature_text 38318 (boss whispers to the driver)
+        WHISPER_REPAIR                      = 1,
+    };
+
+    // The 0.5 s after the exit is the passenger's own exit jump; then the jump to the beach (the player's own delayed
+    // event: dropped with him if he logs out first). His fall starts where he is (the vehicle exit keeps the old fall
+    // information, runtime-movement).
+    static void JumpToDireStraitBeach(Player* player)
+    {
+        player->AddDelayedEvent(500, [player]() -> void
+        {
+            if (!player->IsInWorld() || !player->IsAlive() || player->GetVehicle())
+                return;
+            player->SetFallInformation(0, player->GetPositionZ());
+            player->CastSpell(player, SPELL_INVOLUNTARY_EXIT_EFFECT, true);
+        });
+    }
+}
+
+struct npc_li_mechashark : public VehicleAI
+{
+    explicit npc_li_mechashark(Creature* creature) : VehicleAI(creature) { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!passenger)
+            return;
+
+        if (apply)
+        {
+            if (passenger->IsPlayer())
+                _driverGuid = passenger->GetGUID();
+            _warned = false;
+            _outsideMs = 0;
+            _checkTimer = 1000;
+        }
+        else
+        {
+            passenger->RemoveAurasDueToSpell(LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING);
+            me->RemoveAurasDueToSpell(LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING);
+            _warned = false;
+            _outsideMs = 0;
+            // a voluntary exit (the shark alive) forgets the driver, so a later death of the empty shark throws nobody;
+            // the death unseat comes from RemoveAllAurasOnDeath after Unit::setDeathState has set JUST_DIED, and keeps him
+            if (me->IsAlive() && passenger->GetGUID() == _driverGuid)
+                _driverGuid.Clear();
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+
+        if (_ejecting)
+            return;
+
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = 1000;
+
+        Player* driver = GetDriver();
+        if (!driver)
+            return;
+
+        if (me->GetAreaId() == LiMechashark::AREA_DIRE_STRAIT)
+        {
+            if (_warned)
+            {
+                me->RemoveAurasDueToSpell(LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING);
+                driver->RemoveAurasDueToSpell(LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING);
+                _warned = false;
+            }
+            _outsideMs = 0;
+            return;
+        }
+
+        if (!_warned)
+        {
+            Talk(LiMechashark::WHISPER_RETURN, driver->GetGUID());
+            me->CastSpell(me, LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING, true);
+            _warned = true;
+            _outsideMs = 0;
+            return;
+        }
+
+        _outsideMs += 1000;
+        if (_outsideMs < 15000)
+            return;
+
+        // "falls apart": the driver out, onto the beach, the shark gone
+        _ejecting = true;
+        driver->RemoveAurasDueToSpell(LiMechashark::SPELL_LEAVING_DIRE_STRAIT_WARNING);
+        driver->ExitVehicle();
+        LiMechashark::JumpToDireStraitBeach(driver);
+        me->DespawnOrUnsummon(1000);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        VehicleAI::DamageTaken(attacker, damage, dmgType);
+
+        if (damage >= me->GetHealth())
+            return;
+
+        bool const below = me->GetHealth() - damage < me->CountPctFromMaxHealth(50);
+        if (below && !_repairHinted)
+        {
+            _repairHinted = true;
+            if (Player* driver = GetDriver())
+                Talk(LiMechashark::WHISPER_REPAIR, driver->GetGUID());
+        }
+        else if (!below && me->GetHealthPct() > 75.0f)
+            _repairHinted = false;
+    }
+
+    void JustDied(Unit* killer) override
+    {
+        VehicleAI::JustDied(killer);
+
+        // the vehicle's death puts the passenger out first; he lands on the beach like after a fall-apart
+        if (_ejecting)
+            return;
+        _ejecting = true;
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _driverGuid))
+            if (player->IsInWorld() && player->GetDistance(me) < 100.0f)
+                LiMechashark::JumpToDireStraitBeach(player);
+    }
+
+private:
+    Player* GetDriver() const
+    {
+        Unit* charmer = me->GetCharmer();
+        Player* driver = charmer ? charmer->ToPlayer() : nullptr;
+        if (driver && driver->GetVehicleBase() == me)
+            return driver;
+        return nullptr;
+    }
+
+    ObjectGuid _driverGuid;
+    uint32 _checkTimer = 1000;
+    uint32 _outsideMs = 0;
+    bool _warned = false;
+    bool _ejecting = false;
+    bool _repairHinted = false;
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -3224,4 +3395,5 @@ void AddSC_lost_isle()
     // C-L2b (L2 E3 / E6)
     RegisterSpellScript(spell_lost_isles_rope_ladder_cover);
     RegisterCreatureAI(npc_lost_isles_gallywix_sling_rocket);
+    RegisterCreatureAI(npc_li_mechashark);
 }
