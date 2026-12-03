@@ -3165,11 +3165,23 @@ class npc_sassy_hardwrench : public CreatureScript
 
     struct npc_sassy_hardwrenchAI : public ScriptedAI
     {
-        npc_sassy_hardwrenchAI(Creature* creature) : ScriptedAI(creature)
+        npc_sassy_hardwrenchAI(Creature* creature) : ScriptedAI(creature), _callTimer(SASSY_CALL_INTERVAL)
         {
-
+            // Volcanoth! (24958): a credited player can stand up to ~226 yd from the bomber (Volcanoth 76 yd + 73060's
+            // 150 yd kill credit), beyond the ~90 yd a player keeps cells updating: the bomber's rider stays active so her
+            // call below runs. The only summoned 38928 is the accessory of the static Flying Bomber 242281 (static spawn
+            // 190227 is not a summon; the personal 25023 bombers 38918 carry 38869, which doesn't run this script).
+            if (creature->isSummon())
+                creature->setActive(true);
         }
 
+        enum SassyCallData
+        {
+            SASSY_QUEST_VOLCANOTH   = 24958,
+            SASSY_CALL_INTERVAL     = 1000,
+        };
+
+        uint32 _callTimer;
         GuidSet m_player_for_event;
         void Reset() override
         {
@@ -3185,7 +3197,51 @@ class npc_sassy_hardwrench : public CreatureScript
             if (itr != m_player_for_event.end())
                 return;
             m_player_for_event.insert(who->GetGUID());
-            sCreatureTextMgr->SendChat(me, TEXT_GENERIC_0, who->GetGUID());
+            TalkToPlayer(me, TEXT_GENERIC_0, who->ToPlayer());
+        }
+
+        // Volcanoth! "On victory" (wiki): Sassy yells "$n, come on! Get over here!!!" within a second of the kill, wherever
+        // the player stands in the caldera. The line-of-sight call above fires only inside the visibility range (90 yd on
+        // map 648), so a shooter on the far side heard nothing until he walked in. Once per player, shared with the call
+        // above, and personal: each player hears only his own name (TalkToPlayer). 250 yd as MoP: Volcanoth's
+        // kill credit 73060 reaches 150 yd around him, 76 yd from the bomber. Only the Sassy on the bomber calls.
+        void CallVolcanothSlayers()
+        {
+            if (!me->GetVehicleBase())
+                return;
+
+            std::list<Player*> players;
+            me->GetPlayerListInGrid(players, 250.0f);
+            for (Player* player : players)
+            {
+                if (!player->IsAlive() || player->GetQuestStatus(SASSY_QUEST_VOLCANOTH) != QUEST_STATUS_COMPLETE)
+                    continue;
+
+                if (m_player_for_event.find(player->GetGUID()) != m_player_for_event.end())
+                    continue;
+
+                if (!player->canSeeOrDetect(me))
+                    continue;
+
+                m_player_for_event.insert(player->GetGUID());
+                TalkToPlayer(me, TEXT_GENERIC_0, player);
+            }
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (_callTimer <= diff)
+            {
+                _callTimer = SASSY_CALL_INTERVAL;
+                CallVolcanothSlayers();
+            }
+            else
+                _callTimer -= diff;
+
+            if (!UpdateVictim())
+                return;
+
+            DoMeleeAttackIfReady();
         }
 
         void OnStartQuest(Player* player, Quest const* quest) override
