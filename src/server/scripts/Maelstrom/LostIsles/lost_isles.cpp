@@ -3680,6 +3680,106 @@ class npc_captured_goblin : public CreatureScript
     }
 };
 
+#include "TaskScheduler.h"
+
+// ---- C-L6 (goblin-start port): Good-bye, Sweet Oil 25207 explosions -------------------------------------------------
+// Pressing the Big Red Button (GO 205061, a type-22 spellcaster: the player casts 73892 on himself in GameObject::Use)
+// sets the KTC oil platform off. The DB2 has the pieces and nothing cast them: 73888 "Summon Explosion Controller Bunny"
+// (summons 39383 at the caster for 10 s, plus a second credit for 39393) and 73904 / 73890 / 73891 "Explosions 01-03"
+// (dummies at TARGET_DEST_NEARBY_ENTRY; conditions name the gigantic bunnies 39375). Sourced: the spells, comment
+// 2011-01-20 ("a lot of things caught on fire"). Ours (MoP): six blasts, 0.5 s then every 1.5 s, each
+// at a random bunny within 250 yd. The trigger is a SpellScript on 73892, because Legion's SmartGameObjectAI never sees a
+// type-22 use (no GossipUse override, no loot state change).
+enum LostIslesSweetOil
+{
+    QUEST_GOODBYE_SWEET_OIL                 = 25207,
+    SPELL_SWEET_OIL_SUMMON_CONTROLLER       = 73888,
+    SPELL_SWEET_OIL_EXPLOSIONS_01           = 73904,
+    SPELL_SWEET_OIL_EXPLOSIONS_02           = 73890,
+    SPELL_SWEET_OIL_EXPLOSIONS_03           = 73891,
+    NPC_SWEET_OIL_GIGANTIC_BUNNY            = 39375,
+};
+
+// 73892 Big Red Button: with Good-bye, Sweet Oil in the log (incomplete or complete), the press also starts the explosions.
+class spell_lost_isles_big_red_button : public SpellScript
+{
+    PrepareSpellScript(spell_lost_isles_big_red_button);
+
+    void HandleAfterCast()
+    {
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        if (!player)
+            return;
+
+        QuestStatus const status = player->GetQuestStatus(QUEST_GOODBYE_SWEET_OIL);
+        if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE)
+            player->CastSpell(player, SPELL_SWEET_OIL_SUMMON_CONTROLLER, true);
+    }
+
+    void Register() override
+    {
+        AfterCast += SpellCastFn(spell_lost_isles_big_red_button::HandleAfterCast);
+    }
+};
+
+// 39383 Good-bye, Sweet Oil Explosion Controller Bunny: six triggered explosions over about 8 s, then 73888's 10 s run out.
+struct npc_lost_isles_sweet_oil_explosion_controller : public ScriptedAI
+{
+    npc_lost_isles_sweet_oil_explosion_controller(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        static uint32 const sequence[] = { SPELL_SWEET_OIL_EXPLOSIONS_01, SPELL_SWEET_OIL_EXPLOSIONS_02, SPELL_SWEET_OIL_EXPLOSIONS_03,
+            SPELL_SWEET_OIL_EXPLOSIONS_01, SPELL_SWEET_OIL_EXPLOSIONS_02, SPELL_SWEET_OIL_EXPLOSIONS_03 };
+
+        uint32 delay = 500;
+        for (uint32 spellId : sequence)
+        {
+            _scheduler.Schedule(Milliseconds(delay), [this, spellId](TaskContext /*context*/)
+            {
+                me->CastSpell(me, spellId, true);
+            });
+            delay += 1500;
+        }
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// 73904 / 73890 / 73891: the nearby search returns the closest gigantic bunny only; pick a random one of the caster's
+// phase within 250 yd instead, so the blasts spread over the platform (5 bunnies share mask 32768 today, 14 after LP's H-3).
+class spell_lost_isles_sweet_oil_explosion : public SpellScript
+{
+    PrepareSpellScript(spell_lost_isles_sweet_oil_explosion);
+
+    void PickBunny(WorldObject*& target)
+    {
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
+
+        std::list<Creature*> bunnies;
+        caster->GetCreatureListWithEntryInGrid(bunnies, NPC_SWEET_OIL_GIGANTIC_BUNNY, 250.0f);
+        if (!bunnies.empty())
+            target = Trinity::Containers::SelectRandomContainerElement(bunnies);
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_lost_isles_sweet_oil_explosion::PickBunny, EFFECT_0, TARGET_DEST_NEARBY_ENTRY);
+    }
+};
+// ---- end C-L6 Good-bye, Sweet Oil ------------------------------------------------------------------------------------
+
 enum princePhases
 {
     PHASE_PRINCE_COMBAT = 1,
@@ -5435,4 +5535,7 @@ void AddSC_lost_isle()
     new spell_lost_isles_mine_follower_controller();
     new npc_lost_isles_mine_cart();
     new npc_lost_isles_mine_cart_vehicle();
+    RegisterSpellScript(spell_lost_isles_big_red_button);
+    RegisterCreatureAI(npc_lost_isles_sweet_oil_explosion_controller);
+    RegisterSpellScript(spell_lost_isles_sweet_oil_explosion);
 }
