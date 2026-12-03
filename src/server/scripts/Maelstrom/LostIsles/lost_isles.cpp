@@ -4554,6 +4554,46 @@ public:
     }
 };
 
+// 25123 Throw It On the Ground!: Blastshadow's Soulstone (73702) used on Blastshadow the Brutemaster's corpse.
+// What the player sees: the credit (39194's SmartAI SPELLHIT row: kill credit 39276), then the corpse vanishes a second
+// later (MoP; ours: the 1 s). SmartAI's FORCE_DESPAWN runs from SmartAI::UpdateAI, which a corpse never runs
+// (Creature::Update calls the AI only while alive), so the despawn is done here. The spell's conditions (13/17) allow
+// only his corpse; the 39194 / dead check stays here so nothing else is ever removed.
+enum ThrowItOnTheGround
+{
+    NPC_BLASTSHADOW_THE_BRUTEMASTER              = 39194,
+};
+
+class spell_li_blastshadows_soulstone : public SpellScriptLoader
+{
+public:
+    spell_li_blastshadows_soulstone() : SpellScriptLoader("spell_li_blastshadows_soulstone") { }
+
+    class spell_li_blastshadows_soulstone_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_li_blastshadows_soulstone_SpellScript);
+
+        void HandleDummy(SpellEffIndex /*effIndex*/)
+        {
+            Creature* target = GetHitCreature();
+            if (!target || target->GetEntry() != NPC_BLASTSHADOW_THE_BRUTEMASTER || target->IsAlive())
+                return;
+
+            target->DespawnOrUnsummon(1000);
+        }
+
+        void Register() override
+        {
+            OnEffectHitTarget += SpellEffectFn(spell_li_blastshadows_soulstone_SpellScript::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_li_blastshadows_soulstone_SpellScript();
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -4601,4 +4641,5 @@ void AddSC_lost_isle()
     new spell_li_soe_shadow_crash();
     new player_li_pool_pony_hatchlings();
     new spell_lost_isles_super_booster_rocket_boots();
+    new spell_li_blastshadows_soulstone();
 }
