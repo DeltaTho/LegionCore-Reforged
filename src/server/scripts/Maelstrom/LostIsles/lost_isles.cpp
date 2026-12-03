@@ -3449,6 +3449,18 @@ public:
     }
 };
 
+// 25122 Morale Boost (C-L5a): a Kaja'Cola Zero-One thrown at a goblin of the labor mine makes it yell an idea from one
+// shared pool (BroadcastText 37326-37365, 37413-37429; creature_text 38409 group 2, 38745 group 1, 2026_12_24_38).
+enum MoraleBoostIdeas
+{
+    SPELL_MB_INTIMIDATED                         = 73617, // the cowering slaves of the mine (creature_addon, TDB 12.1)
+    TEXT_MB_IDEA_SURVIVOR                        = 2,     // Goblin Survivor 38409
+    TEXT_MB_IDEA_CITIZEN                         = 1,     // Kezan Citizen 38745
+    NPC_MB_FOLLOWER_ACE                          = 39198, // summoned by 73602 -> 73601
+    NPC_MB_FOLLOWER_IZZY                         = 39200, // 73613 -> 73609
+    NPC_MB_FOLLOWER_GOBBER                       = 39201, // 73614 -> 73611
+};
+
 //Kaja'Cola Zero-One
 class spell_cola_zero_one : public SpellScriptLoader
 {
@@ -3479,7 +3491,10 @@ public:
             {
                 case NPC_MB_KEZAN_CITIZEN:
                 case NPC_MB_KEZAN_CITIZEN2:
-                    sCreatureTextMgr->SendChat(target->ToCreature(), TEXT_GENERIC_0, caster->GetGUID());
+                    // C-L5a: the idea pool group (group 0 mixes ideas with hurt lines), and the goblin stands up: the
+                    // Intimidated aura goes, so the cola's conditions refuse a second cola on a goblin that is leaving.
+                    sCreatureTextMgr->SendChat(target->ToCreature(), target->GetEntry() == NPC_MB_KEZAN_CITIZEN2 ? TEXT_MB_IDEA_SURVIVOR : TEXT_MB_IDEA_CITIZEN, caster->GetGUID());
+                    target->RemoveAurasDueToSpell(SPELL_MB_INTIMIDATED);
                     caster->ToPlayer()->KilledMonsterCredit(NPC_MB_KEZAN_CITIZEN2);
                     target->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, 0);
                     target->GetMotionMaster()->MoveFollow(caster, 1.0f, 0);
@@ -3500,7 +3515,35 @@ public:
                     caster->ToPlayer()->KilledMonsterCredit(NPC_MB_ACE);
                     target->ToCreature()->DespawnOrUnsummon(0);
                     break;
-            }         
+            }
+
+            // C-L5a: Ace, Izzy and Gobber yell their idea from the follower the Freed spell gave the player (TDB 12.1: "Ace to
+            // Player" 39198, "Izzy to Player" 39200; Gobber 39201 the shared pool, ours). Half a second later, once the
+            // Freed spell's triggered summon has surely run.
+            uint32 followerEntry = 0;
+            switch (target->GetEntry())
+            {
+                case NPC_MB_ACE:    followerEntry = NPC_MB_FOLLOWER_ACE;    break;
+                case NPC_MB_IZI:    followerEntry = NPC_MB_FOLLOWER_IZZY;   break;
+                case NPC_MB_GOOBER: followerEntry = NPC_MB_FOLLOWER_GOBBER; break;
+                default: break;
+            }
+
+            if (followerEntry)
+            {
+                caster->AddDelayedEvent(500, [caster, followerEntry]() -> void
+                {
+                    std::list<Creature*> followers;
+                    caster->GetAllMinionsByEntry(followers, followerEntry);
+                    for (Creature* follower : followers)
+                    {
+                        if (!follower->IsAlive())
+                            continue;
+                        sCreatureTextMgr->SendChat(follower, TEXT_GENERIC_0, caster->GetGUID());
+                        break;
+                    }
+                });
+            }
         }
 
         void Register() override
