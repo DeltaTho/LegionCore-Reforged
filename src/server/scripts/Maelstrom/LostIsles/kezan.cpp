@@ -159,197 +159,110 @@ class npc_defiant_troll : public CreatureScript
 };
 
 
-enum Rod_Enum
+// ---------------------------------------------------------------------------------------------------------------------
+// C-K1 (Kezan port, 2026-12-03): the Hot Rod 34840, Ace / Gobber / Izzy (Rolling with my Homies 14071 until Do it
+// Yourself 14070 is handed in) and the Hired Looters of Robbing Hoods (14121). Everything new sits in namespace
+// KezanHotRod; the global names after it keep AddSC_kezan's registrations.
+// ---------------------------------------------------------------------------------------------------------------------
+
+enum Rod_Enum // also read by spell_gen_radio and spell_gen_stop_playing_current_music below
 {
     RADIO_MUSIC                     = 23406,
     GOBLIN_ZONE_MUSIC               = 15962,
-
-    NPC_HIRED_LOOTER                = 35234,
-    ITEM_STOLEN_LOOT                = 47530,
-    SPELL_ADD_STOLEN_ITEM           = 67041,
-
-    SPELL_RADIO                     = 66299,
-    SPELL_STOP_RADIO                = 90247,
-    SPELL_KNOCKBACK                 = 66301,
-
-    SPELL_KEY_HOT_ROD               = 91551,  // area spell
-    SPELL_EXIT_HOT_ROD              = 66611,
-
-    SPELL_RESUMMON_IZZY             = 66646,
-    SPELL_RESUMMON_ACE              = 66644,
-    SPELL_RESUMMON_GOBER            = 66645,
-
-    EVENT_KNOCK_BACK                = 1,
 };
 
-int QuestTemplateData [4][4] = {
-    //entry     visibility   resumon seatID
-    {0, 0, 0},
-    {34959, INVISIBILITY_UNK9, 66646, 3},   // IZZY
-    {34957, INVISIBILITY_UNK7, 66644, 1},   // ACE
-    {34958, INVISIBILITY_UNK8, 66645, 2}    // GOBER
-};
-
-// Hot Rod
-class npc_hot_rod : public CreatureScript
+namespace KezanHotRod
 {
-    public:
-        npc_hot_rod() : CreatureScript("npc_hot_rod") { }
+    enum HotRodData
+    {
+        NPC_HOT_ROD                     = 34840,
 
+        // 66301 "Rolling with my Homies: Hot Rod - Knockback": knock back 90/90 in a cone (TARGET_UNIT_CONE_ENTRY), its
+        // targets limited by Legion's conditions 13/1/66301 to the Kezan Citizens 35063 / 35075 and the Hired Looters 35234
+        SPELL_HOT_ROD_KNOCKBACK         = 66301,
+
+        HOT_ROD_KNOCKBACK_INTERVAL      = 500,
+    };
+
+    // 34840 Hot Rod: summoned by the Keys to the Hot Rod (46856 -> 66393, SummonProperties 827: a minion vehicle the player
+    // drives from seat 0, CAN_CONTROL; Unit::_ExitVehicle despawns it 200 ms after he gets out). Replaces Legion's SmartAI
+    // rows on 34840 (2026_12_24_20): their PASSENGER_REMOVED casts made the player summon three more permanent homie copies
+    // on every exit, and their SET_DATA rows went to 34957-34959, whose SmartAI never runs (ScriptName wins).
+    // - The radio is the driver's to switch on: the 66299 Radio button on the car's bar (spell4, spell_gen_radio; Wowhead
+    //   14071 2010-12-11 [+44] "Don't forget to turn on your radio"). The zone music comes back when he gets out (what
+    //   90247 Stop Playing Current Music does through spell_gen_stop_playing_current_music).
+    // - While the car drives forward, the driver casts 66301 every 500 ms, at any time, not only during Robbing Hoods:
+    //   Wowhead 14071 2010-12-11 [+44] "run over citizens", 2011-01-04 [+9]. The cone reaches the citizens and looters only
+    //   (conditions); the looters' side is npc_kezan_hired_looter. The driver casts it (as MoP) so a looter knows
+    //   whose quest the hit is for.
     struct npc_hot_rodAI : public ScriptedAI
     {
-        npc_hot_rodAI(Creature* creature) : ScriptedAI(creature) {}
+        npc_hot_rodAI(Creature* creature) : ScriptedAI(creature), _knockTimer(0) { }
 
-        void Reset() override
-        { 
-            events.Reset();
-            events.ScheduleEvent(EVENT_KNOCK_BACK, 500);
-        }
+        // the driver charms the car (seat 0 CAN_CONTROL): CreatureAI::OnCharmed would switch this AI off
+        void OnCharmed(bool /*apply*/) override { }
+        void AttackStart(Unit* /*who*/) override { }
+        void EnterCombat(Unit* /*who*/) override { }
+        void MoveInLineOfSight(Unit* /*who*/) override { }
+        void EnterEvadeMode() override { }
 
-        EventMap events;
-
-        void SpellHitTarget(Unit* target, SpellInfo const* spell) override
+        void PassengerBoarded(Unit* who, int8 seatId, bool apply) override
         {
-            if (spell->Id != SPELL_KNOCKBACK)
+            Player* player = who->ToPlayer();
+            if (!player || seatId != 0)
                 return;
 
-            if(target->GetEntry() == NPC_HIRED_LOOTER)
+            if (apply)
             {
-                if(!me->GetVehicleKit())
-                    return;
-
-                Unit* passanger = me->GetVehicleKit()->GetPassenger(0);
-                if (!passanger)
-                    return;
-
-                Player* player = passanger->ToPlayer();
-                if (!player)
-                    return;
-
-                if (player->GetQuestStatus(QUEST_ROBBING_HOODS) != QUEST_STATUS_INCOMPLETE)
-                    return;
-
-                player->AddItem(ITEM_STOLEN_LOOT, 1);
-                //target->CastSpell(player, SPELL_ADD_STOLEN_ITEM, true);
-                target->CastSpell(target, 3240, false);     //kill. Blizz use spell 3617, but it not fined on dbc.
-                
+                _driverGuid = player->GetGUID();
+                _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
+            }
+            else
+            {
+                _driverGuid.Clear();
+                player->PlayDistanceSound(GOBLIN_ZONE_MUSIC, player);
             }
         }
 
         void UpdateAI(uint32 diff) override
         {
-            events.Update(diff);
+            if (_driverGuid.IsEmpty())
+                return;
 
-            while (uint32 eventId = events.ExecuteEvent())
+            if (_knockTimer > diff)
             {
-                switch (eventId)
-                {
-                    // emotes only when in vehicle.
-                    case EVENT_KNOCK_BACK:
-                        DoCast(me, SPELL_KNOCKBACK);
-                        events.ScheduleEvent(EVENT_KNOCK_BACK, 500);
-                        break;
-                }
+                _knockTimer -= diff;
+                return;
             }
-        }
-        void OnCharmed(bool apply) override
-        {
-            //AI should work all time. in original mode id't disabled
-        }
+            _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
 
-        void SetVisibilityDetect(Unit* target, InvisibilityType type, bool apply)
-        {
-            if (apply)
-                target->m_invisibilityDetect.AddFlag(type);
-            else
-                target->m_invisibilityDetect.DelFlag(type);
-            target->m_invisibilityDetect.AddValue(type, apply ? 1 : -1);
-        }
-
-        void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
-        {
-            if (Player* player = who->ToPlayer())
+            Player* driver = ObjectAccessor::GetPlayer(*me, _driverGuid);
+            if (!driver || driver->GetVehicleBase() != me)
             {
-                Quest const* qInfo = sQuestDataStore->GetQuestTemplate(QUEST_ROLLING_WITH_MY_HOMIES);
-                ASSERT(qInfo);
-
-                // Enable radio. As our veh not yet has passanger we do it a little hacky.
-                if (apply)
-                {
-                    // enable radio
-                    player->PlayDistanceSound(RADIO_MUSIC, player);
-
-                    // update visibility for QUEST_ROLLING_WITH_MY_HOMIES
-                    QuestStatusData* status = player->getQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES);
-                    if (status)
-                    //if (itr->second.Status == QUEST_STATUS_INCOMPLETE)
-                    {
-                        std::list<Creature*> Minions;
-                        for(int j = 1; j < 4; ++j)
-                        {
-                            //if we not complite we should add visibility state for finding them
-                            if (!player->GetQuestObjectiveData(qInfo, j))
-                            {
-                                SetVisibilityDetect(player, (InvisibilityType)QuestTemplateData[j][1], true);
-                                SetVisibilityDetect(me, (InvisibilityType)QuestTemplateData[j][1], true);
-                            }else
-                            {
-                                //TMP.
-                                //Minions.clear();
-                                //player->GetAllMinionsByEntry(Minions, QuestTemplateData[j][0]);
-                                //if(Minions.empty())
-                                //    player->CastSpell(player, QuestTemplateData[j][2], true);
-                                //else
-                                //{
-                                //    if(Creature* guard = *Minions.begin())
-                                //    {
-                                //        if(me->GetVehicleKit()->HasEmptySeat(QuestTemplateData[j][3]))
-                                //            guard->EnterVehicle(me, QuestTemplateData[j][3]);
-                                //    }
-                                //}
-                            }
-                        }
-                    }
-                }else
-                {
-                    //remove radio music
-                    DoCast(who, SPELL_STOP_RADIO);
-
-                    //remove visibility for QUEST_ROLLING_WITH_MY_HOMIES
-                    for(int32 i = INVISIBILITY_UNK7; i < INVISIBILITY_UNK10; ++i)
-                        SetVisibilityDetect(player, InvisibilityType(i), false);
-
-                    //check for resumon guards
-                    QuestStatusData* status = player->getQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES);
-                    if (status)
-                    //if (itr->second.Status == QUEST_STATUS_INCOMPLETE)
-                    {
-                        for(int j = 1; j < 4; ++j)
-                        {
-                            //if we not complite we should add visibility state for finding them
-                            if (player->GetQuestObjectiveData(qInfo, j))
-                            {
-                                //player->RemoveAllMinionsByFilter(QuestTemplateData[j][0]);
-                                //TMP. In some cases call crash http://pastebin.com/vcnGS701
-                                //player->CastSpell(player, QuestTemplateData[j][2], true);
-                            }
-                        }
-                    }
-                }
-
-            }else if (!apply)
-            {
-                //remove all passangers
-                who->ToCreature()->DespawnOrUnsummon();
+                _driverGuid.Clear();
+                return;
             }
+
+            if (me->HasUnitMovementFlag(MOVEMENTFLAG_FORWARD))
+                driver->CastSpell(driver, SPELL_HOT_ROD_KNOCKBACK, true);
         }
+
+    private:
+        ObjectGuid _driverGuid;
+        uint32 _knockTimer;
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    class npc_hot_rod : public CreatureScript
     {
-        return new npc_hot_rodAI(creature);
-    }
-};
+    public:
+        npc_hot_rod() : CreatureScript("npc_hot_rod") { }
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_hot_rodAI(creature);
+        }
+    };
+} // namespace KezanHotRod
 
 enum Friends
 {
@@ -388,7 +301,7 @@ class npc_roling_friends : public CreatureScript
                 {
                     case NPC_IZZY:  type = INVISIBILITY_UNK9; spellID = SPELL_SUMMON_IZZY;    break;
                     case NPC_ACE:   type = INVISIBILITY_UNK7; spellID = SPELL_SUMMON_ACE;     break;
-                    case NPC_GOBER: type = INVISIBILITY_UNK8; spellID = SPELL_RESUMMON_GOBER; break;
+                    case NPC_GOBER: type = INVISIBILITY_UNK8; spellID = SPELL_SUMMON_GOBER;   break;
                     default:
                         return;
                 }
@@ -1546,4 +1459,5 @@ void AddSC_kezan()
     new go_kajamite_deposit();
     new spell_kezan_gasbot_master();
     new npc_kezan_gasbot();
+    new KezanHotRod::npc_hot_rod();
 }
