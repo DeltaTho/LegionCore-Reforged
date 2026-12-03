@@ -12,6 +12,8 @@ Cosmetic toDo:
 #include "QuestData.h"
 #include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
 #include "MovementTypedefs.h"                                   // Movement::gravity (the monkey launch, B-MONKEY)
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
 
 enum isle_quests
 {
@@ -4637,6 +4639,330 @@ public:
     }
 };
 
+// 25024 Repel the Paratroopers: the battle at the two ramps below the Warchief's Lookout (L5 B5, MoP).
+// What the player sees (quest text: planes drop Alliance Paratroopers onto the coast, the battlesworn and scouts hold the
+// two ramps; comment 2014 [+4]: the fight is right beside the Lookout): Alliance Paratroopers float down on parachutes
+// (73429) onto the beach in front of each ramp and fight the Orc Battlesworn at its foot, who also go for a paratrooper
+// that stands within 20 yd. Neither side wins: no NPC takes a paratrooper below 55 % (a player who finishes it gets the
+// credit: Creature::IsDamageEnoughForLootingAndReward wants half the damage from players) nor an orc below 85 %.
+// Legion has the 26 Battlesworn and 6 Scouts of TDB 12.1's phase 183 at the ramps (mask 16384) with no AI, and no dropper.
+// The drop controller is the Battlesworn standing first in each ramp's line (TDB 12.1 394271 / 394307; Legion has no
+// per-spawn ScriptName, so the role goes by spawn position). Retail's drop spell 73327 (summon 39042 at the caster: the
+// plane) has no caster here.
+// Ours (MoP's): the drop points (beach, 20-30 yd in front of each ramp), every 30-40 s, at most 2 per ramp alive, only
+// while a player is within 70 yd of the drop point, a 30 yd fall at 3 yd/s, 5 min lifetime that also runs in a fight, the
+// 20 yd / 40 yd searches, the 55 % / 85 % floors.
+// The fall: a flying spline without the gravity flags (Creature::UpdateMovementFlags turns them off every update for an
+// entry without a Flight row, and a Flight row would make the landed paratrooper path like a flyer).
+enum RampBattle
+{
+    NPC_RB_ALLIANCE_PARATROOPER                  = 39042,
+    NPC_RB_ORC_BATTLESWORN                       = 39044,
+    SPELL_RB_PARACHUTE                           = 73429,
+    SPELL_RB_SHOOT                               = 6660,  // the paratroopers' creature_template_spell
+    RB_DROPS_ALIVE_MAX                           = 2,
+    RB_ORC_FLOOR_PCT                             = 85,
+    RB_PARATROOPER_FLOOR_PCT                     = 55,
+    RB_FALL_HEIGHT                               = 30,
+    RB_FALL_TIMEOUT                              = 20000, // a drop not down by then is set down where it is
+    ACTION_RB_LANDED                             = 1,
+};
+
+struct RampBattleRamp
+{
+    Position Controller;  // spawn spot of the Battlesworn that drops this ramp's paratroopers
+    Position Drops[2];
+};
+
+static RampBattleRamp const RampBattleRamps[2] =
+{
+    { { 1704.24f, 2859.21f, 12.243f }, { { 1705.0f, 2885.0f, 8.7f }, { 1725.0f, 2888.0f, 8.0f } } },    // north ramp (Kilag's), 242446
+    { { 1855.82f, 2757.10f, 13.8325f }, { { 1862.0f, 2780.0f, 10.4f }, { 1850.0f, 2785.0f, 9.8f } } },  // east ramp, 242485
+};
+
+// Damage from anything that is not a player (or a player's pet) never takes the creature below pct of its health.
+static void RampBattleHealthFloor(Creature* me, Unit* attacker, uint32& damage, uint32 pct)
+{
+    if (!damage || !attacker || attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+        return;
+
+    uint64 const floor = me->CountPctFromMaxHealth(pct);
+    if (me->GetHealth() <= floor)
+        damage = 0;
+    else if (me->GetHealth() - damage < floor)
+        damage = uint32(me->GetHealth() - floor);
+}
+
+// Orc Battlesworn 39044: every spawn (the Lookout's too) attacks a landed paratrooper within 20 yd; the first of each ramp
+// line also drops them.
+class npc_li_ramp_orc : public CreatureScript
+{
+public:
+    npc_li_ramp_orc() : CreatureScript("npc_li_ramp_orc") { }
+
+    struct npc_li_ramp_orcAI : public ScriptedAI
+    {
+        npc_li_ramp_orcAI(Creature* creature) : ScriptedAI(creature) { }
+
+        struct Drop
+        {
+            ObjectGuid Guid;
+            Position Ground;
+            uint32 FallTime;
+            bool Landed;
+        };
+
+        void Reset() override
+        {
+            _searchTimer = urand(3000, 6000);
+        }
+
+        void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+        {
+            RampBattleHealthFloor(me, attacker, damage, RB_ORC_FLOOR_PCT);
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (!_rampChecked)
+            {
+                // the role goes by the spawn spot (the creature's spawn data), checked once it is in the world
+                _rampChecked = true;
+                float x, y, z;
+                me->GetRespawnPosition(x, y, z);
+                for (int8 i = 0; i < 2; ++i)
+                    if (RampBattleRamps[i].Controller.GetExactDist(x, y, z) < 2.0f)
+                        _ramp = i;
+            }
+
+            if (_ramp >= 0)
+                UpdateController(diff);
+
+            if (!me->isInCombat() && !me->IsInEvadeMode())
+            {
+                if (_searchTimer <= diff)
+                {
+                    _searchTimer = urand(3000, 6000);
+                    if (Creature* para = FindLandedParatrooper(20.0f))
+                        AttackStart(para);
+                }
+                else
+                    _searchTimer -= diff;
+            }
+
+            if (!UpdateVictim())
+                return;
+
+            DoMeleeAttackIfReady();
+        }
+
+    private:
+        bool _rampChecked = false;
+        int8 _ramp = -1;
+        uint32 _searchTimer = 3000;
+        uint32 _dropTimer = urand(5000, 15000);
+        uint32 _tick = 500;
+        std::vector<Drop> _drops;
+
+        Creature* FindLandedParatrooper(float range) const
+        {
+            std::list<Creature*> paras;
+            me->GetCreatureListWithEntryInGrid(paras, NPC_RB_ALLIANCE_PARATROOPER, range);
+            Creature* nearest = nullptr;
+            for (Creature* para : paras)
+            {
+                if (!para->IsAlive() || para->HasAura(SPELL_RB_PARACHUTE) || !me->IsValidAttackTarget(para))
+                    continue;
+                if (!nearest || me->GetExactDist(para) < me->GetExactDist(nearest))
+                    nearest = para;
+            }
+            return nearest;
+        }
+
+        void UpdateController(uint32 diff)
+        {
+            if (_tick <= diff)
+            {
+                _tick = 500;
+                UpdateDrops();
+            }
+            else
+                _tick -= diff;
+
+            if (_dropTimer <= diff)
+            {
+                _dropTimer = urand(30000, 40000);
+                TryDrop();
+            }
+            else
+                _dropTimer -= diff;
+        }
+
+        void TryDrop()
+        {
+            if (_drops.size() >= RB_DROPS_ALIVE_MAX || !me->IsAlive())
+                return;
+
+            Position ground = RampBattleRamps[_ramp].Drops[urand(0, 1)];
+            ground.m_positionX += frand(-4.0f, 4.0f);
+            ground.m_positionY += frand(-4.0f, 4.0f);
+            float const groundZ = me->GetHeight(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ() + 5.0f, true, 20.0f);
+            if (groundZ > INVALID_HEIGHT)
+                ground.m_positionZ = groundZ;
+
+            // only for players who can see the fall: their cells update, and nothing drops onto an empty beach
+            std::list<Player*> players;
+            me->GetPlayerListInGrid(players, 100.0f);
+            bool watched = false;
+            for (Player* player : players)
+                if (player->IsAlive() && player->GetExactDist2d(ground.GetPositionX(), ground.GetPositionY()) < 70.0f)
+                    watched = true;
+            if (!watched)
+                return;
+
+            TempSummon* para = me->SummonCreature(NPC_RB_ALLIANCE_PARATROOPER, ground.GetPositionX(), ground.GetPositionY(),
+                ground.GetPositionZ() + float(RB_FALL_HEIGHT), frand(0.0f, float(M_PI) * 2.0f), TEMPSUMMON_TIMED_DESPAWN, 300000);
+            if (!para)
+                return;
+
+            // home is the landing point from the start: a drop that evades while still falling goes down, not back up
+            para->SetHomePosition(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), para->GetOrientation());
+            para->SetReactState(REACT_PASSIVE);
+            para->CastSpell(para, SPELL_RB_PARACHUTE, true);
+            LaunchFall(para, ground);
+            _drops.push_back({ para->GetGUID(), ground, 0, false });
+        }
+
+        // a 30 yd fall at 3 yd/s (about 10 s), on a flying spline (see the note above the enum)
+        static void LaunchFall(Creature* para, Position const& ground)
+        {
+            para->GetMotionMaster()->MoveIdle();
+            Movement::MoveSplineInit init(*para);
+            init.MoveTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), false, true);
+            init.SetFly();
+            init.SetVelocity(3.0f);
+            init.Launch();
+        }
+
+        void UpdateDrops()
+        {
+            for (auto itr = _drops.begin(); itr != _drops.end();)
+            {
+                Creature* para = ObjectAccessor::GetCreature(*me, itr->Guid);
+                if (!para || !para->IsAlive())
+                {
+                    itr = _drops.erase(itr);
+                    continue;
+                }
+
+                if (!itr->Landed)
+                {
+                    itr->FallTime += 500;
+                    bool const down = para->GetExactDist(&itr->Ground) < 2.0f;
+                    if (!down && itr->FallTime < RB_FALL_TIMEOUT && para->movespline->Finalized())
+                        LaunchFall(para, itr->Ground);   // something stopped the fall (a knock-back): float on down
+                    else if (down || itr->FallTime >= RB_FALL_TIMEOUT)
+                    {
+                        itr->Landed = true;
+                        if (!down)
+                            para->NearTeleportTo(itr->Ground.GetPositionX(), itr->Ground.GetPositionY(), itr->Ground.GetPositionZ(), para->GetOrientation());
+                        para->RemoveAurasDueToSpell(SPELL_RB_PARACHUTE);
+                        para->SetHomePosition(itr->Ground.GetPositionX(), itr->Ground.GetPositionY(), itr->Ground.GetPositionZ(), para->GetOrientation());
+                        para->SetReactState(REACT_AGGRESSIVE);
+                        if (para->IsAIEnabled)
+                            para->AI()->DoAction(ACTION_RB_LANDED);
+                    }
+                }
+                ++itr;
+            }
+        }
+    };
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        return new npc_li_ramp_orcAI(creature);
+    }
+};
+
+// Alliance Paratrooper 39042, as dropped by npc_li_ramp_orc: passive while it falls; landed, it goes for the nearest
+// Battlesworn within 40 yd, shoots (6660) from range and fights in melee; players find it hostile as before.
+class npc_li_alliance_paratrooper : public CreatureScript
+{
+public:
+    npc_li_alliance_paratrooper() : CreatureScript("npc_li_alliance_paratrooper") { }
+
+    struct npc_li_alliance_paratrooperAI : public ScriptedAI
+    {
+        npc_li_alliance_paratrooperAI(Creature* creature) : ScriptedAI(creature) { }
+
+        void Reset() override
+        {
+            _shootTimer = urand(1000, 3000);
+            _searchTimer = 1000;
+        }
+
+        void DoAction(int32 action) override
+        {
+            if (action == ACTION_RB_LANDED)
+                _landed = true;
+        }
+
+        void MoveInLineOfSight(Unit* who) override
+        {
+            if (me->HasAura(SPELL_RB_PARACHUTE))
+                return;
+
+            ScriptedAI::MoveInLineOfSight(who);
+        }
+
+        void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+        {
+            RampBattleHealthFloor(me, attacker, damage, RB_PARATROOPER_FLOOR_PCT);
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (_landed && !me->isInCombat() && !me->IsInEvadeMode())
+            {
+                if (_searchTimer <= diff)
+                {
+                    _searchTimer = 3000;
+                    if (Creature* orc = me->FindNearestCreature(NPC_RB_ORC_BATTLESWORN, 40.0f, true))
+                        if (me->IsValidAttackTarget(orc))
+                            AttackStart(orc);
+                }
+                else
+                    _searchTimer -= diff;
+            }
+
+            if (!UpdateVictim())
+                return;
+
+            if (_shootTimer <= diff)
+            {
+                _shootTimer = urand(4500, 5700);
+                if (Unit* victim = me->getVictim())
+                    if (!me->IsWithinMeleeRange(victim) && me->IsWithinDistInMap(victim, 30.0f))
+                        DoCast(victim, SPELL_RB_SHOOT);
+            }
+            else
+                _shootTimer -= diff;
+
+            DoMeleeAttackIfReady();
+        }
+
+    private:
+        bool _landed = false;
+        uint32 _shootTimer = 2000;
+        uint32 _searchTimer = 1000;
+    };
+
+    CreatureAI* GetAI(Creature* creature) const override
+    {
+        return new npc_li_alliance_paratrooperAI(creature);
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -4685,4 +5011,6 @@ void AddSC_lost_isle()
     new player_li_pool_pony_hatchlings();
     new spell_lost_isles_super_booster_rocket_boots();
     new spell_li_blastshadows_soulstone();
+    new npc_li_ramp_orc();
+    new npc_li_alliance_paratrooper();
 }
