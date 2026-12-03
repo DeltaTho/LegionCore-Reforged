@@ -2715,9 +2715,29 @@ public:
         npc_omlot_warriorAI(Creature* creature) : npc_escortAI(creature) {}
         EventMap events;
 
+        // The aftermath corpses (2026_12_23_24: the 31 spawns in phase mask 8192 = retail 182, auras 71333 29266, flags
+        // IMMUNE_TO_PC | IMMUNE_TO_NPC | NOT_SELECTABLE from the spawn row) lie dead in the town: no attack path, no aggro,
+        // and the spawn's immune flags stay. Keyed on the data (the mask or the feign-death aura), never on guids.
+        bool IsAftermathCorpse() const
+        {
+            return me->GetPhaseMask() == 8192 || me->HasAura(SPELL_PERMAMENT_DEATH);
+        }
+
+        void MoveInLineOfSight(Unit* who) override
+        {
+            if (IsAftermathCorpse())
+                return;
+
+            npc_escortAI::MoveInLineOfSight(who);
+        }
+
         void Reset() override
         {
             events.Reset();
+
+            if (IsAftermathCorpse())
+                return;
+
             me->setActive(true);
             Start(false, false);
             if (me->GetPositionY() < 2285.0f)
