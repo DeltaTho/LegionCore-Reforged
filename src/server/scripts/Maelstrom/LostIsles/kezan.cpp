@@ -2706,6 +2706,89 @@ public:
     }
 };
 
+// ===========================================================================
+// C-K3 (goblin port, 2026-12-03): 447 sabotage visuals, Life Savings drive and login net, the party's fireworks.
+// Ported from MoP 5.4.8 zone_kezan_escape.cpp / zone_kezan.cpp; Legion differences are noted per script.
+// ===========================================================================
+#include "SpellScript.h"
+#include "TemporarySummon.h"
+
+namespace KezanC3
+{
+
+// ---------------------------------------------------------------------------
+// 14125 "447": the sabotage visuals.
+// Each quest goober casts its force spell on the user (Data10: 201735 Defective Generator -> 70197, 201733 Leaky Stove -> 70238,
+// 201734 Flammable Bed -> 70245). In 7.3.5 those only put a 100 ms "Master" marker on the player (70223 / 70239, or the 70251
+// missile for the bed); the summons that show the sabotage - 70198 / 70241 / 70249 "447: Summon Overloaded Generator / Stove
+// Leak / Smoldering Bed" (DEST_NEARBY_ENTRY, conditions: the goober), creatures 37561 / 37590 / 37594 whose SmartAI puts on the
+// visual aura (70226 / 70236 / 70250) and despawns after 60 s - were never cast in Legion.
+// What the player sees: sparks at the generator, gas at the stove, a smouldering bed, for a minute after each use.
+// Sourced: the spells and summons (7.3.5 DB2). Ours (MoP): the force spell makes the user cast the summon instead of
+// the marker, once per object and player while his helper lives (a quick second click summons nothing).
+// ---------------------------------------------------------------------------
+enum Sabotage447
+{
+    QUEST_447_SABOTAGE                  = 14125,
+    SPELL_447_FORCE_GENERATOR           = 70197,
+    SPELL_447_FORCE_STOVE               = 70238,
+    SPELL_447_FORCE_BED                 = 70245,
+    SPELL_447_SUMMON_GENERATOR          = 70198,
+    SPELL_447_SUMMON_STOVE              = 70241,
+    SPELL_447_SUMMON_BED                = 70249,
+    NPC_447_OVERLOADED_GENERATOR        = 37561,
+    NPC_447_STOVE_LEAK                  = 37590,
+    NPC_447_SMOLDERING_BED              = 37594,
+};
+
+class spell_447_sabotage_visual : public SpellScript
+{
+    PrepareSpellScript(spell_447_sabotage_visual);
+
+    void HandleForceCast(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* player = GetHitPlayer();
+        if (!player || player->GetQuestStatus(QUEST_447_SABOTAGE) == QUEST_STATUS_REWARDED)
+            return;
+
+        uint32 summonSpell = 0, entry = 0;
+        switch (GetSpellInfo()->Id)
+        {
+            case SPELL_447_FORCE_GENERATOR: summonSpell = SPELL_447_SUMMON_GENERATOR; entry = NPC_447_OVERLOADED_GENERATOR; break;
+            case SPELL_447_FORCE_STOVE:     summonSpell = SPELL_447_SUMMON_STOVE;     entry = NPC_447_STOVE_LEAK;           break;
+            case SPELL_447_FORCE_BED:       summonSpell = SPELL_447_SUMMON_BED;       entry = NPC_447_SMOLDERING_BED;       break;
+            default: return;
+        }
+
+        std::list<Creature*> live;
+        player->GetCreatureListWithEntryInGrid(live, entry, 40.0f);
+        for (Creature* helper : live)
+            if (helper->IsAlive() && helper->isSummon() && helper->ToTempSummon()->GetSummonerGUID() == player->GetGUID())
+                return;
+
+        player->CastSpell(player, summonSpell, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_447_sabotage_visual::HandleForceCast, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
+    }
+};
+
+} // namespace KezanC3
+
+// Registered from AddSC_kezan (one call, so the other C++ sections' registrations merge around it).
+static void AddSC_kezan_c_k3()
+{
+    using namespace KezanC3;
+    RegisterSpellScript(spell_447_sabotage_visual);
+}
+// ===========================================================================
+// end C-K3
+// ===========================================================================
+
 void AddSC_kezan()
 {
     new npc_defiant_troll;
@@ -2732,4 +2815,5 @@ void AddSC_kezan()
     new KezanFootball::player_kezan_football();
     new KezanBoulders::npc_kezan_bazillion_boulder_caster();
     new KezanBoulders::player_kezan_bazillion_boulders();
+    AddSC_kezan_c_k3();
 }
