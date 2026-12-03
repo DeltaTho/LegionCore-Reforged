@@ -1094,270 +1094,699 @@ class VehicleTriger : public BasicEvent
         uint32 _spell;
 };
 
-//48526
-class npc_bilgewater_buccaneer_click : public CreatureScript
+// ---------------------------------------------------------------------------------------------------------------------
+// 24502 Necessary Roughness / 24503 (28414) Fourth and Goal (C-K2, event brief KA2 E2; data 2026_12_22_16).
+// What the player sees:
+// - Necessary Roughness: he clicks the parked shredder 48526 next to the pitch and sits in his own Bilgewater Buccaneer 37179
+//   (70015, its ride 70016 gives the "get in" credit 48271). The shredder says "Throw your Footbombs at those Steamwheedle
+//   Sharks!" to him, and 5 s later eight Steamwheedle Sharks 37114 (his own, nobody else sees them) walk at him from the far
+//   end of the pitch; a footbomb (69992 -> 69993) that lands on one drops it and counts it. When none is left (all hit, or
+//   gone after 2 min) a new set walks in 2 s later, until he has eight. He hands the quest in from the tracker, seated.
+// - Fourth and Goal (pop-up after the hand-in, or the Coach): he is taken out of the shredder, set down at the parked
+//   shredder's spot facing the far goal, and 1 s later sits in the kicking shredder 37213 (70075). Coach Crosscheck tells him
+//   "Kick the Footbomb between the smokestacks up and behind the opposing goal!" (to him only). A kick (70051 -> 70052) aimed
+//   through the smokestacks and long enough scores when the ball gets there; the ground shakes, Deathwing flies over the
+//   pitch (his own copy of Legion's Deathwing 423070, path 423070, his yell), Ace and Izzy (if still with him) say their
+//   lines, and 6 s after the goal he is put down. He hands the quest in to the Coach.
+// Sources: TDB 4.4.2 / 12.1.0 (templates; no static sharks), MoP/LoA data (spellclick 70015/70075, VehicleId 579), 7.3.5 spells (70015 summons 37179 and
+// rides it with 70016 = credit 48271; 69971-69982 summon the sharks at Legion's spell_target_position spots; 70075 summons
+// 37213; 66322 / 423070 Deathwing), Wowhead 24502/24503 comments (aim between the smokestacks), wiki 24503 (the homies'
+// lines, the ground shaking). Legion's own: the shark spots and walk-in end points (UWOW's npc_steamwheedle_shark, unused),
+// Deathwing 423070 and his path/texts, the radio loop, the boarding line. MoP's (ours there, kept): the private sharks and
+// the 2 s re-wave, the kick judge's tolerances, the 1 s steps of the 24503 hand-over, the 6 s eject, the earthquake.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace KezanFootball
 {
-    public:
-        npc_bilgewater_buccaneer_click() : CreatureScript("npc_bilgewater_buccaneer_click") {}
+    enum FootballData
+    {
+        FB_MAP_KEZAN                    = 648,
 
-        struct npc_bilgewater_buccaneer_clickAI : public CreatureAI
+        FB_QUEST_NECESSARY_ROUGHNESS    = 24502,
+        FB_QUEST_FOURTH_AND_GOAL        = 24503,
+        FB_QUEST_FOURTH_AND_GOAL_ALT    = 28414,
+
+        FB_NPC_COACH_CROSSCHECK         = 37106,
+        FB_NPC_BUCCANEER_SHARKS         = 37179,
+        FB_NPC_BUCCANEER_GOAL           = 37213,
+        FB_NPC_STEAMWHEEDLE_SHARK       = 37114,
+        FB_NPC_GOAL_TARGET              = 37203,
+        FB_NPC_DEATHWING                = 423070,   // Legion's flyover Deathwing (SmartAI: path 423070, yell, emote)
+        FB_NPC_ACE_COPY                 = 34957,
+        FB_NPC_IZZY_COPY                = 34959,
+
+        FB_SPELL_THROW_FOOTBOMB_HIT     = 69993,
+        FB_SPELL_SUMMON_GOAL_SHREDDER   = 70075,
+        FB_SPELL_RIDE_HARDCODED         = 46598,
+        FB_SPELL_GROUND_RUMBLE          = 78607,
+
+        FB_TALK_BUCCANEER_SHARKS        = 0,        // 37179: "Throw your Footbombs at those Steamwheedle Sharks!" (42)
+        FB_TALK_COACH_KICK              = 0,        // 37106: "Kick the Footbomb between the smokestacks ..." (41)
+
+        FB_SOUND_SHARKS                 = 17466,    // Legion's loops while seated (npc_bilgewater_buccaneer / _2)
+        FB_SOUND_GOAL                   = 17467,
+
+        FB_ACTION_HOMIES_DEATHWING      = 3,        // KezanHotRod::ACTION_HOMIES_DEATHWING_LINES (C-K1)
+
+        FB_SHARK_COUNT                  = 8,
+        FB_SHARK_LIFETIME               = 120000,
+        FB_SHARK_START_DELAY            = 3000,
+        FB_FIRST_WAVE_DELAY             = 5000,
+        FB_WAVE_CHECK_INTERVAL          = 2000,
+        FB_EJECT_DELAY                  = 6000,
+        FB_DEATHWING_LIFETIME           = 60000,
+    };
+
+    // The parked shredder 48526 (Legion spawn 240083) is where both shredders stand; facing the far goal.
+    Position const KickSpot = { -8250.91f, 1484.29f, 41.4999f, 3.12414f };
+    float const KICK_SPOT_RANGE = 100.0f;   // a 24503 taken further away (never at the pitch) gets no hand-over
+
+    // 37203 Fourth and Goal Target between the smokestacks (TDB 4.4.2 / 12.1.0 spot; 2026_12_22_16 moves Legion's spawn there)
+    Position const GoalTargetPos = { -8385.2f, 1482.47f, 126.73f, 0.0f };
+
+    // Legion's 37203 SmartAI id 1 summoned Deathwing here (20 yd over the pitch) before his path 423070
+    Position const DeathwingSpawnPos = { -8261.16f, 1486.31f, 63.6325f, 2.945f };
+
+    // Legion's spell_target_position of 69971 and 69976-69982 (the eight shark spots at the far end of the pitch) and the
+    // last point of each shark's walk in UWOW's npc_steamwheedle_shark (not registered in Legion), 10 yd short of the shredder
+    Position const SharkSpawnPos[FB_SHARK_COUNT] =
+    {
+        { -8288.62f, 1479.97f, 43.8908f, 0.0f },
+        { -8273.75f, 1484.46f, 42.9395f, 0.0f },
+        { -8288.08f, 1487.72f, 43.8463f, 0.0f },
+        { -8281.04f, 1477.49f, 43.3046f, 0.0f },
+        { -8281.33f, 1490.41f, 43.4756f, 0.0f },
+        { -8295.10f, 1484.91f, 44.3231f, 0.0f },
+        { -8294.66f, 1474.68f, 44.2946f, 0.0f },
+        { -8294.61f, 1493.67f, 44.6239f, 0.0f },
+    };
+
+    Position const SharkEndPos[FB_SHARK_COUNT] =
+    {
+        { -8260.878f, 1483.131f, 42.17003f, 0.0f },
+        { -8260.942f, 1484.347f, 42.16010f, 0.0f },
+        { -8261.186f, 1485.215f, 42.14810f, 0.0f },
+        { -8260.705f, 1482.075f, 42.14810f, 0.0f },
+        { -8260.743f, 1486.248f, 42.14829f, 0.0f },
+        { -8260.942f, 1484.410f, 42.14810f, 0.0f },
+        { -8260.713f, 1482.114f, 42.14810f, 0.0f },
+        { -8260.721f, 1486.349f, 42.16659f, 0.0f },
+    };
+
+    bool IsFourthAndGoal(uint32 questId)
+    {
+        return questId == FB_QUEST_FOURTH_AND_GOAL || questId == FB_QUEST_FOURTH_AND_GOAL_ALT;
+    }
+
+    bool HasFourthAndGoalIncomplete(Player* player)
+    {
+        return player->GetQuestStatus(FB_QUEST_FOURTH_AND_GOAL) == QUEST_STATUS_INCOMPLETE ||
+            player->GetQuestStatus(FB_QUEST_FOURTH_AND_GOAL_ALT) == QUEST_STATUS_INCOMPLETE;
+    }
+
+    bool HasScored(Player* player)
+    {
+        for (uint32 questId : { uint32(FB_QUEST_FOURTH_AND_GOAL), uint32(FB_QUEST_FOURTH_AND_GOAL_ALT) })
         {
-            npc_bilgewater_buccaneer_clickAI(Creature* creature) : CreatureAI(creature)
-            {
-                me->SetReactState(REACT_PASSIVE);
-            }
+            QuestStatus status = player->GetQuestStatus(questId);
+            if (status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_REWARDED)
+                return true;
+        }
+        return false;
+    }
 
-            void Reset() override {}
-            
-            void OnSpellClick(Unit* clicker) override
+    Player* GetDriver(Creature* vehicle)
+    {
+        Vehicle* kit = vehicle->GetVehicleKit();
+        Unit* passenger = kit ? kit->GetPassenger(0) : nullptr;
+        return passenger ? passenger->ToPlayer() : nullptr;
+    }
+
+    // 48526 Bilgewater Buccaneer (the parked shredder): spellclick 70015 (24502 taken) / 70075 (24503 or 28414 taken), from
+    // 2026_12_22_16. Legion's OnSpellClick completed Necessary Roughness outright or gave the Fourth and Goal credit on a click
+    // ("HACK!!!!!!!!"); the quests are now done in the summoned shredders, so the click only casts the spellclick spell.
+    class npc_bilgewater_buccaneer_click : public CreatureScript
+    {
+        public:
+            npc_bilgewater_buccaneer_click() : CreatureScript("npc_bilgewater_buccaneer_click") { }
+
+            struct npc_bilgewater_buccaneer_clickAI : public CreatureAI
             {
-                if (clicker->ToPlayer()) //HACK!!!!!!!!
+                npc_bilgewater_buccaneer_clickAI(Creature* creature) : CreatureAI(creature)
                 {
-                    if (clicker->ToPlayer()->GetQuestStatus(QUEST_NECESSARY_ROUGHNESS) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        clicker->ToPlayer()->CompleteQuest(QUEST_NECESSARY_ROUGHNESS);
-                        //clicker->CastSpell(clicker, 70015, true); // VEH_PHASE_1
-                    }
-                    else if (clicker->ToPlayer()->GetQuestStatus(QUEST_GOAL) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        clicker->ToPlayer()->KilledMonsterCredit(NPC_PHASE_2_TARGET);
-                        //clicker->CastSpell(clicker, SPELL_SUMMON_VEH_PHASE_2, true);
-                    }
-                    else if (clicker->ToPlayer()->GetQuestStatus(QUEST_GOAL_2) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        clicker->ToPlayer()->KilledMonsterCredit(NPC_PHASE_2_TARGET);
-                        //clicker->CastSpell(clicker, SPELL_SUMMON_VEH_PHASE_2, true);
-                    }
+                    me->SetReactState(REACT_PASSIVE);
                 }
-            }
-            
-            void EnterCombat(Unit* who) override {}
 
-            void UpdateAI(uint32 diff) override {}
+                void Reset() override { }
+                void EnterCombat(Unit* /*who*/) override { }
+                void UpdateAI(uint32 /*diff*/) override { }
+            };
+
+            CreatureAI* GetAI(Creature* creature) const override
+            {
+                return new npc_bilgewater_buccaneer_clickAI(creature);
+            }
+    };
+
+    // 37179 Bilgewater Buccaneer (Necessary Roughness): a minion vehicle (SummonProperties 3090, personal) the player
+    // controls from seat 0 (CAN_CONTROL: the AI keeps running through the empty OnCharmed). Its bar spell 69992 Throw Footbomb
+    // is cast by the shredder; 69993 lands on the sharks (conditions 13/1/69993 -> 37114, 2026_12_22_16).
+    class npc_bilgewater_buccaneer : public CreatureScript
+    {
+        public:
+            npc_bilgewater_buccaneer() : CreatureScript("npc_bilgewater_buccaneer") { }
+
+        struct npc_bilgewater_buccaneerAI : public ScriptedAI
+        {
+            npc_bilgewater_buccaneerAI(Creature* creature) : ScriptedAI(creature), _sharks(creature)
+            {
+                me->SetControlled(true, UNIT_STATE_ROOT);
+            }
+
+            void Reset() override
+            {
+                _soundTimer = 0;
+                _waveTimer = 0;
+            }
+
+            void OnCharmed(bool /*apply*/) override { }
+            void AttackStart(Unit* /*who*/) override { }
+            void EnterEvadeMode() override { }
+
+            // 70015 lasts for good (SpellDuration 21) and PassengerBoarded(false) is the only other way out: if its ride 70016
+            // never seats the clicker, the shredder goes after 5 s like the kicking shredder 37213 and the vault
+            void IsSummonedBy(Unit* /*summoner*/) override
+            {
+                if (_driverGuid.IsEmpty())
+                    _boardTimeout = 5000;
+            }
+
+            void JustSummoned(Creature* summon) override
+            {
+                _sharks.Summon(summon);
+            }
+
+            void SummonedCreatureDespawn(Creature* summon) override
+            {
+                _sharks.Despawn(summon);
+            }
+
+            void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+            {
+                Player* player = who->ToPlayer();
+                if (!player)
+                    return;
+
+                if (!apply)
+                {
+                    // out of the shredder (left, hand-over to Fourth and Goal, logout, death): the sharks and the shredder go
+                    _sharks.DespawnAll();
+                    _driverGuid.Clear();
+                    _soundTimer = 0;
+                    _waveTimer = 0;
+                    me->DespawnOrUnsummon(1000);
+                    return;
+                }
+
+                _driverGuid = player->GetGUID();
+                _boardTimeout = 0;
+                if (player->GetQuestStatus(FB_QUEST_NECESSARY_ROUGHNESS) != QUEST_STATUS_INCOMPLETE)
+                    return;
+
+                sCreatureTextMgr->SendChat(me, FB_TALK_BUCCANEER_SHARKS, player->GetGUID());
+                _soundTimer = 1000;
+                _waveTimer = FB_FIRST_WAVE_DELAY;
+            }
+
+            void UpdateAI(uint32 diff) override
+            {
+                // summoned but never boarded: don't stand there for good
+                if (_boardTimeout)
+                {
+                    if (_boardTimeout <= diff)
+                    {
+                        _boardTimeout = 0;
+                        if (_driverGuid.IsEmpty())
+                            me->DespawnOrUnsummon();
+                    }
+                    else
+                        _boardTimeout -= diff;
+                }
+
+                if (_driverGuid.IsEmpty())
+                    return;
+
+                Player* player = ObjectAccessor::GetPlayer(*me, _driverGuid);
+                if (!player || !player->IsOnVehicle(me))
+                    return;
+
+                QuestStatus const status = player->GetQuestStatus(FB_QUEST_NECESSARY_ROUGHNESS);
+                if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_REWARDED)
+                {
+                    // abandoned, or handed in from the tracker (Fourth and Goal's pop-up, if taken, hands him over itself)
+                    player->ExitVehicle();
+                    return;
+                }
+
+                bool const incomplete = status == QUEST_STATUS_INCOMPLETE;
+
+                if (_soundTimer)
+                {
+                    if (_soundTimer <= diff)
+                    {
+                        player->PlayDirectSound(FB_SOUND_SHARKS, player);
+                        _soundTimer = incomplete ? 1000 : 0;
+                    }
+                    else
+                        _soundTimer -= diff;
+                }
+
+                if (!incomplete)
+                {
+                    // eight sharks down (or the quest dropped): the rest leave the pitch; he hands in from the tracker
+                    if (!_sharks.empty())
+                        _sharks.DespawnAll();
+                    _waveTimer = 0;
+                    return;
+                }
+
+                if (!_waveTimer)
+                    return;
+
+                if (_waveTimer > diff)
+                {
+                    _waveTimer -= diff;
+                    return;
+                }
+
+                _waveTimer = FB_WAVE_CHECK_INTERVAL;
+                if (!HasLiveShark())
+                    SummonSharks(player);
+            }
+
+        private:
+            bool HasLiveShark()
+            {
+                for (ObjectGuid const& guid : _sharks)
+                    if (Creature* shark = ObjectAccessor::GetCreature(*me, guid))
+                        if (shark->IsAlive())
+                            return true;
+                return false;
+            }
+
+            // The sharks belong to this shredder (it is their summoner, so its footbombs count) and are seen by its driver only
+            void SummonSharks(Player* player)
+            {
+                for (uint8 i = 0; i < FB_SHARK_COUNT; ++i)
+                    if (Creature* shark = me->SummonCreature(FB_NPC_STEAMWHEEDLE_SHARK, SharkSpawnPos[i], TEMPSUMMON_TIMED_DESPAWN,
+                        FB_SHARK_LIFETIME, 0, player->GetGUID()))
+                        shark->AI()->SetData(0, i);
+            }
+
+            SummonList _sharks;
+            ObjectGuid _driverGuid;
+            uint32 _soundTimer = 0;
+            uint32 _waveTimer = 0;
+            uint32 _boardTimeout = 0;
         };
 
         CreatureAI* GetAI(Creature* creature) const override
         {
-            return new npc_bilgewater_buccaneer_clickAI(creature);
-        }
-};
-
-class npc_bilgewater_buccaneer : public CreatureScript
-{
-    public:
-        npc_bilgewater_buccaneer() : CreatureScript("npc_bilgewater_buccaneer") {}
-
-    struct npc_bilgewater_buccaneerAI : public ScriptedAI
-    {
-        npc_bilgewater_buccaneerAI(Creature* creature) : ScriptedAI(creature), summons(creature)
-        {
-            me->SetControlled(true, UNIT_STATE_ROOT);
-        }
-
-        EventMap events;
-        SummonList summons;
-        uint32 soundID;
-
-        void Reset() override
-        { 
-            events.Reset();
-            soundID = 0;
-        }
-
-        Player * GetPassenger()
-        {
-            if(me->GetVehicleKit())
-                if(Unit* passanger = me->GetVehicleKit()->GetPassenger(0))
-                    return passanger->ToPlayer();
-            return NULL;
-        }
-
-        void JustSummoned(Creature* summon) override
-        {
-            summons.Summon(summon);
-        }
-
-        void SummonedCreatureDespawn(Creature* summon) override
-        {
-            summons.Despawn(summon);
-        }
-
-        void DoAction(int32 const param) override
-        {
-            switch(param)
-            {
-                // at complete just despawn and exit
-                case EVENT_COMPLETE:
-                case EVENT_FAIL:
-                    summons.DespawnAll();
-                    if (me->GetVehicleKit())
-                        me->GetVehicleKit()->RemoveAllPassengers();
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            events.Update(diff);
-
-            while (uint32 eventId = events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_PLAY_SOUND:
-                        if (Player* plr = GetPassenger())
-                        {
-                            plr->PlayDirectSound(SOUND_START, plr);
-                            events.ScheduleEvent(EVENT_PLAY_SOUND, 1000);
-                        }
-                        break;
-                    case EVENT_START_SHARK:
-                    {
-                        for(int i = 0; i < MAX_SPELL_ENUM; ++i)
-                            me->CastSpell(spawn_coods[i][0], spawn_coods[i][1], spawn_coods[i][2], spell_summon[i], true);
-                        break;
-                    }
-                    default:
-                        break;
-                }
-            }
-        }
-
-        void OnCharmed(bool apply) override
-        {
-            //AI should work all time. in original mode id't disabled
-        }
-
-        void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
-        {
-            if (Player* player = who->ToPlayer())
-            {
-                if (apply)
-                {
-                    if (player->GetQuestStatus(QUEST_NECESSARY_ROUGHNESS) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        sCreatureTextMgr->SendChat(me, TEXT_VEH_ANNOUNCE, player->GetGUID());
-                        events.ScheduleEvent(EVENT_START_SHARK, 5000);
-                        events.ScheduleEvent(EVENT_PLAY_SOUND, 1000);
-                    }
-                }else
-                {
-                    //hard event stop
-                    summons.DespawnAll();
-                }
-            }
+            return new npc_bilgewater_buccaneerAI(creature);
         }
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    // 37114 Steamwheedle Shark: summoned by a 37179 for its driver; walks in from the far end of the pitch and goes down to that
+    // shredder's footbomb only (another player's footbomb landing on it does nothing). Replaces Legion's SmartAI rows 0-1 on
+    // 37114 (SpellHit 69993 -> credit the invoker, despawn), which credited whoever's footbomb hit any shark.
+    class npc_kezan_steamwheedle_shark : public CreatureScript
     {
-        return new npc_bilgewater_buccaneerAI(creature);
-    }
-};
+        public:
+            npc_kezan_steamwheedle_shark() : CreatureScript("npc_kezan_steamwheedle_shark") { }
 
-class npc_bilgewater_buccaneer_2 : public CreatureScript
-{
-    public:
-        npc_bilgewater_buccaneer_2() : CreatureScript("npc_bilgewater_buccaneer_2") {}
-
-    struct npc_bilgewater_buccaneer_2_AI : public ScriptedAI
-    {
-        npc_bilgewater_buccaneer_2_AI(Creature* creature) : ScriptedAI(creature), summons(creature)
+        struct npc_kezan_steamwheedle_sharkAI : public ScriptedAI
         {
-            me->SetControlled(true, UNIT_STATE_ROOT);
-        }
+            npc_kezan_steamwheedle_sharkAI(Creature* creature) : ScriptedAI(creature) { }
 
-        EventMap events;
-        SummonList summons;
+            void Reset() override { }
+            void AttackStart(Unit* /*who*/) override { }
+            void MoveInLineOfSight(Unit* /*who*/) override { }
+            void EnterEvadeMode() override { }
 
-        void Reset() override
-        { 
-            events.Reset();
-        }
-
-        void SetVisibilityDetect(Unit* target, InvisibilityType type, bool apply)
-        {
-            if (apply)
-                target->m_invisibilityDetect.AddFlag(type);
-            else
-                target->m_invisibilityDetect.DelFlag(type);
-
-            target->m_invisibilityDetect.AddValue(type, apply ? 1 : -1);
-        }
-
-        Player * GetPassenger()
-        {
-            if(me->GetVehicleKit())
-                if(Unit* passanger = me->GetVehicleKit()->GetPassenger(0))
-                    return passanger->ToPlayer();
-            return NULL;
-        }
-
-        // Used for 2-nd phase vehicle summon
-        void IsSummonedBy(Unit* summoner) override
-        {
-            summoner->AddDelayedEvent(100, [summoner]() -> void
+            void IsSummonedBy(Unit* summoner) override
             {
-                summoner->CastSpell(summoner, SPELL_REVEHICLE, true);
-            });
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            events.Update(diff);
-
-            while (uint32 eventId = events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_PLAY_SOUND:
-                        if (Player* plr = GetPassenger())
-                        {
-                            plr->PlayDirectSound(SOUND_START_2, plr);
-                            events.ScheduleEvent(EVENT_PLAY_SOUND, 1000);
-                        }
-                        break;
-                    default:
-                        break;
-                }
+                _shredderGuid = summoner->GetGUID();
+                me->SetReactState(REACT_PASSIVE);
+                me->SetWalk(true);
+                _startTimer = FB_SHARK_START_DELAY;
             }
-        }
 
-        void OnCharmed(bool apply) override
-        {
-            //AI should work all time. in original mode id't disabled
-        }
-
-        void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
-        {
-            if (Player* player = who->ToPlayer())
+            void SetData(uint32 /*type*/, uint32 data) override
             {
-                if (apply)
+                if (data < FB_SHARK_COUNT)
+                    _index = data;
+            }
+
+            void SpellHit(Unit* caster, SpellInfo const* spell) override
+            {
+                if (spell->Id != FB_SPELL_THROW_FOOTBOMB_HIT || !me->IsAlive() || !caster || caster->GetGUID() != _shredderGuid)
+                    return;
+
+                // the footbomb is the shredder's bar spell: its driver gets the credit (KillSelf: no second credit from a kill)
+                if (Creature* shredder = caster->ToCreature())
+                    if (Player* player = GetDriver(shredder))
+                        player->KilledMonsterCredit(FB_NPC_STEAMWHEEDLE_SHARK, me->GetGUID());
+
+                _startTimer = 0;
+                me->GetMotionMaster()->Clear();
+                me->Kill(me);
+                me->DespawnOrUnsummon(2000);
+            }
+
+            void UpdateAI(uint32 diff) override
+            {
+                if (!_startTimer)
+                    return;
+
+                if (_startTimer > diff)
                 {
-                    if (player->GetQuestStatus(QUEST_GOAL) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        sCreatureTextMgr->SendChat(me, TEXT_VEH_ANNOUNCE, player->GetGUID());
-                        player->CastSpell(player, 76651, true);
-                        //SetVisibilityDetect(player, INVISIBILITY_UNK15, true);
-                        if (Creature* target = me->FindNearestCreature(NPC_PHASE_2_TARGET, 500.0f, true))
-                            me->SetFacingToObject(target);
-                    }
-                }else
+                    _startTimer -= diff;
+                    return;
+                }
+
+                _startTimer = 0;
+                me->GetMotionMaster()->MovePoint(1, SharkEndPos[_index]);
+            }
+
+        private:
+            ObjectGuid _shredderGuid;
+            uint32 _startTimer = 0;
+            uint32 _index = 0;
+        };
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_kezan_steamwheedle_sharkAI(creature);
+        }
+    };
+
+    // 37213 Bilgewater Buccaneer (Fourth and Goal): VehicleId 579 (2026_12_22_16; its seat 6806 pitches 30-45 degrees, so the
+    // kick 70051 can be aimed), summoned by 70075 (SummonProperties 3110, personal), which seats nobody.
+    class npc_bilgewater_buccaneer_2 : public CreatureScript
+    {
+        public:
+            npc_bilgewater_buccaneer_2() : CreatureScript("npc_bilgewater_buccaneer_2") { }
+
+        struct npc_bilgewater_buccaneer_2_AI : public ScriptedAI
+        {
+            npc_bilgewater_buccaneer_2_AI(Creature* creature) : ScriptedAI(creature)
+            {
+                me->SetControlled(true, UNIT_STATE_ROOT);
+            }
+
+            void Reset() override { }
+            void OnCharmed(bool /*apply*/) override { }
+            void AttackStart(Unit* /*who*/) override { }
+            void EnterEvadeMode() override { }
+
+            // Legion cast 70065 for the summoner here; its nearest-37213 search can pick another player's shredder standing on
+            // the same spot, so the summoner boards this one by name (46598, triggered: not refused while mounted)
+            void IsSummonedBy(Unit* summoner) override
+            {
+                if (!summoner->IsPlayer())
+                    return;
+
+                ObjectGuid summonerGuid = summoner->GetGUID();
+                Creature* shredder = me;
+                me->AddDelayedEvent(100, [shredder, summonerGuid]() -> void
                 {
-                    //SetVisibilityDetect(player, INVISIBILITY_UNK15, false);
+                    Player* player = ObjectAccessor::GetPlayer(*shredder, summonerGuid);
+                    if (player && player->IsAlive() && !player->GetVehicle() && player->IsWithinDistInMap(shredder, 30.0f))
+                        player->CastSpell(shredder, FB_SPELL_RIDE_HARDCODED, true);
+                });
+                _summonerGuid = summonerGuid;
+                _boardTimeout = 5000;
+            }
+
+            void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+            {
+                Player* player = who->ToPlayer();
+                if (!player)
+                    return;
+
+                if (!apply)
+                {
+                    _driverGuid.Clear();
                     me->DespawnOrUnsummon();
+                    return;
+                }
+
+                _driverGuid = player->GetGUID();
+                _boardTimeout = 0;
+                _ejectTimer = 0;
+                _soundTimer = 1000;
+
+                if (!HasFourthAndGoalIncomplete(player))
+                    return;
+
+                // The Coach's hint (his SmartAI said it on accept only, so the pop-up after the tracker hand-in had none)
+                if (Creature* coach = me->FindNearestCreature(FB_NPC_COACH_CROSSCHECK, 200.0f))
+                    TalkToPlayer(coach, FB_TALK_COACH_KICK, player);
+
+                player->CastSpell(player, 76651, true);  // Legion's: Increased Mod Detected Range
+                me->SetFacingTo(me->GetAngle(GoalTargetPos.GetPositionX(), GoalTargetPos.GetPositionY()));
+            }
+
+            void UpdateAI(uint32 diff) override
+            {
+                // summoned but never boarded (the summoner died or went away in the 100 ms): don't stand there for good
+                if (_boardTimeout)
+                {
+                    if (_boardTimeout <= diff)
+                    {
+                        _boardTimeout = 0;
+                        if (_driverGuid.IsEmpty())
+                            me->DespawnOrUnsummon();
+                    }
+                    else
+                        _boardTimeout -= diff;
+                }
+
+                if (_driverGuid.IsEmpty())
+                    return;
+
+                Player* player = ObjectAccessor::GetPlayer(*me, _driverGuid);
+                if (!player || !player->IsOnVehicle(me))
+                    return;
+
+                if (_soundTimer)
+                {
+                    if (_soundTimer <= diff)
+                    {
+                        player->PlayDirectSound(FB_SOUND_GOAL, player);
+                        _soundTimer = HasFourthAndGoalIncomplete(player) ? 1000 : 0;
+                    }
+                    else
+                        _soundTimer -= diff;
+                }
+
+                // the goal is scored: let the ground shake and Deathwing come over, then put him down
+                if (!HasScored(player))
+                {
+                    _ejectTimer = 0;
+                    if (!HasFourthAndGoalIncomplete(player))
+                        player->ExitVehicle();   // abandoned while seated
+                    return;
+                }
+
+                _ejectTimer += diff;
+                if (_ejectTimer >= FB_EJECT_DELAY)
+                {
+                    _ejectTimer = 0;
+                    player->ExitVehicle();
                 }
             }
+
+        private:
+            ObjectGuid _summonerGuid;
+            ObjectGuid _driverGuid;
+            uint32 _boardTimeout = 0;
+            uint32 _ejectTimer = 0;
+            uint32 _soundTimer = 0;
+        };
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_bilgewater_buccaneer_2_AI(creature);
         }
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    // 70051 Kick Footbomb (37213's bar spell, TARGET_DEST_TRAJ, triggers the missile 70052): judged from the client's aim
+    // before the cast. Scores when the kick's line passes within 15 yd of the goal target 37203 between the smokestacks and
+    // the ball comes down no more than 20 yd short of it, or was kicked at (near) the seat's full pitch (0.70 of 0.785 rad).
+    // The credit lands when the ball reaches the goal (distance / horizontal speed, at most 5 s). A miss says nothing.
+    // Tolerances and the delay are MoP's (ours); every kick is logged (scripts, error level) with its numbers for tuning.
+    float const KICK_SIDEWAYS_TOLERANCE = 15.0f;
+    float const KICK_SHORT_TOLERANCE    = 20.0f;
+    float const KICK_FULL_PITCH         = 0.70f;
+
+    class spell_kezan_fourth_and_goal_kick : public SpellScriptLoader
     {
-        return new npc_bilgewater_buccaneer_2_AI(creature);
-    }
-};
+        public:
+            spell_kezan_fourth_and_goal_kick() : SpellScriptLoader("spell_kezan_fourth_and_goal_kick") { }
+
+        class spell_kezan_fourth_and_goal_kick_SpellScript : public SpellScript
+        {
+            PrepareSpellScript(spell_kezan_fourth_and_goal_kick_SpellScript);
+
+            // the delay (ms) until the ball reaches the goal for a scoring kick, -1 for a miss
+            static int32 JudgeKick(Player* player, Position const& src, SpellCastTargets const& targets)
+            {
+                Position const* dst = targets.GetDstPos();
+                float dx = dst->GetPositionX() - src.GetPositionX();
+                float dy = dst->GetPositionY() - src.GetPositionY();
+                float dist2d = std::sqrt(dx * dx + dy * dy);
+                if (dist2d < 1.0f)
+                {
+                    TC_LOG_ERROR("scripts", "Fourth and Goal kick [tuning] by %s: no direction (destination on the kicker), miss", player->GetName());
+                    return -1;
+                }
+
+                float ux = dx / dist2d;
+                float uy = dy / dist2d;
+                float tx = GoalTargetPos.GetPositionX() - src.GetPositionX();
+                float ty = GoalTargetPos.GetPositionY() - src.GetPositionY();
+                float along = tx * ux + ty * uy;                 // the goal's distance along the kick
+                float sideways = std::fabs(tx * uy - ty * ux);   // and off its line
+                float pitch = targets.HasTraj() ? targets.GetPitch() : 0.0f;
+
+                bool aimed = along > 0.0f && sideways <= KICK_SIDEWAYS_TOLERANCE;
+                bool farEnough = dist2d >= along - KICK_SHORT_TOLERANCE || pitch >= KICK_FULL_PITCH;
+                bool scores = aimed && farEnough;
+
+                TC_LOG_ERROR("scripts", "Fourth and Goal kick [tuning] by %s: goal at %.1f yd along the kick, %.1f yd sideways (max %.1f); "
+                    "ball lands at %.1f yd; pitch %.3f, speed %.1f, traj %u: %s", player->GetName(), along, sideways,
+                    KICK_SIDEWAYS_TOLERANCE, dist2d, pitch, targets.GetSpeed(), targets.HasTraj() ? 1 : 0,
+                    scores ? "SCORES" : (aimed ? "miss (short)" : "miss (wide)"));
+
+                if (!scores)
+                    return -1;
+
+                float speedXY = targets.HasTraj() ? targets.GetSpeedXY() : 0.0f;
+                if (speedXY < 1.0f)
+                    return 0;
+
+                return int32(std::min(5000.0f, std::max(0.0f, along / speedXY * 1000.0f)));
+            }
+
+            void CheckKick()
+            {
+                Unit* caster = GetCaster();
+                Creature* shredder = caster ? caster->ToCreature() : nullptr;
+                if (!shredder || !shredder->IsVehicle())
+                    return;
+
+                Player* player = GetDriver(shredder);
+                if (!player || !HasFourthAndGoalIncomplete(player))
+                    return;
+
+                SpellCastTargets const& targets = GetSpell()->m_targets;
+                if (!targets.HasDst())
+                    return;
+
+                Position src = targets.HasSrc() ? Position(*targets.GetSrcPos()) : shredder->GetPosition();
+                int32 delay = JudgeKick(player, src, targets);
+                if (delay < 0)
+                    return;
+
+                if (!delay)
+                {
+                    player->KilledMonsterCredit(FB_NPC_GOAL_TARGET);
+                    return;
+                }
+
+                // the player's own event list: it goes with him (logout)
+                player->AddDelayedEvent(uint64(delay), [player]() -> void
+                {
+                    if (HasFourthAndGoalIncomplete(player))
+                        player->KilledMonsterCredit(FB_NPC_GOAL_TARGET);
+                });
+            }
+
+            void Register() override
+            {
+                BeforeCast += SpellCastFn(spell_kezan_fourth_and_goal_kick_SpellScript::CheckKick);
+            }
+        };
+
+        SpellScript* GetSpellScript() const override
+        {
+            return new spell_kezan_fourth_and_goal_kick_SpellScript();
+        }
+    };
+
+    // Quest hooks (Legion has no quest ScriptName):
+    // - Fourth and Goal taken (the pop-up after the tracker hand-in, while still in 37179, or the Coach): out of the shredder,
+    //   1 s later set down at the kick spot facing the far goal, 1 s later 70075 (the kicking shredder) if he is still there.
+    // - Fourth and Goal complete (the goal): the ground shakes, his own Deathwing flies over, Ace and Izzy speak.
+    class player_kezan_football : public PlayerScript
+    {
+        public:
+            player_kezan_football() : PlayerScript("player_kezan_football") { }
+
+            void OnQuestAccept(Player* player, Quest const* quest) override
+            {
+                if (!IsFourthAndGoal(quest->GetQuestId()) || player->GetMapId() != FB_MAP_KEZAN)
+                    return;
+
+                if (!player->IsWithinDist3d(&KickSpot, KICK_SPOT_RANGE))
+                    return;
+
+                if (player->IsOnVehicle())
+                    player->ExitVehicle();
+
+                player->AddDelayedEvent(1000, [player]() -> void
+                {
+                    if (!HasFourthAndGoalIncomplete(player) || player->GetVehicle() || !player->IsAlive() ||
+                        !player->IsWithinDist3d(&KickSpot, KICK_SPOT_RANGE))
+                        return;
+
+                    player->NearTeleportTo(KickSpot);
+                    player->AddDelayedEvent(1000, [player]() -> void
+                    {
+                        if (HasFourthAndGoalIncomplete(player) && !player->GetVehicle() && player->IsAlive() &&
+                            player->IsWithinDist3d(&KickSpot, 10.0f))
+                            player->CastSpell(player, FB_SPELL_SUMMON_GOAL_SHREDDER, true);
+                    });
+                });
+            }
+
+            void OnQuestComplete(Player* player, Quest const* quest) override
+            {
+                if (!IsFourthAndGoal(quest->GetQuestId()) || player->GetMapId() != FB_MAP_KEZAN)
+                    return;
+
+                player->CastSpell(player, FB_SPELL_GROUND_RUMBLE, true);
+
+                if (TempSummon* deathwing = player->SummonCreature(FB_NPC_DEATHWING, DeathwingSpawnPos, TEMPSUMMON_TIMED_DESPAWN,
+                    FB_DEATHWING_LIFETIME, 0, player->GetGUID()))
+                    deathwing->setActive(true);   // his path goes 260 yd out over the town
+
+                // wiki 24503: "What was that thing, toots?" / "Why's the ground shaking, <name>?!" (C-K1's copies, if still out)
+                for (uint32 entry : { uint32(FB_NPC_ACE_COPY), uint32(FB_NPC_IZZY_COPY) })
+                {
+                    std::list<Creature*> homies;
+                    player->GetAllMinionsByEntry(homies, entry);
+                    for (Creature* homie : homies)
+                        if (homie->IsAlive() && homie->IsAIEnabled)
+                            homie->AI()->DoAction(FB_ACTION_HOMIES_DEATHWING);
+                }
+            }
+    };
+} // namespace KezanFootball
+
+using KezanFootball::npc_bilgewater_buccaneer_click;
+using KezanFootball::npc_bilgewater_buccaneer;
+using KezanFootball::npc_bilgewater_buccaneer_2;
 
 int wp_steamwheedle_shark[8] = { WAIPOINTS_SUMMON_1, WAIPOINTS_SUMMON_2, WAIPOINTS_SUMMON_3, WAIPOINTS_SUMMON_4, WAIPOINTS_SUMMON_5, WAIPOINTS_SUMMON_6, WAIPOINTS_SUMMON_7, WAIPOINTS_SUMMON_8 };
 int final_point[8] = { 4, 3, 4, 4, 4, 5, 5, 5 };
@@ -2014,4 +2443,7 @@ void AddSC_kezan()
     new KezanHotRod::npc_hot_rod();
     new KezanHotRod::player_kezan_homie_followers();
     new KezanHotRod::npc_kezan_hired_looter();
+    new KezanFootball::npc_kezan_steamwheedle_shark();
+    new KezanFootball::spell_kezan_fourth_and_goal_kick();
+    new KezanFootball::player_kezan_football();
 }
