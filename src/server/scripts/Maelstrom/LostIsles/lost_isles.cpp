@@ -3425,6 +3425,11 @@ public:
             if (!caster || caster->GetTypeId() != TYPEID_PLAYER)
                 return;
 
+            // 73607 also comes from the mine's area rows now (C-L5b), which fire for a ghost too: no follower for the dead;
+            // the resurrection's zone/area update brings her back
+            if (!caster->IsAlive())
+                return;
+
             if (caster->GetTypeId() == TYPEID_PLAYER &&
                 caster->ToPlayer()->GetQuestStatus(QUEST_COLA_GIVE_YOU_IDEAS) != QUEST_STATUS_REWARDED)
                 return;
@@ -3502,20 +3507,21 @@ public:
                     target->GetMotionMaster()->MoveFollow(caster, 1.0f, 0);
                     target->ToCreature()->DespawnOrUnsummon(5000);
                     break;
+                // The mine copy stays for everyone else (it used to despawn for all players for its 120 s respawn): the
+                // Freed spell takes this player's See Quest Invisibility aura (73593 / 73595 / 73597, C-L5b), so only he
+                // loses sight of it, and summons his follower with its controller. The credit comes first: the
+                // controller's check (spell_lost_isles_mine_follower_controller) wants the freed objective counted.
                 case NPC_MB_IZI:
-                    caster->CastSpell(caster, SPELL_FM_IZZY_FREED, true); 
                     caster->ToPlayer()->KilledMonsterCredit(NPC_MB_IZI);
-                    target->ToCreature()->DespawnOrUnsummon(0);
+                    caster->CastSpell(caster, SPELL_FM_IZZY_FREED, true);
                     break;
                 case NPC_MB_GOOBER:
-                    caster->CastSpell(caster, SPELL_FM_GOOBER_FREED, true); 
                     caster->ToPlayer()->KilledMonsterCredit(NPC_MB_GOOBER);
-                    target->ToCreature()->DespawnOrUnsummon(0);
+                    caster->CastSpell(caster, SPELL_FM_GOOBER_FREED, true);
                     break;
                 case NPC_MB_ACE:
-                    caster->CastSpell(caster, SPELL_FM_ACE_FREED, true); 
                     caster->ToPlayer()->KilledMonsterCredit(NPC_MB_ACE);
-                    target->ToCreature()->DespawnOrUnsummon(0);
+                    caster->CastSpell(caster, SPELL_FM_ACE_FREED, true);
                     break;
             }
 
@@ -4963,6 +4969,187 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// C-L5b: the labor mine followers (25110 / 25122 / 25184).
+// What the player sees: once Ace, Izzy or Gobber is freed with the Kaja'Cola (Morale Boost 25122), that goblin follows him
+// and the kneeling mine copy is gone for him alone (it stays for everyone else); Assistant Greely (25110's reward) and the
+// three come back after he leaves the Gallywix Labor Mine / Sky Falls / the lumber yard and returns, after a death or a
+// relog, and they go when 25122 is abandoned (Ace / Izzy / Gobber) or the Wild Mine Cart Ride is done.
+// Sourced (7.3.5 DB2): the "<npc> Controller" auras 73633 / 73635 / 73637 (periodic 1 s, AreaGroup 2533 = 4923 / 4924 /
+// 4951), the "Resummon <npc>" spells 73608 / 73610 / 73612 (39203 / 39204 / 39205 near the player, which re-apply the
+// controller), the "See Quest Invisibility 01-03" detections 73593 / 73595 / 73597 (types 7 / 8 / 9) that the "Freed"
+// spells take away. Inferred from those: the matching Quest Invisibility auras 49414 / 65317 / 65758 on the mine copies (as
+// MoP; TDB 12.1 sniffed only 73617 on them, as a sniff sees them only with the detection). Ours: the controller's checks (freed
+// objective or 25122 handed in, alive, not on a vehicle or a taxi), passive and immune to NPCs (no source says they fight;
+// MoP did the same), the area rows (the controllers' and Greely's 73607) that bring them back on entering the mine.
+// ---------------------------------------------------------------------------------------------------------------------
+enum LostIslesMineFollowers
+{
+    LI_MINE_QUEST_MORALE_BOOST          = 25122,
+    LI_MINE_QUEST_WILD_MINE_CART_RIDE   = 25184,
+};
+
+struct LostIslesMineFollowerInfo
+{
+    uint32 Controller;      // "Free Their Minds: Summon <npc> Controller"
+    uint32 Resummon;        // "Free Their Minds: Resummon <npc>"
+    uint32 Entry;           // summoned by the Freed chain (73601 / 73609 / 73611)
+    uint32 ResummonEntry;   // summoned by the Resummon spell
+    uint32 FreedCredit;     // 25122 objective (ObjectID) of his freed mind
+};
+
+static LostIslesMineFollowerInfo const LostIslesMineFollowerList[] =
+{
+    { 73633, 73608, 39198, 39203, 38441 },  // Ace
+    { 73635, 73610, 39200, 39204, 38647 },  // Izzy
+    { 73637, 73612, 39201, 39205, 38746 },  // Gobber
+};
+
+static LostIslesMineFollowerInfo const* GetLostIslesMineFollower(uint32 controllerSpellId)
+{
+    for (LostIslesMineFollowerInfo const& info : LostIslesMineFollowerList)
+        if (info.Controller == controllerSpellId)
+            return &info;
+    return nullptr;
+}
+
+static Creature* FindLostIslesMineFollower(Unit* owner, LostIslesMineFollowerInfo const* info)
+{
+    for (uint32 entry : { info->Entry, info->ResummonEntry })
+    {
+        std::list<Creature*> minions;
+        owner->GetAllMinionsByEntry(minions, entry);
+        for (Creature* minion : minions)
+            if (minion->IsAlive())
+                return minion;
+    }
+    return nullptr;
+}
+
+static void DismissLostIslesMineFollower(Unit* owner, LostIslesMineFollowerInfo const* info)
+{
+    for (uint32 entry : { info->Entry, info->ResummonEntry })
+    {
+        std::list<Creature*> minions;
+        owner->GetAllMinionsByEntry(minions, entry);
+        for (Creature* minion : minions)
+            minion->DespawnOrUnsummon();
+    }
+}
+
+static void KeepLostIslesMineFollower(Player* player, LostIslesMineFollowerInfo const* info)
+{
+    if (!player->IsInWorld() || !player->IsAlive() || player->isInFlight() || player->GetVehicle() || !player->HasAura(info->Controller))
+        return;
+
+    Creature* follower = FindLostIslesMineFollower(player, info);
+    if (!follower)
+    {
+        DismissLostIslesMineFollower(player, info); // dead ones
+        player->CastSpell(player, info->Resummon, true);
+        follower = FindLostIslesMineFollower(player, info);
+    }
+
+    // a guardian starts aggressive (Guardian::InitStats): they walk among the mine's brutes
+    if (follower && !follower->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC))
+    {
+        follower->SetReactState(REACT_PASSIVE);
+        follower->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+}
+
+// 73633 / 73635 / 73637 "Free Their Minds: Summon <npc> Controller" (spell_area on 4923 / 4924 / 4951 with 25122 taken,
+// complete or rewarded and 25184 not done; also triggered by the Summon and Resummon spells)
+class spell_lost_isles_mine_follower_controller : public SpellScriptLoader
+{
+public:
+    spell_lost_isles_mine_follower_controller() : SpellScriptLoader("spell_lost_isles_mine_follower_controller") { }
+
+    // Refused to a dead player (spell_area would put it on a ghost) and until his goblin is freed (25122 objective) or
+    // 25122 is handed in.
+    class spell_lost_isles_mine_follower_controller_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_lost_isles_mine_follower_controller_SpellScript);
+
+        SpellCastResult CheckRequirement()
+        {
+            Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+            if (!player || !player->IsAlive())
+                return SPELL_FAILED_DONT_REPORT;
+
+            LostIslesMineFollowerInfo const* info = GetLostIslesMineFollower(GetSpellInfo()->Id);
+            if (!info)
+                return SPELL_FAILED_DONT_REPORT;
+
+            if (player->GetQuestStatus(LI_MINE_QUEST_MORALE_BOOST) != QUEST_STATUS_REWARDED &&
+                player->GetQuestObjectiveData(LI_MINE_QUEST_MORALE_BOOST, info->FreedCredit) <= 0)
+                return SPELL_FAILED_DONT_REPORT;
+
+            return SPELL_CAST_OK;
+        }
+
+        void Register() override
+        {
+            OnCheckCast += SpellCheckCastFn(spell_lost_isles_mine_follower_controller_SpellScript::CheckRequirement);
+        }
+    };
+
+    // Every tick (1 s, DB2): the follower is there, or the Resummon spell brings him. Removing the controller (25122
+    // abandoned, 25184 done, outside the area group) sends him away.
+    class spell_lost_isles_mine_follower_controller_AuraScript : public AuraScript
+    {
+        PrepareAuraScript(spell_lost_isles_mine_follower_controller_AuraScript);
+
+        void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+        {
+            Player* player = GetTarget()->ToPlayer();
+            LostIslesMineFollowerInfo const* info = GetLostIslesMineFollower(GetId());
+            if (!player || !info)
+                return;
+
+            // after the spell that applied it has finished (the Freed chain summons the first copy itself)
+            player->AddDelayedEvent(100, [player, info]() -> void
+            {
+                KeepLostIslesMineFollower(player, info);
+            });
+        }
+
+        void HandlePeriodic(AuraEffect const* /*aurEff*/)
+        {
+            if (Player* player = GetTarget()->ToPlayer())
+                if (LostIslesMineFollowerInfo const* info = GetLostIslesMineFollower(GetId()))
+                    KeepLostIslesMineFollower(player, info);
+        }
+
+        void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+        {
+            Unit* target = GetTarget();
+            if (!target->IsInWorld())
+                return;
+
+            if (LostIslesMineFollowerInfo const* info = GetLostIslesMineFollower(GetId()))
+                DismissLostIslesMineFollower(target, info);
+        }
+
+        void Register() override
+        {
+            AfterEffectApply += AuraEffectApplyFn(spell_lost_isles_mine_follower_controller_AuraScript::AfterApply, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
+            OnEffectPeriodic += AuraEffectPeriodicFn(spell_lost_isles_mine_follower_controller_AuraScript::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
+            AfterEffectRemove += AuraEffectRemoveFn(spell_lost_isles_mine_follower_controller_AuraScript::AfterRemove, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_lost_isles_mine_follower_controller_SpellScript();
+    }
+
+    AuraScript* GetAuraScript() const override
+    {
+        return new spell_lost_isles_mine_follower_controller_AuraScript();
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -5013,4 +5200,5 @@ void AddSC_lost_isle()
     new spell_li_blastshadows_soulstone();
     new npc_li_ramp_orc();
     new npc_li_alliance_paratrooper();
+    new spell_lost_isles_mine_follower_controller();
 }
