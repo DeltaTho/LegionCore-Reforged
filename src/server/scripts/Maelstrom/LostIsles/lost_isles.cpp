@@ -548,16 +548,27 @@ public:
             
         }
 
+        // B-DAMPWICK v (MoP): "Keep the monkeys off him" - he fights back (quest text; comment 2011-02-11
+        // [+5]). Template faction 775 (TDB 12.1, 2026_12_23_05), which the Smart Mining Monkeys (14) attack. He only fights
+        // back: defensive, no aggro or assist on sight (npc_escortAI::MoveInLineOfSight does both). The Pygmy Witchdoctor 35838
+        // (faction 14, like the Smart Mining Monkeys) can pull him too when he passes, and he fights it back the same way.
+        // Being hit starts his fight (Unit::CombatStart -> AttackStart, not for a passive
+        // creature); npc_escortAI holds the path while he has a victim (his engage spot becomes his home,
+        // Unit::SetInCombatState for an escorted creature) and walks back to it after the evade.
+        void MoveInLineOfSight(Unit* /*who*/) override { }
+
         void SetGUID(ObjectGuid const& guid, int32 id) override
         {
             plrGUID = guid;
-            Start(true, false, guid);
+            me->SetReactState(REACT_DEFENSIVE);
+            Start(false, false, guid);
             DoCast(me, SPELL_SUMMON_ORE_CART);
         }
 
         void EnterEvadeMode() override
         {
             npc_escortAI::EnterEvadeMode();
+            me->SetReactState(REACT_DEFENSIVE);
             if (Creature* cart = Unit::GetCreature(*me, cartGUID))
                 me->CastSpell(cart, SPELL_VISUAL_ORE_CART_CHAIN, true);
         }
