@@ -1369,13 +1369,24 @@ public:
 
         void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
         {
-            if (!apply || who->GetTypeId() != TYPEID_PLAYER)
+            if (who->GetTypeId() != TYPEID_PLAYER)
                 return;
+
+            // C-L2a (L2 E4): the cyclone ends with its rider. Before, a rider who left it in mid-loop (abandon, death) left it
+            // circling the ships with nobody on it for as long as he stayed within 50 yd of it. Ours.
+            if (!apply)
+            {
+                me->DespawnOrUnsummon(1000);
+                return;
+            }
 
              PlayerOn = true;
              Start(false, true, who->GetGUID());
              who->ToPlayer()->PlayDistanceSound(16424, who->ToPlayer());
         }
+
+        // C-L2a (L2 E4): the flight to the Wild Overlook has begun (14243 complete)
+        bool IsFinishing() const { return onFinish; }
 
         void WaypointReached(uint32 i) override
         {
@@ -1422,22 +1433,49 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// C-L2a (Lost Isles L2 E1 / E4 / E5): the 14238 scout leaves with his aura.
+// C-L2a (Lost Isles L2 E1 / E4 / E5): the 14238 scout leaves with his aura, the 14243 cyclone lets an abandoning rider
+// go, and the rides of 14243 / 14244 put a player who logged out on them down where the ride would have.
 // ---------------------------------------------------------------------------------------------------------------
+#include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // HoldInAir, ScheduleGravityRestore: a scripted set-down from the air
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 enum LostIslesL2aData
 {
+    QUEST_L2A_WARCHIEFS_REVENGE     = 14243,
+    QUEST_L2A_UP_UP_AND_AWAY        = 14244,
+
     NPC_L2A_ORC_SCOUT_COMPANION     = 36100,    // summoned by 68336, which 68338's effect 1 force-casts
+    NPC_L2A_CYCLONE                 = 36178,    // npc_cyclone_of_the_elements
+    NPC_L2A_SLING_ROCKET            = 36505,    // npc_sling_rocket
+
+    SPELL_L2A_SUMMON_CYCLONE        = 68408,    // Warchief's Revenge: Summon Cyclone (vehicle summon, the player rides it by 68436)
 };
 
+// Where the L2a set-downs put a player. The deck spot is 3.4 yd from the deck Thrall 36161 (spawn 190107), who starts 14243
+// (MoP's CycloneAbandonPos); the Overlook spot is the cyclone's landing, 11 yd from the 14243 ender 36188 (spawn 190064; MoP's
+// CycloneOverlookPos, script_waypoint 36178 point 34 is 3 yd from it); the sling spot is 3.3 yd from the Rocket Sling GO 196439
+// (spawn 101262; MoP's RocketSlingPos). Facing: the deck spot faces Thrall.
+static Position const L2aDeckPos     = { 977.5f, 3822.5f, 11.3f, 0.18f };
+static Position const L2aOverlookPos = { 871.797f, 2768.51f, 119.17f, 3.0f };
+static Position const L2aSlingPos    = { 876.0f, 2743.0f, 122.6f, 5.0f };
+
+// The cyclone's whole loop (script_waypoint 36178 points 1-25) lies within 141 yd of the deck spot; the Vicious Vale (the nearest
+// place a player does other quests) is 260 yd away
+static float const L2aShipRange = 200.0f;
+
 // 68338 Infrared = Infradead (14238): the player's Orc Scout 36100 goes with the aura. spell_area 68338 (4720, 14238, status
-// 2|8 = incomplete + complete) removes it on abandon and at the hand-in, and Kilag's "I... lost my scout" option removes it
+// 2|8 = incomplete + complete, from S-L12's 2026_12_23_11; before it, status 8: the aura goes at the tenth assassin) removes
+// it on abandon and at the hand-in, and Kilag's "I... lost my scout" option removes it
 // before casting 68344 again; nothing despawned the scout (68345's 68337 Despawn Orc Scout is a script effect without a
 // handler), so the old scout stayed, beside the new one. The scout is a guardian in the player's m_Controlled (SummonProperties
 // 2341: ALLY, title 2): its GUIDs are taken now and the scouts despawned on the player's next update, on his map's thread
 // (the abandon and gossip handlers that remove the aura run on the world thread); a scout summoned after the removal (the
-// option's new one) is not among them. MoP: loi_aura_infrared_orc_scout (ledger 167 / 240).
+// option's new one) is not among them; nor is a second new scout possible: spell_area autocast (SetQuestUpdate, zone/area
+// updates) casts 68338 only while the player lacks it, and the option's remove and 68344 run in one linked SmartAI pass.
+// Source: MoP dossier L2 rows 7 (wiki: return to Kilag for a new scout) and 8 (Wowhead; reward spell 68345 -> 68337 Despawn
+// Orc Scout); after MoP's loi_aura_infrared_orc_scout (ledger 167 / 240).
 class spell_lost_isles_infrared_orc_scout : public AuraScript
 {
     PrepareAuraScript(spell_lost_isles_infrared_orc_scout);
@@ -1470,6 +1508,208 @@ class spell_lost_isles_infrared_orc_scout : public AuraScript
     void Register() override
     {
         AfterEffectRemove += AuraEffectRemoveFn(spell_lost_isles_infrared_orc_scout::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Logout set-downs (player_lost_isles_l2a_rides): written at logout on the rider's map thread, read at login on the world thread
+static std::mutex L2aSetDownLock;
+static std::unordered_map<ObjectGuid, Position> L2aSetDowns;
+
+// 14243 Warchief's Revenge and 14244 Up, Up & Away!: the player can't leave either ride (no exit on seat 5746 / 6026), so
+// (a) abandoning 14243 on the cyclone left him circling the ships for good, and (b) a logout on either ride brought him back in
+// the air, where the cyclone or rocket had been (up to 175 yd over the strait on the way to the Overlook, 207 yd on the
+// rocket), to fall. Each is put where its ride would have set him down or back at its start. All ours, after MoP's
+// loi_player_lost_isles_quest_exits (ledger 238 / 245 / 249):
+//  - Abandon 14243 on the cyclone during the loop: off the cyclone, onto the deck beside Thrall, who offers it again. Not on the
+//    flight to the Overlook (the quest is complete then and the flight ends at its ender).
+//  - Logout on the cyclone during the loop: back on the deck, and a new cyclone 2 s after login (68408, the accept's own spell),
+//    so the kills done stay and the loop goes on; the same for a player who logs in anywhere within 200 yd of the ships with
+//    14243 incomplete and no cyclone (a logout that was not recorded: a server restart in between).
+//  - Logout on the cyclone with 14243 complete: at the Overlook landing.
+//  - Logout on the sling rocket (14244 incomplete, the credit comes at the landing): back at the Rocket Sling to fly again.
+// Threads, as player_badlands_uncrashable: OnLogout runs on the map thread after the save and before the vehicle exit, so the
+// ride is known there; OnLoadFromDB relocates the player before the client is told where he is (only the player and the set
+// are touched); OnLogin (world thread) only queues the unrecorded fallback onto the player's next update, where the ground
+// height can be read.
+class player_lost_isles_l2a_rides : public PlayerScript
+{
+public:
+    player_lost_isles_l2a_rides() : PlayerScript("player_lost_isles_l2a_rides") { }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (!quest || quest->GetQuestId() != QUEST_L2A_WARCHIEFS_REVENGE)
+            return;
+
+        // World thread (CMSG_QUEST_LOG_REMOVE_QUEST): the exit and the set-down on the player's next update
+        player->AddDelayedEvent(1, [player]() -> void
+        {
+            if (!player->IsInWorld() || player->GetMapId() != 648)
+                return;
+
+            Unit* base = player->GetVehicleBase();
+            Creature* cyclone = base ? base->ToCreature() : nullptr;
+            if (!cyclone || cyclone->GetEntry() != NPC_L2A_CYCLONE)
+                return;
+
+            if (cyclone->IsAIEnabled)
+                if (auto const* ai = dynamic_cast<npc_cyclone_of_the_elements::npc_cyclone_of_the_elementsAI const*>(cyclone->AI()))
+                    if (ai->IsFinishing())
+                        return;
+
+            TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s abandoned 14243 on the cyclone, setting them down on the deck", player->GetName());
+
+            // Gravity held over the exit's jump, the teleport 300 ms later (a teleport in the exit's tick leaves the client
+            // stuck: the Hillsbrad camera helpers, Badlands' SetDownAtFuselight); the cyclone goes on its own (rider left)
+            HoldInAir(player);
+            player->ExitVehicle();
+            player->AddDelayedEvent(300, [player]() -> void
+            {
+                if (player->IsInWorld() && !player->GetVehicle() && player->GetMapId() == 648 && !player->IsBeingTeleported()
+                    && !player->GetSession()->PlayerLogout())
+                {
+                    player->SetFallInformation(0, L2aDeckPos.GetPositionZ());
+                    player->NearTeleportTo(L2aDeckPos);
+                }
+                ScheduleGravityRestore(player);
+            });
+        });
+    }
+
+    void OnLogout(Player* player) override
+    {
+        if (player->GetMapId() != 648)
+            return;
+
+        Unit* base = player->GetVehicleBase();
+        Creature* ride = base ? base->ToCreature() : nullptr;
+        if (!ride)
+            return;
+
+        Position const* land = nullptr;
+        if (ride->GetEntry() == NPC_L2A_CYCLONE)
+            land = player->GetQuestStatus(QUEST_L2A_WARCHIEFS_REVENGE) == QUEST_STATUS_COMPLETE ? &L2aOverlookPos : &L2aDeckPos;
+        else if (ride->GetEntry() == NPC_L2A_SLING_ROCKET)
+            land = &L2aSlingPos;
+
+        if (!land)
+            return;
+
+        TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s logged out on %u", player->GetName(), ride->GetEntry());
+
+        std::lock_guard<std::mutex> guard(L2aSetDownLock);
+        L2aSetDowns[player->GetGUID()] = *land;
+    }
+
+    void OnLoadFromDB(Player* player) override
+    {
+        Position land;
+        {
+            std::lock_guard<std::mutex> guard(L2aSetDownLock);
+            auto itr = L2aSetDowns.find(player->GetGUID());
+            if (itr == L2aSetDowns.end())
+                return;
+            land = itr->second;
+            L2aSetDowns.erase(itr);
+        }
+
+        if (!player->IsAlive() || player->GetMapId() != 648)
+            return;
+
+        TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s logged out on a ride at %.1f %.1f %.1f, setting them down at %.1f %.1f %.1f",
+            player->GetName(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
+            land.GetPositionX(), land.GetPositionY(), land.GetPositionZ());
+        player->Relocate(land.GetPositionX(), land.GetPositionY(), land.GetPositionZ(), land.GetOrientation());
+        player->SetFallInformation(0, land.GetPositionZ());
+        // LoadFromDB stored the recall position at the saved spot
+        player->SaveRecallPosition();
+    }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->GetMapId() != 648)
+            return;
+
+        // World thread: the next Player::Update (map thread), before the client, still loading, can have fallen
+        player->AddDelayedEvent(1, [player]() -> void
+        {
+            LoginFallback(player);
+        });
+    }
+
+private:
+    static bool CanBeSetDown(Player* player)
+    {
+        return player->IsInWorld() && player->IsAlive() && player->GetMapId() == 648 && !player->GetVehicle() && !player->isInFlight()
+            && !player->IsBeingTeleported() && !player->GetSession()->PlayerLogout();
+    }
+
+    // Map thread. The recorded set-down (OnLoadFromDB) has already put the player on the ground; this covers a logout that was not
+    // recorded (a restart in between), from the position alone, as MoP did, and gives a 14243 player on the deck his cyclone back.
+    static void LoginFallback(Player* player)
+    {
+        if (!CanBeSetDown(player))
+            return;
+
+        float const toDeck = player->GetExactDist2d(L2aDeckPos.GetPositionX(), L2aDeckPos.GetPositionY());
+        QuestStatus const revenge = player->GetQuestStatus(QUEST_L2A_WARCHIEFS_REVENGE);
+        Position const* land = nullptr;
+        bool reseat = false;
+
+        if (revenge == QUEST_STATUS_INCOMPLETE && toDeck <= L2aShipRange)
+        {
+            // over the ships, in the sea or on the lower deck: up to Thrall, then a new cyclone
+            reseat = true;
+            if (toDeck > 25.0f || std::fabs(player->GetPositionZ() - L2aDeckPos.GetPositionZ()) > 8.0f)
+                land = &L2aDeckPos;
+        }
+        else if (revenge == QUEST_STATUS_COMPLETE)
+        {
+            // still by the ships (the flight's first seconds), or high on the way to the Overlook
+            float const toOverlook = player->GetExactDist2d(L2aOverlookPos.GetPositionX(), L2aOverlookPos.GetPositionY());
+            if (toDeck <= L2aShipRange || (toOverlook >= 20.0f && toOverlook <= 1200.0f && HeightAboveGround(player) > 30.0f))
+                land = &L2aOverlookPos;
+        }
+        else if (player->GetQuestStatus(QUEST_L2A_UP_UP_AND_AWAY) == QUEST_STATUS_INCOMPLETE)
+        {
+            float const toSling = player->GetExactDist2d(L2aSlingPos.GetPositionX(), L2aSlingPos.GetPositionY());
+            if (toSling >= 15.0f && toSling <= 420.0f && HeightAboveGround(player) > 25.0f)
+                land = &L2aSlingPos;
+        }
+
+        if (land)
+        {
+            TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s logged in at %.1f %.1f %.1f (unrecorded ride), setting them down at %.1f %.1f %.1f",
+                player->GetName(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
+                land->GetPositionX(), land->GetPositionY(), land->GetPositionZ());
+            HoldInAir(player);
+            player->SetFallInformation(0, land->GetPositionZ());
+            player->NearTeleportTo(*land);
+            ScheduleGravityRestore(player);
+        }
+
+        if (!reseat)
+            return;
+
+        // The new cyclone 2 s on (MoP: 1 s; the client finishes loading, the set-down lands first), as the accept gives it:
+        // 68408 summons it at the player and seats him; npc_cyclone_of_the_elements starts the loop at point 1, by the deck
+        player->AddDelayedEvent(2000, [player]() -> void
+        {
+            if (!CanBeSetDown(player) || player->GetQuestStatus(QUEST_L2A_WARCHIEFS_REVENGE) != QUEST_STATUS_INCOMPLETE
+                || player->GetExactDist2d(L2aDeckPos.GetPositionX(), L2aDeckPos.GetPositionY()) > 25.0f)
+                return;
+
+            TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s is back on the deck with 14243 open, new cyclone", player->GetName());
+            player->CastSpell(player, SPELL_L2A_SUMMON_CYCLONE, true);
+        });
+    }
+
+    // Height above the ground or water under the player (vmaps counted: a roof or the deck is ground); none found counts as high
+    static float HeightAboveGround(Player* player)
+    {
+        float const below = player->GetMap()->GetWaterOrGroundLevel(player->GetPhases(), player->GetPositionX(), player->GetPositionY(),
+            player->GetPositionZ());
+        return below > INVALID_HEIGHT ? player->GetPositionZ() - below : 1000.0f;
     }
 };
 
@@ -2771,4 +3011,7 @@ void AddSC_lost_isle()
     new npc_captured_goblin();
     //new npc_trade_prince_gallywix_final();
     new spell_loi_nitro_potassium_bananas();      // C-L1 B-MONKEY
+    // C-L2a (L2 E1 / E4 / E5)
+    RegisterAuraScript(spell_lost_isles_infrared_orc_scout);
+    new player_lost_isles_l2a_rides();
 }
