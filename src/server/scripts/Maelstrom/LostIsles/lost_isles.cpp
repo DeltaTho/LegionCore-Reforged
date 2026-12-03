@@ -10,6 +10,7 @@ Cosmetic toDo:
 #include "CreatureTextMgr.h"
 #include "ScriptedEscortAI.h"
 #include "QuestData.h"
+#include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
 
 enum isle_quests
 {
@@ -176,7 +177,9 @@ enum isle_emote
 
 enum gizmo_text
 {
-    TEXT_GIZMO_QUEST                             = 0,
+    TEXT_GIZMO_INTRO                             = 0,     // 36577 "That's $n?! Sorry, Doc, I thought $g he : she; was dead!" (Doc's revival scene)
+    TEXT_GIZMO_QUEST                             = 1,     // 49824 "Yeah, there's tons of people still trapped in the escape pods, boss..."
+    QUEST_GOBLIN_ESCAPE_PODS_MALE                = 14001, // the male copy; 14474 (QUEST_GOBLIN_ESCAPE_PODS) is the female one
 };
 
 
@@ -201,9 +204,12 @@ class npc_gizmo : public CreatureScript
             events.ScheduleEvent(EVENT_GENERIC_1, 1000);
         }
 
+        // Goblin Escape Pods accepted (either copy, the quests are split by gender): "Yeah, there's tons of people still trapped
+        // in the escape pods, boss..." (group 1, broadcast 49824; MoP SAI 36600 ids 0/1, wiki). Legion said the revival-scene
+        // line (group 0) and only on 14474. A plain say: Gizmo is a public NPC.
         void OnStartQuest(Player* player, Quest const* quest) override
         {
-            if (!quest || quest->GetQuestId() != QUEST_GOBLIN_ESCAPE_PODS)
+            if (!quest || (quest->GetQuestId() != QUEST_GOBLIN_ESCAPE_PODS && quest->GetQuestId() != QUEST_GOBLIN_ESCAPE_PODS_MALE))
                 return;
 
             sCreatureTextMgr->SendChat(me, TEXT_GIZMO_QUEST, player ? player->GetGUID() : ObjectGuid::Empty);
@@ -308,6 +314,15 @@ class npc_doc_zapnnozzle : public CreatureScript
             }
         }
 
+        // Doc is a private summon of the goblin he revives (AddPlayerInPersonnalVisibilityList), but a creature's say reaches every
+        // player in range and phase: a second goblin landing at the same time heard Doc and Gizmo call the first one by name.
+        // Every line of the revival goes to the revived player only (MoP; TalkToPlayer, zone_hillsbrad_scene.h).
+        void SayToRevived(Creature* speaker, uint8 group)
+        {
+            if (Player* player = sObjectAccessor->GetPlayer(*me, plrGUID))
+                TalkToPlayer(speaker, group, player);
+        }
+
         void UpdateAI(uint32 diff) override
         {
             events.Update(diff);
@@ -317,22 +332,22 @@ class npc_doc_zapnnozzle : public CreatureScript
                 switch (eventId)
                 {
                     case EVENT_THE_VERY_BEGINING_1:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_1, plrGUID);
+                        SayToRevived(me, TEXT_INTRO_1);
                         events.ScheduleEvent(++eventId, 2000);
                         break;
                     case EVENT_THE_VERY_BEGINING_2:
                         events.ScheduleEvent(++eventId, 3000);
                         if (Creature* gizmo = Unit::GetCreature(*me, gizmoGUID))
-                            sCreatureTextMgr->SendChat(gizmo, TEXT_INTRO_1, plrGUID);
+                            SayToRevived(gizmo, TEXT_GIZMO_INTRO);
                         break;
                     case EVENT_THE_VERY_BEGINING_3:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_2, plrGUID);
+                        SayToRevived(me, TEXT_INTRO_2);
                         events.ScheduleEvent(++eventId, 3000);
                         break;
                     case EVENT_THE_VERY_BEGINING_4:
                         if (Player* target = sObjectAccessor->GetPlayer(*me, plrGUID))
                             DoCast(target, SPELL_INTRO_VISUAL);
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_3, plrGUID);
+                        SayToRevived(me, TEXT_INTRO_3);
                         events.ScheduleEvent(++eventId, 1000);
                         break;
                     case EVENT_THE_VERY_BEGINING_5:
@@ -347,10 +362,10 @@ class npc_doc_zapnnozzle : public CreatureScript
                         if (Player* target = sObjectAccessor->GetPlayer(*me, plrGUID))
                             DoCast(target, SPELL_INTRO_RES);
                         events.ScheduleEvent(++eventId, 2000);
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_4, plrGUID);
+                        SayToRevived(me, TEXT_INTRO_4);
                         break;
                     case EVENT_THE_VERY_BEGINING_10:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_5, plrGUID);
+                        SayToRevived(me, TEXT_INTRO_5);
                         events.ScheduleEvent(++eventId, 2000);
                         break;
                     case EVENT_THE_VERY_BEGINING_11:
