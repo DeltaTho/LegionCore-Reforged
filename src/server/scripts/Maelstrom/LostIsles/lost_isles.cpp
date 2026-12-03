@@ -397,26 +397,22 @@ enum foreman_text
 {
     TEXT_FOREMAN_0          = 0,
     TEXT_FOREMAN_1          = 1,
+    GOSSIP_MENU_DAMPWICK            = 10677,    // option 0 kaja'mite -> menu 10823; option 1 "another miner" -> menu 10712 (2026_12_23_03)
+    GOSSIP_OPTION_ANOTHER_MINER     = 1,        // OptionID = the gossip list id the client sends back (AddMenuItem(OptionIndex))
 };
 
+// 14021 Miner Troubles (C-L1, B-DAMPWICK i/ii; MoP). Dampwick gives every player his own Frightened Miner
+// (and the miner's ore cart) on accept, and another one from the gossip option "Er, Dampwick, I need another miner...."
+// while the quest is open and incomplete (both TDBs, Wowhead comment 2011-02-07 [+29] "ask Foreman Dampwick for another
+// miner"). Legion's CreatureScript::OnGossipSelect closed every menu and acted only on action 1, but the core passes
+// AsUnderlyingType(OptionNpc) = 0 as the action for a DB menu (Player.cpp PrepareGossipMenu), so neither option did
+// anything; it is gone, and the core now opens each option's reply menu (ActionMenuID, 2026_12_23_03) while the AI's
+// sGossipSelect hands out the miner. Legion also kept one miner guid for all players: a second player accepting while
+// another player's miner was alive got none.
 class npc_foreman_dampwick : public CreatureScript
 {
     public:
         npc_foreman_dampwick() : CreatureScript("npc_foreman_dampwick") { }
-
-    bool OnGossipSelect(Player* player, Creature* creature, uint32 /*sender*/, uint32 action) override
-    { 
-        player->CLOSE_GOSSIP_MENU();
-        if (action == 1)
-        {
-            if (player->GetQuestStatus(QUEST_MINER_TROUBLES) != QUEST_STATUS_INCOMPLETE)
-                return true;
-
-            player->IncompleteQuest(QUEST_MINER_TROUBLES);
-            creature->AI()->OnStartQuest(player, sQuestDataStore->GetQuestTemplate(QUEST_MINER_TROUBLES));
-        }
-        return true;
-    }
 
     struct npc_foreman_dampwickAI : public ScriptedAI
     {
@@ -425,31 +421,75 @@ class npc_foreman_dampwick : public CreatureScript
 
         }
 
-        ObjectGuid guidMiner;
-
-        void Reset() override
-        {
-            guidMiner.Clear();
-        }
+        // player -> that player's miner. Not cleared in Reset: Dampwick never fights, and a cleared map would let a player
+        // have two miners after an evade.
+        std::map<ObjectGuid, ObjectGuid> minerByPlayer;
 
         void OnStartQuest(Player* player, Quest const* quest) override
         {
             if (!quest || quest->GetQuestId() != QUEST_MINER_TROUBLES)
                 return;
 
-            // last summoned creature in world.
-            if (Unit::GetCreature(*me, guidMiner))
+            if (SummonMinerFor(player))
+                sCreatureTextMgr->SendChat(me, TEXT_FOREMAN_0, player->GetGUID());
+        }
+
+        // sGossipSelect runs before the core checks the menu the player was shown (HandleGossipSelectOption): the source-15
+        // conditions (quest incomplete, or failed) only hide the option, so the menu, the option and the quest are checked here
+        // too. Returns to the core, which opens the reply menu 10712 "What?! You think I'm made out of miners? ...".
+        // A 14021 failed by Legion's old miner script (characters already on the realm) is set back to incomplete here, as
+        // Legion's old gossip did (Player::IncompleteQuest, plus the log slot's fail flag it leaves).
+        void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+        {
+            if (menuId != GOSSIP_MENU_DAMPWICK || gossipListId != GOSSIP_OPTION_ANOTHER_MINER)
                 return;
+
+            if (player->PlayerTalkClass->GetGossipMenu().GetMenuId() != menuId || !player->PlayerTalkClass->GetGossipMenu().GetItem(gossipListId))
+                return;
+
+            QuestStatus const status = player->GetQuestStatus(QUEST_MINER_TROUBLES);
+            if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_FAILED)
+                return;
+
+            if (status == QUEST_STATUS_FAILED)
+            {
+                player->IncompleteQuest(QUEST_MINER_TROUBLES);
+                uint16 const slot = player->FindQuestSlot(QUEST_MINER_TROUBLES);
+                if (slot < MAX_QUEST_LOG_SIZE)
+                {
+                    player->RemoveQuestSlotState(slot, QUEST_STATE_FAIL);
+                    player->SetQuestSlotTimer(slot, 0);     // FailQuest set it to 1
+                }
+            }
+
+            SummonMinerFor(player);
+        }
+
+        // the player's old miner goes first (his cart goes with him: an owned guardian, Unit::RemoveAllControlled on removal)
+        bool SummonMinerFor(Player* player)
+        {
+            for (auto itr = minerByPlayer.begin(); itr != minerByPlayer.end();)
+            {
+                Creature* miner = ObjectAccessor::GetCreature(*me, itr->second);
+                if (itr->first == player->GetGUID() && miner)
+                    miner->DespawnOrUnsummon();
+
+                if (itr->first == player->GetGUID() || !miner)
+                    itr = minerByPlayer.erase(itr);
+                else
+                    ++itr;
+            }
 
             Position pos;
             pos.Relocate(492.4184f, 2976.321f, 8.040207f);
-            if (TempSummon* summon = player->GetMap()->SummonCreature(NPC_FRIGHTENED_MINER, pos, NULL, 0, player))
-            {
-                summon->AddPlayerInPersonnalVisibilityList(player->GetGUID());
-                summon->AI()->SetGUID(player->GetGUID(), 0);
-                sCreatureTextMgr->SendChat(me, TEXT_FOREMAN_0, player->GetGUID());
-                guidMiner = summon->GetGUID();
-            }
+            TempSummon* summon = player->GetMap()->SummonCreature(NPC_FRIGHTENED_MINER, pos, NULL, 0, player);
+            if (!summon)
+                return false;
+
+            summon->AddPlayerInPersonnalVisibilityList(player->GetGUID());
+            summon->AI()->SetGUID(player->GetGUID(), 0);
+            minerByPlayer[player->GetGUID()] = summon->GetGUID();
+            return true;
         }
 
         void OnQuestReward(Player* player, Quest const* quest) override
@@ -522,6 +562,14 @@ public:
                 me->CastSpell(cart, SPELL_VISUAL_ORE_CART_CHAIN, true);
         }
 
+        // the miner is a private summon of his player: his lines go to that player only (TalkToPlayer), as Doc's (ours: a say
+        // reaches every player in range, and another player's escort may be passing)
+        void SayToEscorter(uint8 group)
+        {
+            if (Player* player = sObjectAccessor->GetPlayer(*me, plrGUID))
+                TalkToPlayer(me, group, player);
+        }
+
         void JustSummoned(Creature* summon) override
         {
             summon->AddPlayerInPersonnalVisibilityList(plrGUID);
@@ -535,11 +583,9 @@ public:
             cartGUID = summon->GetGUID();
         }
 
-        void JustDied(Unit* /*killer*/) override
-        {
-            if (Player* player = GetPlayerForEscort())
-                player->FailQuest(QUEST_MINER_TROUBLES);
-        }
+        // Legion failed 14021 here. The quest stays incomplete now: the player asks Dampwick for another miner (comment
+        // 2011-02-07 [+29]; MoP); the ore cart goes with him (owned guardian, Unit::RemoveAllControlled on death).
+        void JustDied(Unit* /*killer*/) override { }
 
         void seachMine()
         {
@@ -577,12 +623,12 @@ public:
             switch(pointId)
             {
                 case 1:
-                    sCreatureTextMgr->SendChat(me, TEXT_MINER_0, plrGUID);
+                    SayToEscorter(TEXT_MINER_0);
                     if (Creature* cart = Unit::GetCreature(*me, cartGUID))
                         me->CastSpell(cart, SPELL_VISUAL_ORE_CART_CHAIN, true);
                     break;
                 case 7:
-                    sCreatureTextMgr->SendChat(me, TEXT_MINER_1, plrGUID);
+                    SayToEscorter(TEXT_MINER_1);
                     break;
                 case 10:
                 case 14:
@@ -592,7 +638,7 @@ public:
                     seachMine();
                     break;
                 case 23:
-                    sCreatureTextMgr->SendChat(me, TEXT_MINER_5, plrGUID);
+                    SayToEscorter(TEXT_MINER_5);
                     if (Player* player = GetPlayerForEscort())
                         player->KilledMonsterCredit(NPC_QUEST_MINE_TROUBLES_CREDIT);
                     break;
@@ -626,7 +672,7 @@ public:
                         me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, 0);
                         SetEscortPaused(false);
                         if (text)
-                            sCreatureTextMgr->SendChat(me, text, plrGUID);
+                            SayToEscorter(text);
                         if (GameObject* go = ObjectAccessor::GetGameObject(*me, mineGUID))
                         {
                             go->SendCustomAnim(0);
