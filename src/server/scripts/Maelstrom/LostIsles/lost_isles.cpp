@@ -2948,6 +2948,38 @@ public:
     };
 };
 
+// ---- Lost Peak: Super Booster Rocket Boots (24942 Zombies vs. Super Booster Rocket Boots, 24945, 24946) ----------------
+// The quest item 52013 casts 72891 (a bare SCRIPT_EFFECT on the caster, area group 2463: Lost Peak and the Oostan villages).
+// Its script casts 72889, a vehicle-category summon (SummonProperties 827) of the boots 38802 whose effect value is the ride
+// aura 72887, so one cast spawns the boots and seats the player (SpellEffects.cpp SUMMON_CATEGORY_VEHICLE). The summon keeps
+// 72889's area group (TempSummon::CheckLocation, every 3 s) and goes with its summoner's death or logout (SummonProperties
+// flag 0x8, Unit::RemoveAllControlled). The boots' AI removes them once they have no use left.
+enum LostIslesRocketBootsData
+{
+    RB_QUEST_ZOMBIES_VS_ROCKET_BOOTS    = 24942,
+    RB_QUEST_THREE_LITTLE_PYGMIES       = 24945,
+    RB_QUEST_ROCKIN_POWDER              = 24946,
+    RB_NPC_SUPER_BOOSTER_ROCKET_BOOTS   = 38802,
+    RB_SPELL_SUMMON_ROCKET_BOOTS        = 72889, // Zombies vs. Super Booster Rocket Boots: Summon Spell (38802 + ride 72887)
+    RB_CHECK_INTERVAL                   = 1000,
+    RB_EMPTY_DESPAWN_TIME               = 60000, // ours: an unridden pair goes after a minute
+};
+
+// Sets the rider of a pair of boots down before the pair goes: _ExitVehicle doesn't reset the fall, so a rider set down from
+// a hovering pair would take the fall from his last jump.
+static void SetDownRocketBootsRider(Creature* boots, bool exitNow)
+{
+    Vehicle* kit = boots->GetVehicleKit();
+    Unit* rider = kit ? kit->GetPassenger(0) : nullptr;
+    Player* player = rider ? rider->ToPlayer() : nullptr;
+    if (!player)
+        return;
+
+    player->SetFallInformation(0, player->GetPositionZ());
+    if (exitNow)
+        player->ExitVehicle();
+}
+
 class npc_super_booster_rocket_boots : public CreatureScript
 {
     public:
@@ -2955,13 +2987,14 @@ class npc_super_booster_rocket_boots : public CreatureScript
 
     struct npc_super_booster_rocket_bootsAI : public ScriptedAI
     {
-        npc_super_booster_rocket_bootsAI(Creature* creature) : ScriptedAI(creature) { }
+        npc_super_booster_rocket_bootsAI(Creature* creature) : ScriptedAI(creature), _checkTimer(RB_CHECK_INTERVAL), _emptyTime(0) { }
 
         void Reset() override
         {
 
         }
 
+        // The rider drives the boots (seat 7562 CAN_CONTROL): an empty body keeps this AI running instead of PossessedAI.
         void OnCharmed(bool /*apply*/) override
         {
         }
@@ -2972,15 +3005,81 @@ class npc_super_booster_rocket_boots : public CreatureScript
                 return;
 
             if (apply)
+            {
+                // Each player rides his own pair (Legion's spellclick 72887 is open to anyone, user_type 0): another
+                // player who clicks it is put out on the next update (not from inside the boarding itself).
+                TempSummon* summon = me->ToTempSummon();
+                if (summon && passenger->GetGUID() != summon->GetSummonerGUID())
+                {
+                    _strangerGuid = passenger->GetGUID();
+                    return;
+                }
+
+                _emptyTime = 0;
                 passenger->CastSpell(passenger, SPELL_ZVSBRB_DAMAGE_AURA, true);
+            }
             else
-                passenger->RemoveAura(SPELL_ZVSBRB_DAMAGE_AURA); 
+                passenger->RemoveAura(SPELL_ZVSBRB_DAMAGE_AURA);
+        }
+
+        // The pair stays while its summoner may still need it: on the same map, 24942 in the log or rewarded, not all of
+        // 24942 / 24945 / 24946 rewarded (24952 needs all three, so no boots are left at the jump into the caldera), and
+        // ridden at least once a minute.
+        bool StillNeeded(TempSummon* summon)
+        {
+            Player* owner = ObjectAccessor::GetPlayer(*me, summon->GetSummonerGUID());
+            if (!owner || !owner->IsInWorld())
+                return false;
+
+            if (owner->GetQuestStatus(RB_QUEST_ZOMBIES_VS_ROCKET_BOOTS) == QUEST_STATUS_NONE)
+                return false;
+
+            if (owner->GetQuestRewardStatus(RB_QUEST_ZOMBIES_VS_ROCKET_BOOTS) &&
+                owner->GetQuestRewardStatus(RB_QUEST_THREE_LITTLE_PYGMIES) &&
+                owner->GetQuestRewardStatus(RB_QUEST_ROCKIN_POWDER))
+                return false;
+
+            Vehicle* kit = me->GetVehicleKit();
+            if (kit && kit->GetPassenger(0))
+            {
+                _emptyTime = 0;
+                return true;
+            }
+
+            _emptyTime += RB_CHECK_INTERVAL;
+            return _emptyTime < RB_EMPTY_DESPAWN_TIME;
         }
 
         void UpdateAI(uint32 diff) override
         {
-            DoMeleeAttackIfReady();
+            if (!_strangerGuid.IsEmpty())
+            {
+                Vehicle* kit = me->GetVehicleKit();
+                Unit* rider = kit ? kit->GetPassenger(0) : nullptr;
+                if (rider && rider->GetGUID() == _strangerGuid)
+                    SetDownRocketBootsRider(me, true);
+                _strangerGuid.Clear();
+            }
+
+            if (_checkTimer > diff)
+            {
+                _checkTimer -= diff;
+                return;
+            }
+            _checkTimer = RB_CHECK_INTERVAL;
+
+            TempSummon* summon = me->ToTempSummon();
+            if (!summon || StillNeeded(summon))
+                return;
+
+            SetDownRocketBootsRider(me, false);
+            summon->UnSummon();
         }
+
+    private:
+        uint32 _checkTimer;
+        uint32 _emptyTime;
+        ObjectGuid _strangerGuid;
     };
 
     CreatureAI* GetAI(Creature* creature) const override
@@ -2988,6 +3087,76 @@ class npc_super_booster_rocket_boots : public CreatureScript
         return new npc_super_booster_rocket_bootsAI(creature);
     }
 };
+
+// 72891 Super Booster Rocket Boots (item 52013): puts the player into a pair of boots (quest text of 24942 "Use the Super
+// Booster Rocket Boots"; Wowhead 24942 comments 2011-02-20 "use these boots", 2013-01-28 "take off the boots... put them
+// back on"). A pair of his own still standing (left less than a minute ago) goes first, so there is only ever one.
+class spell_lost_isles_super_booster_rocket_boots : public SpellScriptLoader
+{
+public:
+    spell_lost_isles_super_booster_rocket_boots() : SpellScriptLoader("spell_lost_isles_super_booster_rocket_boots") { }
+
+    class spell_lost_isles_super_booster_rocket_boots_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_lost_isles_super_booster_rocket_boots_SpellScript);
+
+        bool Validate(SpellInfo const* /*spellInfo*/) override
+        {
+            return sSpellMgr->GetSpellInfo(RB_SPELL_SUMMON_ROCKET_BOOTS) != nullptr;
+        }
+
+        SpellCastResult CheckRide()
+        {
+            Unit* caster = GetCaster();
+            if (!caster || !caster->IsPlayer())
+                return SPELL_FAILED_BAD_TARGETS;
+
+            if (caster->GetVehicle() || caster->ToPlayer()->isInFlight())
+                return SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+
+            return SPELL_CAST_OK;
+        }
+
+        void HandleScript(SpellEffIndex effIndex)
+        {
+            PreventHitDefaultEffect(effIndex);
+
+            Player* player = GetHitUnit() ? GetHitUnit()->ToPlayer() : nullptr;
+            if (!player || player->GetVehicle())
+                return;
+
+            GuidList oldBoots = *player->GetSummonList(RB_NPC_SUPER_BOOSTER_ROCKET_BOOTS);
+            for (ObjectGuid const& guid : oldBoots)
+                if (Creature* boots = ObjectAccessor::GetCreature(*player, guid))
+                    if (TempSummon* summon = boots->ToTempSummon())
+                    {
+                        SetDownRocketBootsRider(boots, false);
+                        summon->UnSummon();
+                    }
+
+            // The ride aura is cast triggered by the summon effect, past the mounted check of an untriggered ride.
+            if (player->IsMounted())
+            {
+                player->Dismount();
+                player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            }
+
+            player->CastSpell(player, RB_SPELL_SUMMON_ROCKET_BOOTS, true);
+        }
+
+        void Register() override
+        {
+            OnCheckCast += SpellCheckCastFn(spell_lost_isles_super_booster_rocket_boots_SpellScript::CheckRide);
+            OnEffectHitTarget += SpellEffectFn(spell_lost_isles_super_booster_rocket_boots_SpellScript::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_lost_isles_super_booster_rocket_boots_SpellScript();
+    }
+};
+// ---- end Lost Peak rocket boots -----------------------------------------------------------------------------------------
 
 class npc_sassy_hardwrench : public CreatureScript
 {
@@ -4309,4 +4478,5 @@ void AddSC_lost_isle()
     new player_li_surrender_or_else();
     new spell_li_soe_shadow_crash();
     new player_li_pool_pony_hatchlings();
+    new spell_lost_isles_super_booster_rocket_boots();
 }
