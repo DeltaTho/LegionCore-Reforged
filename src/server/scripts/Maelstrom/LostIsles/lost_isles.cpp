@@ -3263,6 +3263,25 @@ class npc_sassy_hardwrench : public CreatureScript
     }
 };
 
+// 25023 Old Friends: the flight on Sassy's Flying Bomber 38918 (vehicle 657). The player boards seat 1 (VehicleSeat 7567,
+// 3.5 yd under the bomber: the rope ladder 73149 of the template addon), as 73137's ride aura names it (bp 2 = seat 1).
+// At "Get in the back seat..." (BroadcastText 38973) the player climbs into seat 2 (7575, the back seat) and the ladder
+// goes (MoP). Sassy (38869, seat 0) has seven 7.3.5 flight lines, BroadcastText 38874 38943 38955 38958 38970
+// 38973 38992 (creature_text groups 0-6); waypoints 8/11/15/19/23 for groups 2-6 are MoP's placement (ours).
+enum OldFriendsFlight
+{
+    SPELL_OF_ROPE_LADDER                         = 73149, // Old Friends: Flying Bomber's Rope Ladder (38918 template addon)
+    SPELL_OF_VEHICLE_PARACHUTE                   = 45472, // VEHICLE_SPELL_PARACHUTE, cast by Vehicle::RemovePassenger on a flying rider
+    SEAT_OF_LADDER                               = 1,     // VehicleSeat 7567
+    SEAT_OF_BACK_SEAT                            = 2,     // VehicleSeat 7575
+    WP_OF_BACK_SEAT                              = 19,
+    TEXT_OF_ON_FIRE                              = 2,     // BT 38955
+    TEXT_OF_YEE_HAW                              = 3,     // BT 38958
+    TEXT_OF_TOWN_IN_A_BOX                        = 4,     // BT 38970
+    TEXT_OF_BACK_SEAT                            = 5,     // BT 38973
+    TEXT_OF_TOAST                                = 6,     // BT 38992
+};
+
 class npc_flying_bomber : public CreatureScript
 {
 public:
@@ -3278,9 +3297,11 @@ public:
         npc_flying_bomberAI(Creature* creature) : npc_escortAI(creature) {}
 
         bool PlayerOn;
+        bool ClimbToBackSeat = false;
         void Reset() override
         {
              PlayerOn       = false;
+             ClimbToBackSeat = false;
         }
 
         void OnCharmed(bool /*apply*/) override
@@ -3294,6 +3315,18 @@ public:
                 return;
 
              PlayerOn = true;
+
+             // The climb into the back seat (waypoint 19) takes the player off seat 1 and seats him again on seat 2. The
+             // re-seat charms the bomber anew: Unit::SetCharmedBy clears its active movement (the escort's MovePoint to the
+             // next waypoint), and Start() refuses while escorting. Re-issue the current waypoint on the next update, and
+             // take back control of the bomber from the client (PlayerOn, UpdateAI) as on the first boarding.
+             if (HasEscortState(STATE_ESCORT_ESCORTING))
+             {
+                 who->RemoveAurasDueToSpell(SPELL_OF_VEHICLE_PARACHUTE);
+                 SetWPStarTimer(1);
+                 return;
+             }
+
              Start(false, true, who->GetGUID());
         }
 
@@ -3307,8 +3340,16 @@ public:
             if (!v)
                 return;
 
+            if (i == WP_OF_BACK_SEAT)
+            {
+                // "Get in the back seat...": the ladder goes, and the player climbs into the back seat on the next update
+                // (not from inside the movement generator's finalize, which is where WaypointReached runs).
+                me->RemoveAurasDueToSpell(SPELL_OF_ROPE_LADDER);
+                ClimbToBackSeat = true;
+            }
+
             Unit* sassy = v->GetPassenger(0);
-            if (!sassy)
+            if (!sassy || !sassy->ToCreature())
                 return;
 
             switch(i)
@@ -3318,6 +3359,21 @@ public:
                     break;
                 case 3:
                     sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_GENERIC_1, player->GetGUID());
+                    break;
+                case 8:
+                    sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_ON_FIRE, player->GetGUID());
+                    break;
+                case 11:
+                    sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_YEE_HAW, player->GetGUID());
+                    break;
+                case 15:
+                    sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_TOWN_IN_A_BOX, player->GetGUID());
+                    break;
+                case WP_OF_BACK_SEAT:
+                    sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_BACK_SEAT, player->GetGUID());
+                    break;
+                case 23:
+                    sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_TOAST, player->GetGUID());
                     break;
                 case 25 :
                     SetEscortPaused(true);
@@ -3329,12 +3385,22 @@ public:
         void UpdateAI(uint32 diff) override
         {
             npc_escortAI::UpdateAI(diff);
-            
+
             if (PlayerOn)
             {
                 if (Player* player = GetPlayerForEscort())
                     player->SetClientControl(me, 0);
                 PlayerOn = false;
+            }
+
+            if (ClimbToBackSeat)
+            {
+                ClimbToBackSeat = false;
+                Vehicle* v = me->GetVehicleKit();
+                Player* player = GetPlayerForEscort();
+                // Both seats have VEHICLE_SEAT_FLAG_DISABLE_GRAVITY, so the re-seat keeps him in the air (no HoldInAir needed).
+                if (v && player && player->GetVehicleBase() == me && player->GetTransSeat() == SEAT_OF_LADDER && !v->GetPassenger(SEAT_OF_BACK_SEAT))
+                    player->ChangeSeat(SEAT_OF_BACK_SEAT);
             }
         }
     };
