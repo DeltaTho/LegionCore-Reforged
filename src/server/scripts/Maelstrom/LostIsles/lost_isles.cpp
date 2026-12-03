@@ -1214,6 +1214,15 @@ public:
                         player->ExitVehicle();
                         sCreatureTextMgr->SendChat(me, TEXT_GENERIC_0, player->GetGUID());
                     }
+
+                    // C-L2b (L2 E7): ... and it blows up on the deck (wiki, Precious Cargo notes). Retail: 69081 "Precious Cargo:
+                    // Force Cast from Gyrochoppa" makes the player cast 66127 "Up, Up & Away!: Kill Credit + Explosion"; cast by
+                    // the gyrochoppa on itself the spell shows its explosion and its KILL_CREDIT effect (target: the caster, a
+                    // creature) gives nobody 50046 (Spell::EffectKillCredit takes players only). Ours: who casts it. Before, the
+                    // gyrochoppa hovered over the deck until the player was out of the escort's range.
+                    SetEscortPaused(true);
+                    me->CastSpell(me, SPELL_UP_UP_AWAY_KILL_CREDIT, true);
+                    me->DespawnOrUnsummon(1000);
                     break;
             }
         }
