@@ -2406,12 +2406,40 @@ class npc_naga_hatchling : public CreatureScript
     }
 };
 
-enum Phases
-{
-    PHASE_INTRO = 1,
-    PHASE_COMBAT,
-};
+// ---------------------------------------------------------------------------------------------------------------
+// C-L3a (goblin start port, 2026-12; dossier L3 E1): 24868 Surrender or Else!   Faceless of the Deep 38448.
+// The scene actor: a copy summoned by the player when his Ace (npc_li_surrender_ace) calls the naga leader out. It rises
+// from below the void zone (TDB 12.1.0's retail spot, z -2.43) to Legion's hover point with Legion's visuals (Strange
+// Tentacle 71910 at the top, Beam Effect 72076 while it hovers, Absorption Shield 72055 until it lands), yells its four
+// lines when Ace tells it to (to the player and his group within 100 yd: Legion's creature_text has no personal range),
+// then comes straight down onto the void zone, turns hostile and attacks the player; Shadow Crash 75903 every 6 s as
+// Legion's script had it. A group member can join (kill credit by entry). Until it lands it is friendly, passive and
+// immune, and it goes if its player leaves the world or drops the quest.
+// Legion's old trigger (MoveInLineOfSight starting the scene for any quest player in visibility range, Ace or not; a
+// MoveJump on a Flight-2 creature drawn as a launch skywards, legion_lint L2; IMMUNE_TO_PC dropped but no attack) is gone.
+// The static 241144 is out of the players' phases (S-LPS); if any spawn of the entry is loaded it stays idle.
+// ---------------------------------------------------------------------------------------------------------------
+#include "Group.h"
+#include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only
 
+namespace LiSoeFaceless
+{
+    enum
+    {
+        ACTION_TALK_FIRST       = 1,    // + text group 0..3
+        ACTION_TALK_LAST        = 4,
+        ACTION_LAND             = 10,
+
+        POINT_HOVER             = 1,
+        POINT_LAND              = 2,
+
+        FACTION_FRIENDLY        = 35,
+        FACTION_MONSTER         = 14,   // the template's
+    };
+
+    Position const HoverPoint = { 132.3455f, 1938.528f, 17.56664f };   // Legion's script
+    Position const LandPoint  = { 131.564f, 1938.32f, 8.62286f };      // the void zone 38450 (241145) on the ground
+}
 
 class npc_faceless_of_the_deep : public CreatureScript
 {
@@ -2420,115 +2448,204 @@ class npc_faceless_of_the_deep : public CreatureScript
 
     struct npc_faceless_of_the_deepAI : public ScriptedAI
     {
-        npc_faceless_of_the_deepAI(Creature* creature) : ScriptedAI(creature){}
-        EventMap events;
-        ObjectGuid playerGUID;
-        void Reset() override
+        enum State
         {
-            events.Reset();
-            playerGUID.Clear();
+            STATE_IDLE,         // a static spawn (none in the players' phases): stays as it is
+            STATE_RISING,
+            STATE_HOVER,
+            STATE_LANDING,
+            STATE_HOSTILE
+        };
+
+        npc_faceless_of_the_deepAI(Creature* creature) : ScriptedAI(creature) { }
+
+        void IsSummonedBy(Unit* summoner) override
+        {
+            Player* player = summoner ? summoner->ToPlayer() : nullptr;
+            if (!player)
+                return;
+
+            _playerGuid = player->GetGUID();
+            _state = STATE_RISING;
+            _sinceSummon = 0;
+            me->setActive(true);
+            me->setFaction(LiSoeFaceless::FACTION_FRIENDLY);
+            me->SetReactState(REACT_PASSIVE);
             me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
-        }
-
-
-        void EnterCombat(Unit* /*victim*/) override
-        {
-            me->SetCanFly(false);
-            me->SetDisableGravity(false);
-        }
-
-        void JustDied(Unit* /*killer*/) override
-        {
-            events.Reset();
-        }
-
-        void MoveInLineOfSight(Unit* who) override
-        {
-            Player *player = who->ToPlayer();
-            if (!player || events.IsInPhase(PHASE_INTRO) || events.IsInPhase(PHASE_COMBAT))
-                return;
-
+            me->RemoveAurasDueToSpell(SPELL_SOE_FREEZE_ANIM);       // template addon: it moves at once
             me->CastSpell(me, SPELL_SOE_ABSORPTION_SHIELD, true);
-            
-            if (player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) != QUEST_STATUS_INCOMPLETE)
-                return;
-
-            playerGUID = who->GetGUID();
-            events.SetPhase(PHASE_INTRO);
-            events.ScheduleEvent(EVENT_GENERIC_1, 300, 0, PHASE_INTRO);
             me->SetCanFly(true);
             me->SetDisableGravity(true);
-            me->GetMotionMaster()->MovePoint(EVENT_GENERIC_1, 132.3455f,  1938.528f,  17.56664f);
-            //events.ScheduleEvent(EVENT_GENERIC_2, 1000, 0, PHASE_INTRO);
+            me->GetMotionMaster()->MovePoint(LiSoeFaceless::POINT_HOVER, LiSoeFaceless::HoverPoint, false, 5.0f);
+        }
+
+        void DoAction(int32 const action) override
+        {
+            if (action >= LiSoeFaceless::ACTION_TALK_FIRST && action <= LiSoeFaceless::ACTION_TALK_LAST)
+            {
+                if (_state == STATE_RISING || _state == STATE_HOVER)
+                    TalkToGroup(uint8(action - LiSoeFaceless::ACTION_TALK_FIRST));
+                return;
+            }
+
+            if (action == LiSoeFaceless::ACTION_LAND)
+                Land();
         }
 
         void MovementInform(uint32 type, uint32 pointId) override
         {
-            
-            if (type != POINT_MOTION_TYPE || pointId != EVENT_GENERIC_1)
+            if (type != POINT_MOTION_TYPE)
                 return;
-            
-            if (Player* target = sObjectAccessor->GetPlayer(*me, playerGUID))
-                me->SetFacingToObject(target);
-            events.ScheduleEvent(EVENT_GENERIC_2, 1000, 0, PHASE_INTRO);
-            me->CastSpell(me, SPELL_SOE_STRANGE_TENTACLE, true);
+
+            if (pointId == LiSoeFaceless::POINT_HOVER && _state == STATE_RISING)
+            {
+                _state = STATE_HOVER;
+                me->CastSpell(me, SPELL_SOE_STRANGE_TENTACLE, true);
+                if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
+                    me->SetFacingToObject(player);   // standing still at the top: no move to cut short
+            }
+            else if (pointId == LiSoeFaceless::POINT_LAND && _state == STATE_LANDING)
+                TurnHostile();
+        }
+
+        void Reset() override
+        {
+            // ScriptedAI calls this after every evade: a hostile copy stays hostile (no IMMUNE_TO_PC again)
+            _crashTimer = 6000;
+        }
+
+        void JustReachedHome() override
+        {
+            // an evade reloads the template addon (72126 freeze anim, 71910 tentacle): not on the fighting copy
+            if (_state == STATE_HOSTILE)
+            {
+                me->RemoveAurasDueToSpell(SPELL_SOE_FREEZE_ANIM);
+                me->RemoveAurasDueToSpell(SPELL_SOE_STRANGE_TENTACLE);
+            }
+        }
+
+        void MoveInLineOfSight(Unit* who) override
+        {
+            if (_state == STATE_HOSTILE)
+                ScriptedAI::MoveInLineOfSight(who);
+        }
+
+        void AttackStart(Unit* who) override
+        {
+            if (_state == STATE_HOSTILE)
+                ScriptedAI::AttackStart(who);
+        }
+
+        void EnterEvadeMode() override
+        {
+            if (_state == STATE_HOSTILE)
+                ScriptedAI::EnterEvadeMode();
         }
 
         void UpdateAI(uint32 diff) override
         {
-            if (events.IsInPhase(PHASE_COMBAT) && !UpdateVictim())
+            if (_state == STATE_IDLE)
                 return;
 
-            events.Update(diff);
-
-            while (uint32 eventId = events.ExecuteEvent())
+            if (_state != STATE_HOSTILE)
             {
-                switch (eventId)
+                _sinceSummon += diff;
+
+                // the player gone (logout) or the quest dropped before it turned: it goes (Ace does the same)
+                if (_checkTimer <= diff)
                 {
-                    case EVENT_GENERIC_1:
-                        me->CastSpell(me, SPELL_SOE_BEAM_EFFECT, true);
-                        me->CastSpell(me, SPELL_SOE_BEAM_EFFECT, true);
-                        me->CastSpell(me, SPELL_SOE_BEAM_EFFECT, true);
-                        events.ScheduleEvent(EVENT_GENERIC_1, 300, 0, PHASE_INTRO);
-                        break;
-                    case EVENT_GENERIC_2:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_0);
-                        events.ScheduleEvent(EVENT_GENERIC_3, 3000, 0, PHASE_INTRO);
-                        break;
-                    case EVENT_GENERIC_3:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_1);
-                        events.ScheduleEvent(EVENT_GENERIC_4, 6000, 0, PHASE_INTRO);
-                        break;
-                    case EVENT_GENERIC_4:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_2);
-                        events.ScheduleEvent(EVENT_GENERIC_5, 6000);
-                        break;
-                    case EVENT_GENERIC_5:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_3, playerGUID);
-                        events.SetPhase(PHASE_COMBAT);
-                        if (Player* target = sObjectAccessor->GetPlayer(*me, playerGUID))
-                        {
-                            events.ScheduleEvent(EVENT_GENERIC_6, 6000, 0, PHASE_COMBAT);
-                            me->RemoveAura(SPELL_SOE_ABSORPTION_SHIELD);
-                            me->RemoveAura(SPELL_SOE_STRANGE_TENTACLE);
-                            me->RemoveAura(SPELL_SOE_FREEZE_ANIM);
-                            me->GetMotionMaster()->MoveJump(167.6672f, 1944.108f, 5.213703f, 0.0f, 10.0f, 15.0f);
-                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
-                        }else
-                            EnterEvadeMode();
-                        break;
-                    case EVENT_GENERIC_6:
-                        events.ScheduleEvent(EVENT_GENERIC_6, 6000, 0, PHASE_COMBAT);
-                        if (Player* target = sObjectAccessor->GetPlayer(*me, playerGUID))
-                            me->CastSpell(target, SPELL_SHADOW_CRASH, false);
-                        break;
-                    default:
-                        break;
+                    _checkTimer = 1000;
+                    Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+                    if (!player || !player->IsInWorld() || player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) == QUEST_STATUS_NONE)
+                    {
+                        me->DespawnOrUnsummon();
+                        return;
+                    }
+                    // nobody told it to land (its Ace gone): land anyway
+                    if (_sinceSummon >= 60000 && _state != STATE_LANDING)
+                        Land();
                 }
+                else
+                    _checkTimer -= diff;
+
+                if (_state == STATE_HOVER || _state == STATE_RISING)
+                {
+                    if (_beamTimer <= diff)
+                    {
+                        me->CastSpell(me, SPELL_SOE_BEAM_EFFECT, true);
+                        _beamTimer = 300;
+                    }
+                    else
+                        _beamTimer -= diff;
+                }
+                return;
             }
+
+            if (!UpdateVictim())
+                return;
+
+            if (_crashTimer <= diff)
+            {
+                me->CastSpell(me->getVictim(), SPELL_SHADOW_CRASH, false);
+                _crashTimer = 6000;
+            }
+            else
+                _crashTimer -= diff;
 
             DoMeleeAttackIfReady();
         }
+
+    private:
+        void TalkToGroup(uint8 group)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player)
+                return;
+
+            TalkToPlayer(me, group, player);
+            if (Group* grp = player->GetGroup())
+                for (GroupReference* ref = grp->GetFirstMember(); ref != nullptr; ref = ref->next())
+                    if (Player* member = ref->getSource())
+                        if (member != player && member->IsInWorld() && member->GetMap() == me->GetMap() && member->IsWithinDistInMap(me, 100.0f))
+                            TalkToPlayer(me, group, member);
+        }
+
+        // straight down onto the void zone (not MoveJump: 38448 has Flight 2, legion_lint L2)
+        void Land()
+        {
+            if (_state == STATE_LANDING || _state == STATE_HOSTILE)
+                return;
+
+            _state = STATE_LANDING;
+            me->RemoveAurasDueToSpell(SPELL_SOE_ABSORPTION_SHIELD);
+            me->RemoveAurasDueToSpell(SPELL_SOE_STRANGE_TENTACLE);
+            me->RemoveAurasDueToSpell(SPELL_SOE_FREEZE_ANIM);
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MovePoint(LiSoeFaceless::POINT_LAND, LiSoeFaceless::LandPoint, false, 6.0f);
+        }
+
+        void TurnHostile()
+        {
+            _state = STATE_HOSTILE;
+            me->SetCanFly(false);
+            me->SetDisableGravity(false);
+            me->SetHomePosition(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), me->GetOrientation());
+            me->setFaction(LiSoeFaceless::FACTION_MONSTER);
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+            me->SetReactState(REACT_AGGRESSIVE);
+            _crashTimer = 6000;
+
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (player && player->IsAlive() && player->IsInWorld() && me->IsWithinDistInMap(player, 60.0f))
+                AttackStart(player);
+        }
+
+        ObjectGuid _playerGuid;
+        State _state = STATE_IDLE;
+        uint32 _sinceSummon = 0;
+        uint32 _checkTimer = 1000;
+        uint32 _beamTimer = 0;
+        uint32 _crashTimer = 6000;
     };
 
     CreatureAI* GetAI(Creature* creature) const override
@@ -3355,6 +3472,577 @@ private:
     bool _repairHinted = false;
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// C-L3a (goblin start port, 2026-12; dossier L3 E1): 24868 Surrender or Else!   Ace 38455 = npc_li_surrender_ace,
+// Megs Mechawrench 38432 = npc_li_megs (SmartAI underneath), player_li_surrender_or_else.
+// What the player sees (wiki Surrender or Else!, comments): on accepting at Megs, Ace with a goblin banner (72077) and
+// twelve naga hatchlings (72073 bp 12) says "I got these little hellions on a short leash, <name>..." and "You ready to make
+// their leader surrender...? Okay, here we go." and leads him down the hill and through the ruins to the south island,
+// yelling one of his two march lines every 9-12 s and waiting whenever the player falls more than 30 yd behind. The naga are
+// "merely unfriendly" (wiki) from then on: on the way down within 40 yd of Ace (off beyond 60 yd), and from the scene
+// until hand-in, through the fight and the walk back (comments 2010-12-22, 2011-01-03 "as long as you don't turn in the
+// quest"); hostile again after a death, abandon, leaving the zone or logout (comment 2010-12-22 reply). At the island Ace yells "Alright, naga leader, come on out...!"; the Faceless of the Deep rises from below the
+// void zone, yells "WHO DARES?!", "Little goblins? ...", "I care nothing for your threats..."; Ace says "Um, dude, this does
+// not look good. I'm out of here!" and runs off with the hatchlings; the Faceless yells "Now, young <name>, you will die!",
+// comes down and attacks.
+// Sourced: the sequence and every line (Legion's sniffed creature_text of 38455 groups 0-5 and 38448 groups 0-3, broadcast
+// 38356-38381 / 38338-38359), the spells, Ace's route (Legion's path 38441, 20 points from Megs's hill to the island), the
+// Faceless below the void zone (TDB 12.1.0). Ours (as MoP's loi_npc_crack): run speed, the 30 yd wait, the 10 yd / 15 yd
+// trigger, the timings, the calm mechanism (72002 has no effect in 7.3.5: a forced reaction to faction 960), the 150 yd /
+// 90 s give-up, the 60 s stuck teleport, the 15 min limit, the re-summons (Megs's hello, login near the route).
+// Actors: Ace and his hatchlings are personal (the player alone sees them; his lines go to him only); the Faceless is the
+// player's plain summon, visible to all, so a group member can help (one Faceless per group: a group member's Ace reuses it).
+// ---------------------------------------------------------------------------------------------------------------
+#include "ReputationMgr.h"
+#include "SmartAI.h"
+
+namespace LiSoe
+{
+    enum
+    {
+        NPC_MEGS                    = 38432,
+        NPC_ACE_ESCORT              = 38455,    // 72058 "Surrender Or Else!: Summon Ace" (not cast: DEST_NEARBY_ENTRY, no target row)
+        NPC_HATCHLING_ESCORT        = 38457,    // 72073 "Surrender Or Else!: Summon Naga Hatchlings", bp 12
+        NPC_FACELESS                = 38448,
+        SPELL_GOBLIN_BANNER_AURA    = 72077,
+        FACTION_VASHJELAN_NAGA      = 960,      // Faction of FactionTemplate 1771 (Vashj'elan Warrior 38359 / Siren 38360), 7.3.5 DB2
+        FACTION_TEMPLATE_NAGA       = 1771,
+        ZONE_LOST_ISLES             = 4720,
+        HATCHLING_COUNT             = 12,
+
+        // Ace 38455 creature_text (Legion)
+        ACE_SAY_LEASH               = 0,
+        ACE_SAY_READY               = 1,
+        ACE_YELL_MARCH_A            = 2,
+        ACE_YELL_MARCH_B            = 3,
+        ACE_YELL_COME_OUT           = 4,
+        ACE_SAY_OUT_OF_HERE         = 5,
+
+        ACTION_DISMISS              = 1,
+        POINT_RUN_OFF               = 100,
+    };
+
+    // Legion's path 38441 (`waypoints`, 20 points): the walk of the old SmartAI Ace, Megs's hill -> the south island.
+    Position const AceRoute[] =
+    {
+        { 670.76f,  2016.55f, 45.2499f   },
+        { 656.954f, 2006.26f, 35.9849f   },
+        { 637.834f, 1996.38f, 24.4633f   },
+        { 606.539f, 1985.16f, 13.962f    },
+        { 581.767f, 1986.69f, 10.3273f   },
+        { 547.512f, 1998.12f,  5.69211f  },
+        { 505.936f, 2010.57f,  2.39915f  },
+        { 468.498f, 2011.23f, -0.252713f },
+        { 426.126f, 2008.61f, -0.311841f },
+        { 388.856f, 1995.63f, -0.445212f },
+        { 370.298f, 1983.66f,  1.3267f   },
+        { 340.747f, 1969.85f, -0.0280483f},
+        { 317.057f, 1955.07f, -0.508474f },
+        { 296.758f, 1955.52f,  1.50675f  },
+        { 276.705f, 1948.27f,  1.11036f  },
+        { 241.438f, 1945.89f, -0.601602f },
+        { 215.118f, 1946.0f,   0.247102f },
+        { 192.619f, 1943.71f,  2.13696f  },
+        { 174.446f, 1940.79f,  4.28503f  },
+        { 150.659f, 1939.27f,  5.89154f  },
+    };
+    uint32 const AceRouteSize = sizeof(AceRoute) / sizeof(AceRoute[0]);
+
+    Position const MegsHill         = { 679.226f, 2026.58f, 50.2261f };    // Megs 240915
+    Position const FacelessVoidZone = { 131.564f, 1938.32f, 8.62286f };    // 38450 spawn 241145
+    float const FacelessRiseStartZ  = -2.43f;                              // TDB 12.1.0: the retail Faceless below the void zone
+
+    // "the naga are merely unfriendly instead of actively hostile" (wiki)
+    static void SetNagaCalm(Player* player, bool apply)
+    {
+        if (!player || !player->GetSession())
+            return;
+
+        bool const has = player->GetReputationMgr().GetForcedRankIfAny(uint32(FACTION_VASHJELAN_NAGA)) != nullptr;
+        if (has == apply)
+            return;
+
+        player->GetReputationMgr().ApplyForceReaction(FACTION_VASHJELAN_NAGA, REP_UNFRIENDLY, apply);
+        player->GetReputationMgr().SendForceReactions();
+    }
+
+    // living summons of an entry summoned by this player (Ace is personal: only his summoner's)
+    static std::list<Creature*> FindSummonsOf(Player* player, uint32 entry, float range)
+    {
+        std::list<Creature*> found;
+        player->GetCreatureListWithEntryInGrid(found, entry, range);
+        found.remove_if([player](Creature* creature)
+        {
+            if (!creature->IsAlive() || creature->IsDespawn() || !creature->isSummon())
+                return true;
+            return creature->ToTempSummon()->GetSummonerGUID() != player->GetGUID();
+        });
+        return found;
+    }
+
+    static bool IsNearRoute(Player* player)
+    {
+        if (player->GetZoneId() != ZONE_LOST_ISLES)
+            return false;
+        if (player->GetExactDist2d(&MegsHill) < 120.0f)
+            return true;
+        for (Position const& pos : AceRoute)
+            if (player->GetExactDist2d(&pos) < 120.0f)
+                return true;
+        return false;
+    }
+
+    // Ace and his hatchlings for this player. Any older Ace of his goes first.
+    static void SummonEscort(Player* player)
+    {
+        for (Creature* old : FindSummonsOf(player, NPC_ACE_ESCORT, 600.0f))
+            if (old->IsAIEnabled)
+                old->AI()->DoAction(ACTION_DISMISS);
+
+        Position pos = player->GetNearPosition(2.0f, 0.0f);
+        pos.SetOrientation(player->GetOrientation() + float(M_PI));
+        player->SummonCreature(NPC_ACE_ESCORT, pos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+    }
+
+    // a new Ace only while the quest is open, none of his is about and no Faceless of his is up
+    static void ResummonEscortIfNeeded(Player* player)
+    {
+        if (!player->IsInWorld() || !player->IsAlive() || player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) != QUEST_STATUS_INCOMPLETE)
+            return;
+        if (!IsNearRoute(player))
+            return;
+        if (!FindSummonsOf(player, NPC_ACE_ESCORT, 600.0f).empty() || !FindSummonsOf(player, NPC_FACELESS, 200.0f).empty())
+            return;
+        SummonEscort(player);
+    }
+}
+
+struct npc_li_surrender_ace : public ScriptedAI
+{
+    enum Stage
+    {
+        STAGE_INTRO,
+        STAGE_LEAD,
+        STAGE_AT_SPOT,
+        STAGE_SCENE,
+        STAGE_LEAVE
+    };
+
+    explicit npc_li_surrender_ace(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner ? summoner->ToPlayer() : nullptr;
+        if (!player)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _playerGuid = player->GetGUID();
+        me->setActive(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetWalk(false);
+        me->CastSpell(me, LiSoe::SPELL_GOBLIN_BANNER_AURA, true);
+
+        // lead from the route point nearest to where he appears (Megs's hill on accept; on the way after a login)
+        float best = 0.0f;
+        for (uint32 i = 0; i < LiSoe::AceRouteSize; ++i)
+        {
+            float const dist = me->GetExactDist2d(&LiSoe::AceRoute[i]);
+            if (i == 0 || dist < best)
+            {
+                best = dist;
+                _point = i;
+            }
+        }
+
+        for (uint32 i = 0; i < LiSoe::HATCHLING_COUNT; ++i)
+        {
+            float const angle = float(M_PI) * 2.0f * float(i) / float(LiSoe::HATCHLING_COUNT);
+            Position pos = me->GetNearPosition(2.0f, angle);
+            if (TempSummon* hatchling = me->SummonCreature(LiSoe::NPC_HATCHLING_ESCORT, pos, TEMPSUMMON_TIMED_DESPAWN, 900000, 0, player->GetGUID()))
+            {
+                hatchling->setActive(true);
+                hatchling->SetReactState(REACT_PASSIVE);
+                hatchling->GetMotionMaster()->MoveFollow(me, 1.5f + float(i % 3), angle);
+                _hatchlings.push_back(hatchling->GetGUID());
+            }
+        }
+
+        LiSoe::SetNagaCalm(player, true);
+        TalkToPlayer(me, LiSoe::ACE_SAY_LEASH, player);
+        _stage = STAGE_INTRO;
+        _timer = 5000;
+    }
+
+    void DoAction(int32 const action) override
+    {
+        if (action == LiSoe::ACTION_DISMISS)
+            Dismiss();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == _point)
+            _arrived = true;
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_playerGuid.IsEmpty())
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+        if (!player || !player->IsInWorld())
+        {
+            Dismiss();
+            return;
+        }
+
+        _lifeMs += diff;
+
+        if (_stage < STAGE_SCENE)
+        {
+            // abandoned, or the Faceless already dealt with (a group member's kill); or 15 min without reaching the island
+            if (player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) != QUEST_STATUS_INCOMPLETE || _lifeMs >= 900000)
+            {
+                Dismiss();
+                return;
+            }
+
+            // gave up: the player went away (a death far off, a hearth); Megs brings him back
+            if (!me->IsWithinDistInMap(player, 150.0f))
+            {
+                _farTimer += diff;
+                if (_farTimer >= 90000)
+                {
+                    Dismiss();
+                    return;
+                }
+            }
+            else
+                _farTimer = 0;
+
+            // before the scene the naga stay calm while the player is with Ace; any death ends it, as does going away
+            // from him. From the scene on it lasts until hand-in (death, abandon, zone change and logout still end it)
+            if (!player->IsAlive())
+                LiSoe::SetNagaCalm(player, false);
+            else if (me->IsWithinDistInMap(player, 40.0f))
+                LiSoe::SetNagaCalm(player, true);
+            else if (!me->IsWithinDistInMap(player, 60.0f))
+                LiSoe::SetNagaCalm(player, false);
+        }
+        else if (_stage == STAGE_SCENE && player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) == QUEST_STATUS_NONE)
+        {
+            Dismiss();      // abandoned during the scene: the Faceless he called goes with him
+            return;
+        }
+
+        if (_stage == STAGE_LEAD)
+        {
+            if (_yellTimer > diff)
+                _yellTimer -= diff;
+            else
+            {
+                TalkToPlayer(me, urand(0, 1) ? LiSoe::ACE_YELL_MARCH_A : LiSoe::ACE_YELL_MARCH_B, player);
+                _yellTimer = urand(9000, 12000);
+            }
+        }
+
+        if (_stage == STAGE_LEAD || _stage == STAGE_AT_SPOT)
+        {
+            if (_tick > diff)
+            {
+                _tick -= diff;
+                return;
+            }
+            _tick = 1000;
+            Lead(player);
+            return;
+        }
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        switch (_stage)
+        {
+            case STAGE_INTRO:
+                TalkToPlayer(me, LiSoe::ACE_SAY_READY, player);
+                _stage = STAGE_LEAD;
+                MoveToPoint();
+                break;
+            case STAGE_SCENE:
+                SceneStep(player);
+                break;
+            case STAGE_LEAVE:
+                Dismiss();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    void MoveToPoint()
+    {
+        _arrived = false;
+        _legTimer = 0;
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MovePoint(_point, LiSoe::AceRoute[_point]);
+    }
+
+    void Lead(Player* player)
+    {
+        if (_stage == STAGE_AT_SPOT)
+        {
+            // the player steps up to him: the leader is called out
+            if (player->IsAlive() && (me->IsWithinDistInMap(player, 10.0f) || player->GetExactDist2d(&LiSoe::FacelessVoidZone) < 15.0f))
+            {
+                _stage = STAGE_SCENE;
+                _step = 0;
+                _timer = 0;
+            }
+            return;
+        }
+
+        if (!_arrived)
+        {
+            _legTimer += 1000;
+            if (_legTimer >= 60000)   // stuck on a leg (path finding): put him on the point
+            {
+                Position const& pos = LiSoe::AceRoute[_point];
+                me->StopMoving();
+                me->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), me->GetOrientation());
+                _arrived = true;
+            }
+            return;
+        }
+
+        if (_point + 1 >= LiSoe::AceRouteSize)
+        {
+            me->SetFacingTo(me->GetAngle(LiSoe::FacelessVoidZone.GetPositionX(), LiSoe::FacelessVoidZone.GetPositionY()));
+            _stage = STAGE_AT_SPOT;
+            return;
+        }
+
+        // wait for the player (dead, or more than 30 yd behind; one who ran ahead - nearer the island than Ace - is not waited for)
+        Position const& goal = LiSoe::AceRoute[LiSoe::AceRouteSize - 1];
+        if (!player->IsAlive() || (!me->IsWithinDistInMap(player, 30.0f) && player->GetExactDist2d(&goal) > me->GetExactDist2d(&goal)))
+        {
+            if (!_waiting)
+                me->SetFacingToObject(player);  // he stands on the point: no move to cut short
+            _waiting = true;
+            return;
+        }
+
+        _waiting = false;
+        ++_point;
+        MoveToPoint();
+    }
+
+    void FacelessAction(int32 action)
+    {
+        if (!_driveFaceless)
+            return;
+        if (Creature* faceless = ObjectAccessor::GetCreature(*me, _facelessGuid))
+            if (faceless->IsAlive() && faceless->IsAIEnabled)
+                faceless->AI()->DoAction(action);
+    }
+
+    void SceneStep(Player* player)
+    {
+        switch (_step++)
+        {
+            case 0:
+            {
+                TalkToPlayer(me, LiSoe::ACE_YELL_COME_OUT, player);
+                _driveFaceless = false;
+                if (Creature* other = FindSceneFaceless(player))
+                    _facelessGuid = other->GetGUID();   // his own already up, or a group member's: not driven here
+                else if (TempSummon* faceless = player->SummonCreature(LiSoe::NPC_FACELESS, LiSoe::FacelessVoidZone.GetPositionX(),
+                    LiSoe::FacelessVoidZone.GetPositionY(), LiSoe::FacelessRiseStartZ, LiSoe::FacelessVoidZone.GetAngle(player),
+                    TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, 600000))
+                {
+                    // npc_faceless_of_the_deep rises from its summon by the player
+                    _facelessGuid = faceless->GetGUID();
+                    _driveFaceless = true;
+                }
+                _timer = 4500;
+                break;
+            }
+            case 1:
+                FacelessAction(LiSoeFaceless::ACTION_TALK_FIRST + 0);   // WHO DARES?!
+                _timer = 4000;
+                break;
+            case 2:
+                FacelessAction(LiSoeFaceless::ACTION_TALK_FIRST + 1);   // Little goblins? ...
+                _timer = 5000;
+                break;
+            case 3:
+                FacelessAction(LiSoeFaceless::ACTION_TALK_FIRST + 2);   // I care nothing for your threats ...
+                _timer = 5000;
+                break;
+            case 4:
+                TalkToPlayer(me, LiSoe::ACE_SAY_OUT_OF_HERE, player);
+                // runs off the way he came, the hatchlings with him
+                me->GetMotionMaster()->Clear();
+                me->GetMotionMaster()->MovePoint(LiSoe::POINT_RUN_OFF, LiSoe::AceRoute[LiSoe::AceRouteSize - 4]);
+                _timer = 3000;
+                break;
+            case 5:
+                FacelessAction(LiSoeFaceless::ACTION_TALK_FIRST + 3);   // Now, young <name>, you will die!
+                _timer = 2500;
+                break;
+            case 6:
+            default:
+                if (_driveFaceless)
+                    FacelessAction(LiSoeFaceless::ACTION_LAND);
+                else if (Creature* faceless = ObjectAccessor::GetCreature(*me, _facelessGuid))
+                {
+                    // a group member's (his Ace lands it) or his own from before: join in once it is hostile
+                    if (faceless->IsAlive() && faceless->IsAIEnabled && faceless->getFaction() == LiSoeFaceless::FACTION_MONSTER &&
+                        !faceless->isInCombat() && player->IsAlive() && faceless->IsWithinDistInMap(player, 60.0f))
+                        faceless->AI()->AttackStart(player);
+                }
+                _stage = STAGE_LEAVE;
+                _timer = 8000;
+                break;
+        }
+    }
+
+    void Dismiss()
+    {
+        // a Faceless this Ace called that has not yet turned on the player (logout, abandon during the scene) would hover
+        // friendly and unattackable and block the next Ace
+        if (_driveFaceless && _stage == STAGE_SCENE)
+            if (Creature* faceless = ObjectAccessor::GetCreature(*me, _facelessGuid))
+                if (faceless->IsAlive() && faceless->getFaction() == LiSoeFaceless::FACTION_FRIENDLY)
+                    faceless->DespawnOrUnsummon();
+
+        // he gave up or was replaced before the island: the naga are hostile again
+        if (_stage < STAGE_SCENE)
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
+                LiSoe::SetNagaCalm(player, false);
+
+        for (ObjectGuid const& guid : _hatchlings)
+            if (Creature* hatchling = ObjectAccessor::GetCreature(*me, guid))
+                hatchling->DespawnOrUnsummon();
+        _hatchlings.clear();
+        _playerGuid.Clear();
+        me->DespawnOrUnsummon();
+    }
+
+    // a Faceless already up at the void zone for this player or a member of his group: one actor per group
+    Creature* FindSceneFaceless(Player* player)
+    {
+        std::list<Creature*> found;
+        me->GetCreatureListWithEntryInGrid(found, LiSoe::NPC_FACELESS, 60.0f);
+        for (Creature* faceless : found)
+        {
+            if (!faceless->IsAlive() || faceless->IsDespawn() || !faceless->isSummon())
+                continue;
+            Unit* summoner = faceless->ToTempSummon()->GetSummoner();
+            Player* owner = summoner ? summoner->ToPlayer() : nullptr;
+            if (owner && (owner == player || player->IsInSameGroupWith(owner)))
+                return faceless;
+        }
+        return nullptr;
+    }
+
+    Stage _stage = STAGE_INTRO;
+    uint32 _timer = 5000;
+    uint32 _tick = 1000;
+    uint32 _yellTimer = 9000;
+    uint32 _legTimer = 0;
+    uint32 _farTimer = 0;
+    uint32 _lifeMs = 0;
+    uint32 _point = 0;
+    uint32 _step = 0;
+    bool _arrived = false;
+    bool _waiting = false;
+    bool _driveFaceless = false;
+    ObjectGuid _playerGuid;
+    ObjectGuid _facelessGuid;
+    std::vector<ObjectGuid> _hatchlings;
+};
+
+// Megs keeps her SmartAI rows (24858 / 24864 / 24897 lines); talking to her while 24868 is open and none of the player's
+// Ace or Faceless is about brings Ace again (ours: after a death far away, or when Ace gave up waiting).
+struct npc_li_megs : public SmartAI
+{
+    explicit npc_li_megs(Creature* creature) : SmartAI(creature) { }
+
+    void sGossipHello(Player* player) override
+    {
+        SmartAI::sGossipHello(player);
+        if (player)
+            LiSoe::ResummonEscortIfNeeded(player);
+    }
+};
+
+// 24868 accept (at Megs, or shared near the route): Ace comes for the player a second later (the player's own update, on
+// his map). The naga turn hostile again on hand-in, abandon, death or leaving the zone; a logout drops the forced reaction
+// by itself (not saved). A login near the route while 24868 is open brings Ace back.
+class player_li_surrender_or_else : public PlayerScript
+{
+public:
+    player_li_surrender_or_else() : PlayerScript("player_li_surrender_or_else") { }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (!quest || quest->GetQuestId() != QUEST_SURRENDER_OR_ELSE || !LiSoe::IsNearRoute(player))
+            return;
+
+        player->AddDelayedEvent(1000, [player]() -> void
+        {
+            if (player->IsInWorld() && player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) == QUEST_STATUS_INCOMPLETE)
+                LiSoe::SummonEscort(player);
+        });
+    }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_SURRENDER_OR_ELSE) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        player->AddDelayedEvent(3000, [player]() -> void
+        {
+            LiSoe::ResummonEscortIfNeeded(player);
+        });
+    }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (quest && quest->GetQuestId() == QUEST_SURRENDER_OR_ELSE)
+            LiSoe::SetNagaCalm(player, false);    // Ace sees the quest gone and leaves by himself
+    }
+
+    void OnQuestReward(Player* player, Quest const* quest) override
+    {
+        if (quest && quest->GetQuestId() == QUEST_SURRENDER_OR_ELSE)
+            LiSoe::SetNagaCalm(player, false);
+    }
+
+    void OnUpdateZone(Player* player, uint32 newZone, uint32 /*newArea*/) override
+    {
+        if (newZone != LiSoe::ZONE_LOST_ISLES)
+            LiSoe::SetNagaCalm(player, false);
+    }
+
+    void OnPlayerKilledByCreature(Creature* /*killer*/, Player* killed) override
+    {
+        LiSoe::SetNagaCalm(killed, false);
+    }
+};
+
 void AddSC_lost_isle()
 {
     new npc_gizmo();
@@ -3396,4 +4084,7 @@ void AddSC_lost_isle()
     RegisterSpellScript(spell_lost_isles_rope_ladder_cover);
     RegisterCreatureAI(npc_lost_isles_gallywix_sling_rocket);
     RegisterCreatureAI(npc_li_mechashark);
+    RegisterCreatureAI(npc_li_surrender_ace);
+    RegisterCreatureAI(npc_li_megs);
+    new player_li_surrender_or_else();
 }
