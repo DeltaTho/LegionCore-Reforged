@@ -1277,6 +1277,152 @@ class spell_lost_isles_rope_ladder_cover : public SpellScript
     }
 };
 
+// 36514 Sling Rocket, Gallywix's own (14244 Up, Up & Away!). On accept the player summons Trade Prince Gallywix 36513 (68815,
+// personal, 60 s); after his three yells he runs to the Rocket Sling and casts 68819, which makes him cast 68817: this rocket
+// appears 7.5 yd above the sling (spell_target_position, sniffed). Then (wiki: "Gallywix runs to the rocket sling and takes
+// off") he boards it, it climbs about 90 yd and flies off south-southeast, away from the player's own route east to the
+// Landing Site, and both are gone. Before, nothing cast 68819 and Gallywix just vanished at the sling.
+//  - 68817's SummonProperties 3054 carry PERSONAL_SPAWN: Map::SummonCreature makes the rocket visible to its summoner's GUID,
+//    a creature, so to nobody. The rocket takes Gallywix's viewers (the player who accepted) instead.
+//  - The rocket is an active object while it flies: its route ends about 430 yd from the player's landing, beyond the ~90 yd
+//    in which cells update.
+//  - Two straight MovePoint legs without path finding (one spline segment each, no MoveSmoothPath compression); the course is
+//    over the sea and the shore at z 220-330, where Legion has no spawn above z 200 (the ground under it is z 114-125).
+//  - It ends with its rider: at the end of the route, when Gallywix leaves the seat (his 60 s run out, about 8 s after the
+//    planned end), or 30 s after the summon at the latest (68817 is infinite and nothing else removes it).
+// Ours: the boarding (VehicleId 525 is MoP's: both TDBs have 0; 7.3.5 Vehicle 525 / seat 6028 match the player's rocket's
+// 524 / 6026), the course, the speed and the timings. MoP: loi_npc_gallywix_rocket (ledger 248).
+struct npc_lost_isles_gallywix_sling_rocket : public ScriptedAI
+{
+    enum
+    {
+        NPC_L2B_GALLYWIX_UP_UP_AND_AWAY = 36513,
+        POINT_L2B_CLIMB                 = 1,
+        POINT_L2B_AWAY                  = 2,
+    };
+
+    explicit npc_lost_isles_gallywix_sling_rocket(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        // Who sees the rocket is who sees its summoner (the summoner's own list is empty for a world NPC: then everybody)
+        GuidUnorderedSet viewers;
+        summoner->GetMustBeVisibleForPlayersList(viewers);
+        me->RemovePlayerFromPersonnalVisibilityList(summoner->GetGUID());
+        me->AddPlayersInPersonnalVisibilityList(viewers);
+        me->UpdateObjectVisibility();
+        me->setActive(true);
+
+        if (summoner->IsCreature() && summoner->GetEntry() == NPC_L2B_GALLYWIX_UP_UP_AND_AWAY)
+            _gallywixGUID = summoner->GetGUID();
+
+        // boarding on the next update, outside the summoning spell's effect handler
+        _seatTimer = 200;
+        _failsafeTimer = 30000;
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+    void OnCharmed(bool /*apply*/) override { }
+
+    void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+    {
+        if (apply || _finished || who->GetGUID() != _gallywixGUID)
+            return;
+
+        // Gallywix left the seat before the end (his 60 s summon ran out): no empty rocket flying on
+        _finished = true;
+        me->DespawnOrUnsummon();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || _finished)
+            return;
+
+        if (id == POINT_L2B_CLIMB)
+            me->GetMotionMaster()->MovePoint(POINT_L2B_AWAY, AwayPos, false, FlightSpeed);
+        else if (id == POINT_L2B_AWAY)
+            Finish();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_finished)
+            return;
+
+        if (_failsafeTimer <= diff)
+        {
+            Finish();
+            return;
+        }
+        _failsafeTimer -= diff;
+
+        if (_seatTimer)
+        {
+            if (_seatTimer > diff)
+            {
+                _seatTimer -= diff;
+                return;
+            }
+            _seatTimer = 0;
+
+            Creature* gallywix = ObjectAccessor::GetCreature(*me, _gallywixGUID);
+            if (gallywix && gallywix->IsAlive())
+            {
+                gallywix->GetMotionMaster()->Clear();
+                gallywix->StopMoving();
+                gallywix->EnterVehicle(me, 0, true);
+                _launchTimer = 2000;    // seat 6028 boarding jump from the sling, 7.5 yd up
+            }
+            else
+                Finish();       // Gallywix gone before boarding: no empty rocket flying the course
+            return;
+        }
+
+        if (_launchTimer)
+        {
+            if (_launchTimer > diff)
+            {
+                _launchTimer -= diff;
+                return;
+            }
+            _launchTimer = 0;
+            me->GetMotionMaster()->MovePoint(POINT_L2B_CLIMB, ClimbPos, false, FlightSpeed);
+        }
+    }
+
+private:
+    void Finish()
+    {
+        _finished = true;
+        if (Creature* gallywix = ObjectAccessor::GetCreature(*me, _gallywixGUID))
+            gallywix->DespawnOrUnsummon();
+        me->DespawnOrUnsummon();
+    }
+
+    // From the summon spot (878.42, 2740.18, 130.784): 90 yd up and 40 yd south-east, then 367 yd south-southeast up to z 330
+    static Position const ClimbPos;
+    static Position const AwayPos;
+    static constexpr float FlightSpeed = 35.0f;    // MoP's flight rate 5 x 7 yd/s: about 13 s for the whole course
+
+    ObjectGuid _gallywixGUID;
+    uint32 _seatTimer = 0;
+    uint32 _launchTimer = 0;
+    uint32 _failsafeTimer = 30000;
+    bool _finished = false;
+};
+
+Position const npc_lost_isles_gallywix_sling_rocket::ClimbPos = { 853.42f, 2710.18f, 220.78f, 0.0f };
+Position const npc_lost_isles_gallywix_sling_rocket::AwayPos  = { 533.42f, 2530.18f, 330.0f, 0.0f };
+
 // Meet Me Up Top: Quest Phase Controller Aura
 // castom phaser. Blizz use it for remove phase 8 | 4 by i did it by removing them at spell_area... so just set phase logic
 class spell_mmut_phase_controller : public SpellScriptLoader
@@ -3061,4 +3207,5 @@ void AddSC_lost_isle()
     new player_lost_isles_l2a_rides();
     // C-L2b (L2 E3 / E6)
     RegisterSpellScript(spell_lost_isles_rope_ladder_cover);
+    RegisterCreatureAI(npc_lost_isles_gallywix_sling_rocket);
 }
