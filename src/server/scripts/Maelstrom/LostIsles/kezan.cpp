@@ -262,80 +262,130 @@ namespace KezanHotRod
             return new npc_hot_rodAI(creature);
         }
     };
-} // namespace KezanHotRod
 
-enum Friends
-{
-    NPC_IZZY        = 34890,
-    NPC_ACE         = 34892,
-    NPC_GOBER       = 34954,
+    enum HomieData
+    {
+        // quest_objectives 14071 by StorageIndex: 0 "Keys to the Hot Rod used" (48323, 66393's credit), 1 Izzy (34959),
+        // 2 Ace (34957), 3 Gobber (34958)
+        HOMIE_STORAGE_HOT_ROD_USED      = 0,
 
-    SPELL_SUMMON_IZZY               = 66600, // q.14071 sum.34959 orig.34890
-    SPELL_SUMMON_ACE                = 66597, // q.14071 sum.34957 orig.34892
-    SPELL_SUMMON_GOBER              = 66645, // q.14071 sum.34958 orig.34954
+        NPC_IZZY_STATIC                 = 34890,
+        NPC_ACE_STATIC                  = 34892,
+        NPC_GOBBER_STATIC               = 34954,
 
-    //by 46598 they sit to veh
-};
+        NPC_ACE_COPY                    = 34957,
+        NPC_GOBBER_COPY                 = 34958,
+        NPC_IZZY_COPY                   = 34959,
 
-class npc_roling_friends : public CreatureScript
-{
-    public:
-        npc_roling_friends() : CreatureScript("npc_roling_friends") { }
+        SPELL_SUMMON_ACE_COPY           = 66597,
+        SPELL_SUMMON_GOBBER_COPY        = 66599,
+        SPELL_SUMMON_IZZY_COPY          = 66600,
 
+        // spell_area 14071 (2026_12_22_14): 49416 sees Ace (invisibility 7, 66403), 49417 Gobber (8, 66404), 60922 Izzy (9, 66405)
+        SPELL_DETECT_ACE                = 49416,
+        SPELL_DETECT_GOBBER             = 49417,
+        SPELL_DETECT_IZZY               = 60922,
+    };
+
+    float const HOMIE_PICKUP_RANGE = 10.0f;
+
+    struct HomieInfo
+    {
+        uint32 staticEntry;
+        uint32 copyEntry;
+        int8 storageIndex;      // 14071 objective
+        uint32 summonSpell;     // pickup summon (SummonProperties 2021: MINIPET, personal)
+        uint32 detectSpell;
+    };
+
+    HomieInfo const homieInfo[3] =
+    {
+        { NPC_ACE_STATIC,    NPC_ACE_COPY,    2, SPELL_SUMMON_ACE_COPY,    SPELL_DETECT_ACE    },
+        { NPC_GOBBER_STATIC, NPC_GOBBER_COPY, 3, SPELL_SUMMON_GOBBER_COPY, SPELL_DETECT_GOBBER },
+        { NPC_IZZY_STATIC,   NPC_IZZY_COPY,   1, SPELL_SUMMON_IZZY_COPY,   SPELL_DETECT_IZZY   },
+    };
+
+    HomieInfo const* GetHomieInfo(uint32 entry)
+    {
+        for (HomieInfo const& info : homieInfo)
+            if (info.staticEntry == entry || info.copyEntry == entry)
+                return &info;
+        return nullptr;
+    }
+
+    // 34892 Ace, 34954 Gobber, 34890 Izzy: the homies waiting at their spots for Rolling with my Homies (14071), seen only
+    // through the quest's detection auras (spell_area, 2026_12_22_14). Legion's version picked a homie up whenever any
+    // vehicle came within 10 yd, whether its driver could see him or had him already (a new copy on every pass, the
+    // invisible homie included), and never on foot.
+    // Now (Wowhead 14071 2010-12-07 [+4] "You do have to start the car, but do not need to be in it to pick up";
+    // 2012-11-23 [+4]): a player on 14071 who can see the homie picks him up within 10 yd, from the Hot Rod or on foot once
+    // he has started the car (objective "Keys to the Hot Rod used"). The pickup credits the objective, drops that homie's
+    // detection (its spell_area condition keeps it off from then on: the static homie vanishes for him) and summons the copy
+    // that rides along (npc_roling_friends_guard). MoP.
     struct npc_roling_friendsAI : public ScriptedAI
     {
-        npc_roling_friendsAI(Creature* creature) : ScriptedAI(creature) {}
+        npc_roling_friendsAI(Creature* creature) : ScriptedAI(creature) { }
 
-        void Reset() override {}
+        void Reset() override { }
+        void UpdateAI(uint32 /*diff*/) override { }
 
         void MoveInLineOfSight(Unit* who) override
         {
-            if (!me->IsWithinDistInMap(who, 10.0f))
+            Player* player = who->ToPlayer();
+            if (!player)
+            {
+                // the Hot Rod itself: its driver
+                if (who->GetEntry() != NPC_HOT_ROD || !who->GetVehicleKit())
+                    return;
+                if (Unit* driver = who->GetVehicleKit()->GetPassenger(0))
+                    player = driver->ToPlayer();
+                if (!player)
+                    return;
+            }
+
+            if (!me->IsWithinDistInMap(player, HOMIE_PICKUP_RANGE))
                 return;
 
-            if (who->GetTypeId() == TYPEID_UNIT && who->ToCreature()->IsVehicle())
+            if (player->GetQuestStatus(QUEST_ROLLING_WITH_MY_HOMIES) != QUEST_STATUS_INCOMPLETE)
+                return;
+
+            HomieInfo const* info = GetHomieInfo(me->GetEntry());
+            Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_ROLLING_WITH_MY_HOMIES);
+            if (!info || !quest)
+                return;
+
+            // from the Hot Rod (driver's seat), or on foot once the car has been started
+            if (Unit* vehicle = player->GetVehicleBase())
             {
-                InvisibilityType type = INVISIBILITY_GENERAL;
-                uint32 spellID = 0;
-                switch(me->GetEntry())
-                {
-                    case NPC_IZZY:  type = INVISIBILITY_UNK9; spellID = SPELL_SUMMON_IZZY;    break;
-                    case NPC_ACE:   type = INVISIBILITY_UNK7; spellID = SPELL_SUMMON_ACE;     break;
-                    case NPC_GOBER: type = INVISIBILITY_UNK8; spellID = SPELL_SUMMON_GOBER;   break;
-                    default:
-                        return;
-                }
-
-                if(who->GetVehicleKit())
-                if (Unit* passanger = who->GetVehicleKit()->GetPassenger(0))
-                {
-                    if (Player* player = passanger->ToPlayer())
-                    {
-                        //remove visibility for plr.
-                        player->m_invisibilityDetect.DelFlag(type);
-                        player->m_invisibilityDetect.AddValue(type, -1);
-                        //summon
-                        player->CastSpell(player, spellID, true);
-                    }
-                }
-                //remove visibility for vehicle
-                who->m_invisibilityDetect.DelFlag(type);
-                who->m_invisibilityDetect.AddValue(type, -1);
+                if (vehicle->GetEntry() != NPC_HOT_ROD)
+                    return;
             }
-        }
+            else if (!player->GetQuestObjectiveData(quest, HOMIE_STORAGE_HOT_ROD_USED))
+                return;
 
-        void UpdateAI(uint32 diff) override
-        {
+            // only a homie he can see (his detection aura for this homie is on), and only once
+            if (!player->canSeeOrDetect(me) || player->GetQuestObjectiveData(quest, info->storageIndex))
+                return;
 
+            player->KilledMonsterCredit(info->copyEntry);
+            player->RemoveAurasDueToSpell(info->detectSpell);
+            player->CastSpell(player, info->summonSpell, true);
         }
- 
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    class npc_roling_friends : public CreatureScript
     {
-        return new npc_roling_friendsAI(creature);
-    }
-};
+    public:
+        npc_roling_friends() : CreatureScript("npc_roling_friends") { }
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_roling_friendsAI(creature);
+        }
+    };
+} // namespace KezanHotRod
+
+using KezanHotRod::npc_roling_friends;
 
 enum FriendsGuard
 {
@@ -398,7 +448,6 @@ class npc_roling_friends_guard : public CreatureScript
             if (!player || !player->m_movementInfo.transport.Guid)
                 return;
 
-            player->KilledMonsterCredit(me->GetEntry(), ObjectGuid::Empty);
             if (Unit* veh = player->GetVehicleBase())
             {
                 uint8 seatID = 0;
