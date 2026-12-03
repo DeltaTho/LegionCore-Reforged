@@ -2411,6 +2411,154 @@ class npc_hack_bank_controller : public CreatureScript
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 14120 A Bazillion Macaroons?! -> 14125 447: Mount Kajaro is erupting and fiery boulders rain down on Kezan (C-K2, event
+// brief KB2-B3, cosmetic). What the player sees: from the 14120 hand-in until 447 is complete, while alive, outdoors and on
+// foot in Kezan, a fiery boulder (70472's missile visual, SpellVisual 14804) falls from 20 yd up onto a spot 15-40 yd from
+// him every 15-30 s (the first 5-15 s after the state begins). Only he sees his boulders.
+// Sourced: the 7.3.5 spells 70473 "A Bazillion Macaroons?!: Summon Fiery Boulder Caster" (-> 37748, an invisible bunny:
+// displays 1126 / 11686) and 70472 "...: Fiery Boulder" (a DUMMY at a destination, missile speed 40, visual 34205 ->
+// SpellVisual 14804), the quest texts of 14120-14125. Nothing in the data casts either. Ours (MoP's): who summons
+// the bunny, the rate, the distance, the height, the 8 s bunny life. Ours here: the visual is sent as an orphan spell visual
+// from the bunny (Unit::PlayOrphanSpellVisual, delivered only to clients that have the bunny, i.e. its owner) instead of
+// casting 70472: 70472's TARGET_DEST_NEARBY_ENTRY has no condition, and Legion's Spell::SelectImplicitNearbyTargets then
+// searches within the spell's 0 yd range and either fails the cast or takes the bunny's own spot.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace KezanBoulders
+{
+    enum BoulderData
+    {
+        BOULDER_MAP_KEZAN               = 648,
+        BOULDER_ZONE_KEZAN              = 4737,
+        BOULDER_QUEST_MACAROONS         = 14120,
+        BOULDER_QUEST_447               = 14125,
+        BOULDER_NPC_CASTER              = 37748,
+        BOULDER_SPELL_VISUAL            = 14804,    // SpellXSpellVisual 34205 of 70472
+
+        BOULDER_FIRST_MIN               = 5000,
+        BOULDER_FIRST_MAX               = 15000,
+        BOULDER_EVERY_MIN               = 15000,
+        BOULDER_EVERY_MAX               = 30000,
+        BOULDER_CASTER_LIFE             = 8000,
+        BOULDER_VISUAL_DELAY            = 500,      // the bunny is at its owner's client by then
+    };
+
+    float const BOULDER_HEIGHT          = 20.0f;
+    float const BOULDER_MISSILE_SPEED   = 40.0f;    // 70472 SpellMisc Speed
+
+    // 37748 A Bazillion Macaroons Fiery Boulder Caster: summoned on the ground spot, private to its player
+    class npc_kezan_bazillion_boulder_caster : public CreatureScript
+    {
+        public:
+            npc_kezan_bazillion_boulder_caster() : CreatureScript("npc_kezan_bazillion_boulder_caster") { }
+
+        struct npc_kezan_bazillion_boulder_casterAI : public ScriptedAI
+        {
+            npc_kezan_bazillion_boulder_casterAI(Creature* creature) : ScriptedAI(creature) { }
+
+            void Reset() override { }
+            void AttackStart(Unit* /*who*/) override { }
+            void MoveInLineOfSight(Unit* /*who*/) override { }
+            void EnterEvadeMode() override { }
+
+            void IsSummonedBy(Unit* /*summoner*/) override
+            {
+                me->SetReactState(REACT_PASSIVE);
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                _spot = me->GetPosition();
+                _timer = BOULDER_VISUAL_DELAY;
+            }
+
+            void UpdateAI(uint32 diff) override
+            {
+                if (!_timer)
+                    return;
+
+                if (_timer > diff)
+                {
+                    _timer -= diff;
+                    return;
+                }
+
+                _timer = 0;
+                Position source = _spot;
+                source.m_positionZ += BOULDER_HEIGHT;
+                me->PlayOrphanSpellVisual(source, { 0.0f, 0.0f, 0.0f }, _spot, BOULDER_SPELL_VISUAL, BOULDER_MISSILE_SPEED);
+            }
+
+        private:
+            Position _spot;
+            uint32 _timer = 0;
+        };
+
+        CreatureAI* GetAI(Creature* creature) const override
+        {
+            return new npc_kezan_bazillion_boulder_casterAI(creature);
+        }
+    };
+
+    class player_kezan_bazillion_boulders : public PlayerScript
+    {
+        public:
+            player_kezan_bazillion_boulders() : PlayerScript("player_kezan_bazillion_boulders") { }
+
+            // every player update: the cheap tests first
+            void OnUpdate(Player* player, uint32 /*diff*/) override
+            {
+                if (player->GetMapId() != BOULDER_MAP_KEZAN || player->GetZoneId() != BOULDER_ZONE_KEZAN)
+                    return;
+
+                if (player->GetQuestStatus(BOULDER_QUEST_MACAROONS) != QUEST_STATUS_REWARDED)
+                    return;
+
+                QuestStatus const s447 = player->GetQuestStatus(BOULDER_QUEST_447);
+                if (s447 == QUEST_STATUS_COMPLETE || s447 == QUEST_STATUS_REWARDED || !player->IsAlive())
+                    return;
+
+                uint32 const now = getMSTime();
+                {
+                    std::lock_guard<std::mutex> lock(_lock);
+                    uint32& next = _next[player->GetGUID()];
+                    if (!next)
+                    {
+                        next = now + urand(BOULDER_FIRST_MIN, BOULDER_FIRST_MAX);
+                        return;
+                    }
+                    if (int32(now - next) < 0)
+                        return;
+                    next = now + urand(BOULDER_EVERY_MIN, BOULDER_EVERY_MAX);
+                }
+
+                if (player->GetVehicle() || player->isInFlight())
+                    return;
+
+                Map* map = player->GetMap();
+                if (!map->IsOutdoors(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()))
+                    return;
+
+                float const angle = frand(0.0f, 2.0f * float(M_PI));
+                float const dist = frand(15.0f, 40.0f);
+                float const x = player->GetPositionX() + dist * std::cos(angle);
+                float const y = player->GetPositionY() + dist * std::sin(angle);
+                float const z = map->GetHeight(player->GetPhases(), x, y, player->GetPositionZ() + 30.0f, true, 80.0f);
+                if (z <= INVALID_HEIGHT + 1.0f || std::fabs(z - player->GetPositionZ()) > 30.0f || !map->IsOutdoors(x, y, z))
+                    return;
+
+                player->SummonCreature(BOULDER_NPC_CASTER, x, y, z, 0.0f, TEMPSUMMON_TIMED_DESPAWN, BOULDER_CASTER_LIFE, player->GetGUID());
+            }
+
+            void OnLogout(Player* player) override
+            {
+                std::lock_guard<std::mutex> lock(_lock);
+                _next.erase(player->GetGUID());
+            }
+
+        private:
+            std::mutex _lock;
+            std::unordered_map<ObjectGuid, uint32> _next;
+    };
+} // namespace KezanBoulders
+
 //67502 - ����������� |cFFFF2222����������� �����-���������!|r$B|TInterface\Icons\INV_Misc_EngGizmos_20.blp:64|t
 //67020 - sound - 847 - 16381 - spell 67494
 //67502 -67496 ����������� |cFFFF2222�������������!|r$B|TInterface\Icons\INV_Misc_Bomb_07.blp:64|t
@@ -2582,4 +2730,6 @@ void AddSC_kezan()
     new KezanFootball::npc_kezan_steamwheedle_shark();
     new KezanFootball::spell_kezan_fourth_and_goal_kick();
     new KezanFootball::player_kezan_football();
+    new KezanBoulders::npc_kezan_bazillion_boulder_caster();
+    new KezanBoulders::player_kezan_bazillion_boulders();
 }
