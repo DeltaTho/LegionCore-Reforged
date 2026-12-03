@@ -3855,129 +3855,398 @@ private:
 };
 // ---- end C-L6 uniform leash ------------------------------------------------------------------------------------------
 
-enum princePhases
+// ---- C-L6 (goblin-start port): Final Confrontation 25251, Trade Prince Gallywix at the docks -------------------------
+// Replaces UWOW's unregistered npc_trade_prince_gallywix_final (its fight actor was the hostile copy 395820, removed in SQL).
+// What the player sees: Thrall and Gallywix are already trading blows on the docks. A player in the Ultimate Footbomb
+// Uniform (39598) coming within 40 yd makes Gallywix yell and turn on the uniform; he yells the line of each ability he
+// uses (Revenue Stream, Unload Toxic Assets, Downsizing, You're Fired; Call A Meeting without a line) and fights only
+// uniforms. Thrall's blows never take him below 10 %, so the uniformed player finishes him. The finishing blow does not
+// kill: he surrenders (Uncle / beaten / your goblin / Thrall grunts / Thrall: remain Trade Prince / representative /
+// new home / Long live; the order of Wowpedia, TDB 12.1 and UWOW's own chain), the credit goes to the finisher, his group within 80 yd and every uniformed player within 80 yd,
+// and both leave, back 5 s later. A player who loses his suit or steps away puts the fight on hold: Gallywix keeps his
+// wounds, uses no abilities and Thrall's blows do nothing, until a uniform comes back; after 2 min on hold, or with no
+// player on 25251 alive within 250 yd, the encounter resets (full health).
+// Sourced: quest text and Wowpedia (Thrall "locked in combat" with Gallywix, the uniform fight, "they both disappear"),
+// TDB 12.1 texts per ability and the surrender lines (SQL), the five spells (7.3.5 DB2). Ours (MoP lovolc_npc_prince):
+// the 40 yd start, the 10 % / 90 % NPC damage floors, Thrall's 80 % floor, the 5 s ability timer, the 80 yd credit, the
+// hold with its 2 min / 250 yd, the surrender timing and the 5 s respawn.
+// Legion specifics: Creature::Respawn skips UpdateEntry for an unchanged entry and CreatureAI::EnterEvadeMode does not heal,
+// so Reset gives the template faction back and heals (Reset runs on evade, respawn and AI init only); Thrall is passive
+// (SQL) and fights only because this script gives him Gallywix; the rider sits in seat 7638 (PASSENGER_NOT_SELECTABLE,
+// Unit::Attack refuses him), so the target is always the uniform creature.
+#include "Group.h"
+
+enum LostIslesFinalConfrontation
 {
-    PHASE_PRINCE_COMBAT = 1,
-    PHASE_PRINCE_FINAL,
+    NPC_LI_ULTIMATE_FOOTBOMB_UNIFORM        = 39598,
+    NPC_LI_THRALL_DOCKS                     = 39594,
+    NPC_LI_GALLYWIX_CREDIT                  = 39582,
+
+    SPELL_GALLYWIX_REVENUE_STREAM           = 74005,
+    SPELL_GALLYWIX_UNLOAD_TOXIC_ASSETS      = 74000,
+    SPELL_GALLYWIX_DOWNSIZING               = 74003,
+    SPELL_GALLYWIX_YOURE_FIRED              = 74004,
+    SPELL_GALLYWIX_CALL_A_MEETING           = 81000,
+
+    TEXT_GALLYWIX_ARRIVAL                   = 0,
+    TEXT_GALLYWIX_REVENUE_STREAM            = 1,
+    TEXT_GALLYWIX_TOXIC_ASSETS              = 2,
+    TEXT_GALLYWIX_DOWNSIZING                = 3,
+    TEXT_GALLYWIX_YOURE_FIRED               = 4,
+    TEXT_GALLYWIX_UNCLE                     = 5,
+    TEXT_GALLYWIX_BEATEN                    = 6,
+    TEXT_GALLYWIX_YOUR_GOBLIN               = 7,
+    TEXT_GALLYWIX_LONG_LIVE                 = 8,
+
+    TEXT_THRALL_REMAIN_TRADE_PRINCE         = 0,
+    TEXT_THRALL_REPRESENTATIVE              = 1,
+    TEXT_THRALL_NEW_HOME                    = 2,
+    TEXT_THRALL_GRUNTS                      = 3,
 };
 
-const uint32 prince_spells[5] = {81000, 74003, 74005, 74000, 74004};
-class npc_trade_prince_gallywix_final : public CreatureScript
+struct npc_lost_isles_gallywix_final : public ScriptedAI
 {
-    public:
-        npc_trade_prince_gallywix_final() : CreatureScript("npc_trade_prince_gallywix_final") { }
+    npc_lost_isles_gallywix_final(Creature* creature) : ScriptedAI(creature) { }
 
-    struct npc_trade_prince_gallywix_finalAI : public ScriptedAI
+    void Reset() override
     {
-        npc_trade_prince_gallywix_finalAI(Creature* creature) : ScriptedAI(creature){}
-        EventMap events;
-        ObjectGuid playerGUID;
-        void Reset() override
+        _scheduler.CancelAll();
+        _started = false;
+        _ended = false;
+        _holding = false;
+        _holdTime = 0;
+        _spellTimer = 5000;
+
+        me->setFaction(me->GetCreatureTemplate()->faction);
+        if (me->IsAlive())
+            me->SetFullHealth();
+
+        StopThrall();
+        SchedulePreFight();
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!who || _ended || (_started && !_holding) || me->IsInEvadeMode() || !me->IsWithinDistInMap(who, 40.0f))
+            return;
+
+        Creature* uniform = RiddenUniform(who);
+        if (!uniform)
+            return;
+
+        if (_holding)
         {
-            playerGUID.Clear();
-            events.Reset();
-            me->SetCreateHealth(98260);
-            me->SetMaxHealth(98260);
-            me->setFaction(14);
+            _holding = false;
+            _holdTime = 0;
+            me->AddThreat(uniform, 1.0f);
+            AttackStart(uniform);
+            return;
         }
 
-        void EnterCombat(Unit* victim) override
+        _started = true;
+        if (Unit* rider = uniform->GetVehicleKit()->GetPassenger(0))
+            Talk(TEXT_GALLYWIX_ARRIVAL, rider->GetGUID());
+
+        me->getThreatManager().resetAllAggro();
+        me->AddThreat(uniform, 1.0f);
+        AttackStart(uniform);
+
+        if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
+            if (thrall->IsAIEnabled && !thrall->isInCombat() && !thrall->IsInEvadeMode())
+                thrall->AI()->AttackStart(me);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (_ended)
         {
-            if (events.GetPhaseMask())
-                sCreatureTextMgr->SendChat(me, TEXT_GENERIC_3);
-            else
-                sCreatureTextMgr->SendChat(me, TEXT_GENERIC_0);
-            events.ScheduleEvent(EVENT_GENERIC_5, 3000, 0, PHASE_PRINCE_COMBAT);
+            damage = 0;
+            return;
         }
 
-        void MoveInLineOfSight(Unit* who) override
+        Player* owner = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!owner)
         {
-            Player *player = who->ToPlayer();
-            if (!player || events.IsInPhase(PHASE_PRINCE_COMBAT))
-                return;
-            
-            if (player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) != QUEST_STATUS_INCOMPLETE)
-                return;
-
-            events.SetPhase(PHASE_PRINCE_COMBAT);
-            sCreatureTextMgr->SendChat(me, TEXT_GENERIC_2);
-            playerGUID = who->GetGUID();
-        }
-
-        void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
-        {
-            // God mode.
-            if (!events.IsInPhase(PHASE_PRINCE_COMBAT))
+            // Thrall and any other NPC: nothing while on hold, never below 90 % before the fight and 10 % in it.
+            if (_holding)
             {
                 damage = 0;
                 return;
             }
 
-            if (damage >= me->GetHealth())
-            {
-                damage = 0;
-                events.SetPhase(PHASE_PRINCE_FINAL);
-                sCreatureTextMgr->SendChat(me, TEXT_GENERIC_4);
-                events.ScheduleEvent(EVENT_GENERIC_1, 3000, 0, PHASE_PRINCE_FINAL);
-                if (Player* target = sObjectAccessor->GetPlayer(*me, playerGUID))
-                    target->KilledMonsterCredit(me->GetEntry());
-                me->setFaction(2239);
-            }                
+            uint64 const floorHp = me->CountPctFromMaxHealth(_started ? 10 : 90);
+            uint64 const health = me->GetHealth();
+            damage = health > floorHp ? uint32(std::min<uint64>(damage, health - floorHp)) : 0;
+            return;
         }
 
-        void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
-        {
-            damage = 0;
-        }
+        if (damage < me->GetHealth())
+            return;
 
-        void UpdateAI(uint32 diff) override
+        damage = 0;
+        Surrender(owner);
+    }
+
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
+    {
+        // Thrall is never beaten below 80 % (MoP's sparring value; Legion has no creature_sparring_template).
+        if (!victim || victim->GetEntry() != NPC_LI_THRALL_DOCKS)
+            return;
+
+        uint64 const floorHp = victim->CountPctFromMaxHealth(80);
+        uint64 const health = victim->GetHealth();
+        damage = health > floorHp ? uint32(std::min<uint64>(damage, health - floorHp)) : 0;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (_ended)
+            return;
+
+        // In the fight the target is chosen here, not by UpdateVictim: Legion's ThreatContainer::selectNextVictim ranks a
+        // charmed unit (the driven uniform) as second choice and would hand the victim to Thrall on every update.
+        if (_started && !_holding)
         {
-            if (events.IsInPhase(PHASE_PRINCE_COMBAT) && !UpdateVictim())
+            if (!me->isInCombat())
                 return;
+        }
+        else if (!UpdateVictim())
+            return;
 
-            events.Update(diff);
-            while (uint32 eventId = events.ExecuteEvent())
+        // Sort the threat list: the target is always a live, ridden uniform. Unsuited players, riderless uniforms and any
+        // other unit get no threat; Thrall keeps his while there is no uniform (pre-fight and hold) and none in the fight.
+        std::vector<Unit*> thralls;
+        std::vector<Unit*> others;
+        Unit* uniformTarget = nullptr;
+        std::list<HostileReference*> const threatList = me->getThreatManager().getThreatList();
+        for (HostileReference* ref : threatList)
+        {
+            Unit* victim = ref ? ref->getTarget() : nullptr;
+            if (!victim)
+                continue;
+
+            if (Creature* uniform = RiddenUniform(victim))
             {
-                switch (eventId)
+                // Out of his reach (Creature::canCreatureAttack: leash from home, visibility) counts as no uniform: hold.
+                if (!me->canCreatureAttack(uniform))
+                    continue;
+                if (!uniformTarget || victim == uniform)
+                    uniformTarget = uniform;
+            }
+            else if (victim->GetEntry() == NPC_LI_THRALL_DOCKS)
+                thralls.push_back(victim);
+            else
+                others.push_back(victim);
+        }
+
+        for (Unit* unit : others)
+            me->getThreatManager().modifyThreatPercent(unit, -100);
+
+        // Before anyone comes in a uniform: blows with Thrall only, no abilities or yells.
+        if (!_started)
+        {
+            if (me->getVictim() && me->getVictim()->GetEntry() != NPC_LI_THRALL_DOCKS)
+                AttackThrall();
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (!uniformTarget)
+        {
+            if (!_holding)
+            {
+                _holding = true;
+                _holdTime = 0;
+            }
+            _holdTime += diff;
+
+            if (_holdTime >= 2 * MINUTE * IN_MILLISECONDS || !AnyEngagedPlayer())
+            {
+                EnterEvadeMode();
+                return;
+            }
+
+            if (me->getVictim() && me->getVictim()->GetEntry() != NPC_LI_THRALL_DOCKS)
+                AttackThrall();
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        _holding = false;
+        _holdTime = 0;
+
+        for (Unit* thrall : thralls)
+            me->getThreatManager().modifyThreatPercent(thrall, -100);
+
+        if (me->getVictim() != uniformTarget && (!me->getVictim() || !RiddenUniform(me->getVictim())))
+        {
+            me->AddThreat(uniformTarget, 1.0f);
+            AttackStart(uniformTarget);
+        }
+
+        if (_spellTimer <= diff)
+        {
+            if (Unit* victim = me->getVictim())
+            {
+                switch (urand(0, 4))
                 {
-                    case EVENT_GENERIC_1:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_5);
-                        events.ScheduleEvent(EVENT_GENERIC_2, 3000, 0, PHASE_PRINCE_FINAL);
+                    case 0:
+                        me->CastSpell(victim, SPELL_GALLYWIX_REVENUE_STREAM, true);
+                        Talk(TEXT_GALLYWIX_REVENUE_STREAM);
                         break;
-                    case EVENT_GENERIC_2:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_6);
-                        events.ScheduleEvent(EVENT_GENERIC_3, 3000, 0, PHASE_PRINCE_FINAL);
+                    case 1:
+                        me->CastSpell(victim, SPELL_GALLYWIX_UNLOAD_TOXIC_ASSETS, true);
+                        Talk(TEXT_GALLYWIX_TOXIC_ASSETS);
                         break;
-                    case EVENT_GENERIC_3:
-                        // trall say miss text
-                        //sCreatureTextMgr->SendChat(trall, TEXT_GENERIC_1);
-                        events.ScheduleEvent(EVENT_GENERIC_4, 6000, 0, PHASE_PRINCE_FINAL);
-                        me->DespawnOrUnsummon(1000);
+                    case 2:
+                        me->CastSpell(victim, SPELL_GALLYWIX_DOWNSIZING, true);
+                        Talk(TEXT_GALLYWIX_DOWNSIZING);
                         break;
-                    case EVENT_GENERIC_4:
-                        // trall say miss text
-                        //sCreatureTextMgr->SendChat(trall, TEXT_GENERIC_2);
-                        break;
-                    case EVENT_GENERIC_5:
-                        sCreatureTextMgr->SendChat(me, TEXT_GENERIC_3);
-                        if (Unit * target = me->getVictim())
-                            me->CastSpell(target, prince_spells[urand(0, 4)], false);
-                        events.ScheduleEvent(EVENT_GENERIC_5, 4000, 0, PHASE_PRINCE_COMBAT);
+                    case 3:
+                        me->CastSpell(victim, SPELL_GALLYWIX_YOURE_FIRED, true);
+                        Talk(TEXT_GALLYWIX_YOURE_FIRED);
                         break;
                     default:
+                        me->CastSpell(victim, SPELL_GALLYWIX_CALL_A_MEETING, true);
                         break;
                 }
             }
-
-            DoMeleeAttackIfReady();
+            _spellTimer = 5000;
         }
-    };
+        else
+            _spellTimer -= diff;
 
-    CreatureAI* GetAI(Creature* creature) const override
-    {
-        return new npc_trade_prince_gallywix_finalAI(creature);
+        DoMeleeAttackIfReady();
     }
+
+private:
+    // A live uniform with a player in its seat, given the uniform itself or its rider.
+    static Creature* RiddenUniform(Unit* unit)
+    {
+        if (!unit)
+            return nullptr;
+
+        Unit* base = unit->GetTypeId() == TYPEID_PLAYER ? unit->GetVehicleBase() : unit;
+        if (!base || base->GetEntry() != NPC_LI_ULTIMATE_FOOTBOMB_UNIFORM || !base->IsAlive() || base->GetTypeId() != TYPEID_UNIT)
+            return nullptr;
+
+        Vehicle* kit = base->GetVehicleKit();
+        Unit* rider = kit ? kit->GetPassenger(0) : nullptr;
+        if (!rider || rider->GetTypeId() != TYPEID_PLAYER)
+            return nullptr;
+
+        return base->ToCreature();
+    }
+
+    void AttackThrall()
+    {
+        if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
+        {
+            me->AddThreat(thrall, 1.0f);
+            AttackStart(thrall);
+        }
+    }
+
+    void Surrender(Player* killer)
+    {
+        _ended = true;
+        me->setFaction(35);
+        me->CombatStop(true);
+        me->DeleteThreatList();
+        StopThrall();
+
+        killer->KilledMonsterCredit(NPC_LI_GALLYWIX_CREDIT);
+
+        // His group shares the credit as for a kill: members on this map within 80 yd, in a uniform or not.
+        if (Group* group = killer->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->getSource())
+                    if (member != killer && member->IsInMap(me) && member->IsAlive() && me->IsWithinDistInMap(member, 80.0f))
+                        member->KilledMonsterCredit(NPC_LI_GALLYWIX_CREDIT);
+
+        // Anyone else still in a uniform close by.
+        Map::PlayerList const& players = me->GetMap()->GetPlayers();
+        for (Map::PlayerList::const_iterator itr = players.begin(); itr != players.end(); ++itr)
+            if (Player* player = itr->getSource())
+                if (player != killer && player->IsAlive() && me->IsWithinDistInMap(player, 80.0f) && RiddenUniform(player))
+                    player->KilledMonsterCredit(NPC_LI_GALLYWIX_CREDIT);
+
+        _scheduler.Schedule(Seconds(2), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_UNCLE); });
+        _scheduler.Schedule(Seconds(7), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_BEATEN); });
+        _scheduler.Schedule(Seconds(12), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_YOUR_GOBLIN); });
+        _scheduler.Schedule(Seconds(15), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_GRUNTS); });
+        _scheduler.Schedule(Seconds(19), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REMAIN_TRADE_PRINCE); });
+        _scheduler.Schedule(Seconds(26), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REPRESENTATIVE); });
+        _scheduler.Schedule(Seconds(33), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_NEW_HOME); });
+        _scheduler.Schedule(Seconds(40), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_LONG_LIVE); });
+        _scheduler.Schedule(Seconds(46), [this](TaskContext /*context*/)
+        {
+            // "They both disappear" (Wowpedia); static spawns, so both come back 5 s later for the next player.
+            if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
+                thrall->DespawnOrUnsummon(0, Seconds(5));
+            me->DespawnOrUnsummon(0, Seconds(5));
+        });
+    }
+
+    // Thrall "locked in combat" with Gallywix while nobody fights him: every 5 s, if neither is fighting, they engage.
+    void SchedulePreFight()
+    {
+        _scheduler.Schedule(Seconds(5), [this](TaskContext context)
+        {
+            if (_started || _ended)
+                return;
+
+            if (me->IsAlive() && !me->isInCombat() && !me->IsInEvadeMode())
+                if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 30.0f))
+                    if (thrall->IsAIEnabled && !thrall->isInCombat() && !thrall->IsInEvadeMode())
+                    {
+                        AttackStart(thrall);
+                        thrall->AI()->AttackStart(me);
+                    }
+
+            context.Repeat(Seconds(5));
+        });
+    }
+
+    // Thrall leaves the fight when it ends (surrender) or when Gallywix resets.
+    void StopThrall()
+    {
+        if (!me->IsInWorld())
+            return;
+
+        if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
+            if (thrall->IsAIEnabled && thrall->isInCombat() && thrall->getVictim() == me)
+                thrall->AI()->EnterEvadeMode();
+    }
+
+    void ThrallTalk(uint8 group)
+    {
+        if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
+            if (thrall->IsAIEnabled)
+                thrall->AI()->Talk(group);
+    }
+
+    bool AnyEngagedPlayer() const
+    {
+        Map::PlayerList const& players = me->GetMap()->GetPlayers();
+        for (Map::PlayerList::const_iterator itr = players.begin(); itr != players.end(); ++itr)
+            if (Player* player = itr->getSource())
+                if (player->IsAlive() && player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE &&
+                    me->IsWithinDistInMap(player, 250.0f))
+                    return true;
+        return false;
+    }
+
+    TaskScheduler _scheduler;
+    bool _started = false;
+    bool _ended = false;
+    bool _holding = false;
+    uint32 _holdTime = 0;
+    uint32 _spellTimer = 5000;
 };
+// ---- end C-L6 Gallywix final ------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------------------------
 // C-L3a (goblin start port, 2026-12; internal notes dossier L3 E3): 24817 A Goblin in Shark's Clothing.
@@ -5589,7 +5858,6 @@ void AddSC_lost_isle()
     new spell_cola_zero_one();
     new npc_footbomb_uniform();
     new npc_captured_goblin();
-    //new npc_trade_prince_gallywix_final();
     new spell_loi_nitro_potassium_bananas();      // C-L1 B-MONKEY
     // C-L2a (L2 E1 / E4 / E5)
     RegisterAuraScript(spell_lost_isles_infrared_orc_scout);
@@ -5614,4 +5882,5 @@ void AddSC_lost_isle()
     RegisterCreatureAI(npc_lost_isles_sweet_oil_explosion_controller);
     RegisterSpellScript(spell_lost_isles_sweet_oil_explosion);
     RegisterCreatureAI(npc_lost_isles_ultimate_footbomb_uniform);
+    RegisterCreatureAI(npc_lost_isles_gallywix_final);
 }
