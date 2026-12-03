@@ -2019,44 +2019,80 @@ public:
     }
 };
 
-enum event_hacking
+// ---------------------------------------------------------------------------------------------------------------------
+// 14122 The Great Bank Heist (C-K2, event brief KB2-B1; texts 2026_12_22_37).
+// What the player sees: he right-clicks a First Bank of Kezan vault door (195449 -> 67555) and sits in his own vault 35486
+// (nobody else sees it), its Vault Breaking bar at 0. The vault tells him (to him only) "You are breaking into the vault to
+// retrieve your Personal Riches!", "Use what is called for in your Goblin All-In-1-Der Belt below to crack open the
+// vault!", the progress bar line and "Good luck!" (1 / 6 / 13 / 20 s), then asks for one of the five belt tools at a time
+// ("Use your Blastcrackers!" ...). The right tool within 5 s: "Correct!" and +10; a wrong one: "Incorrect!" and -10; none:
+// "Timed Out!"; the next request 1 s later. Once the requests have started the bar fades 5 every 4 s. At 100: "Success!
+// You have your Personal Riches!", the quest's vault credit, the Personal Riches (67492), and he is put down 2 s before the
+// vault goes. Leaving early, abandoning the quest, logging out or dying ends it with nothing; he can click a door again.
+// What was wrong in Legion: the seat controls the vault (VehicleSeat 5326 CAN_CONTROL), so the tool buttons are cast by the
+// vault (SpellHandler: the mover has the spell) and their TARGET_UNIT_VEHICLE is the vault's own vehicle base, i.e. none:
+// spell_bank_hacking_spells' hit handler never ran, every request timed out and the vault despawned with the credit given at
+// boarding and no Personal Riches. A tool pressed after an answer read hacking_spell[100]; the vault was public, unrooted,
+// gave its credit when boarded, said "Error!", had no fade and despawned on the first time-out.
+// Sources: 7.3.5 spells (67476 ride, 67508/67522/67524/67525/67526 tools, 67492 Vault Cracked! = create 46858 on the
+// passenger, 67502 Timer, vehicle 476 power display 82 VAULT_CRACKING_PROGRESS), TDB 4.4.2 / 12.1.0 creature_text 35486
+// (the four intro lines, "Incorrect!", "Timed Out!"), wiki 14122 ("5% fades every few seconds", "Timed out!"). Legion's own,
+// kept: its text groups and tool order, the 5 s window, +/-10 (67493 / 67494 bp). MoP's (ours there): the intro timing,
+// the 1 s gap, 4 s decay interval, credit at 100, the abandon check.
+// ---------------------------------------------------------------------------------------------------------------------
+enum GreatBankHeistData
 {
-    EVENT_BANK_INTRO    = 1,
-    EVENT_BANK_INTRO_2  = 2,
-    EVENT_BANK_INTRO_3  = 3,
-    EVENT_BANK_GENERATE = 4,
-    EVENT_TIMEOUT       = 5,
+    NPC_FIRST_BANK_OF_KEZAN_VAULT   = 35486,
+    ITEM_PERSONAL_RICHES            = 46858,
 
+    SPELL_VAULT_CRACKING_TOOLSET    = 67476,
+    SPELL_VAULT_CRACKED             = 67492,    // creates 46858 on the vault's passenger (TARGET_UNIT_TARGET_PASSENGER)
+    SPELL_VAULT_TIMER               = 67502,
+
+    SPELL_VAULT_BLASTCRACKERS       = 67508,
+    SPELL_VAULT_KAJAMITE_DRILL      = 67522,
+    SPELL_VAULT_EAR_O_SCOPE         = 67524,
+    SPELL_VAULT_INFINIFOLD_LOCKPICK = 67525,
+    SPELL_VAULT_AMAZING_G_RAY       = 67526,
+
+    // creature_text 35486 (Legion's groups; 13 from 2026_12_22_37)
+    TALK_VAULT_BREAKING_IN          = 0,
+    TALK_VAULT_PROGRESS_BAR         = 1,
+    TALK_VAULT_GOOD_LUCK            = 2,
+    TALK_VAULT_USE_G_RAY            = 3,
+    TALK_VAULT_TIMED_OUT            = 4,
+    TALK_VAULT_USE_BLASTCRACKERS    = 5,
+    TALK_VAULT_USE_EAR_O_SCOPE      = 6,
+    TALK_VAULT_CORRECT              = 7,
+    TALK_VAULT_USE_KAJAMITE_DRILL   = 8,
+    TALK_VAULT_USE_LOCKPICK         = 9,
+    TALK_VAULT_INCORRECT            = 10,
+    TALK_VAULT_SUCCESS              = 11,
+    TALK_VAULT_USE_THE_BELT         = 13,
+
+    DATA_VAULT_TOOL_USED            = 1,
+
+    VAULT_STEP                      = 10,
+    VAULT_MAX                       = 100,
+    VAULT_INTRO_END                 = 23000,
+    VAULT_PROMPT_GAP                = 1000,
+    VAULT_PROMPT_WINDOW             = 5000,
+    VAULT_DECAY_STEP                = 5,
+    VAULT_DECAY_INTERVAL            = 4000,
+    VAULT_BOARD_TIMEOUT             = 5000,
 };
 
-enum bank_text
+uint32 const VaultToolSpells[5] =
 {
-    TEXT_INTRO_1        = 0,
-    TEXT_INTRO_2        = 1,
-    TEXT_INTRO_3        = 2,
-
-    TEXT_TIMEOUT        = 4,
-    TEXT_RIGHT          = 7,
-    TEXT_WRONG          = 10,
-    TEXT_WIN            = 11,
-
-    TEXT_REQ_SPELL_1    = 3,
-    TEXT_REQ_SPELL_2    = 5,
-    TEXT_REQ_SPELL_3    = 6,
-    TEXT_REQ_SPELL_4    = 9,
-    TEXT_REQ_SPELL_5    = 8,
-
-    TEXT_EMPTY_STRING   = 12,   //Yes it's off-like, for cleaning string.
+    SPELL_VAULT_AMAZING_G_RAY, SPELL_VAULT_BLASTCRACKERS, SPELL_VAULT_EAR_O_SCOPE, SPELL_VAULT_INFINIFOLD_LOCKPICK, SPELL_VAULT_KAJAMITE_DRILL
 };
 
-enum bank_data
+uint8 const VaultToolTexts[5] =
 {
-    SPELL_TIMER             = 67502,
-    SPELL_POWER_CORRECT     = 67493, //The Great Bank Heist: Power Correct
-    SPELL_POWER_INCORECT    = 67494,//The Great Bank Heist: Power Incorrect
+    TALK_VAULT_USE_G_RAY, TALK_VAULT_USE_BLASTCRACKERS, TALK_VAULT_USE_EAR_O_SCOPE, TALK_VAULT_USE_LOCKPICK, TALK_VAULT_USE_KAJAMITE_DRILL
 };
 
-// The Great Bank Heist: Vault Interact
+// 67555 The Great Bank Heist: Vault Interact (the vault door 195449's spell, cast by the player on himself)
 class spell_great_bank_heist : public SpellScriptLoader
 {
 public:
@@ -2068,18 +2104,14 @@ public:
 
         void HandleScript(SpellEffIndex /*effIndex*/)
         {
-            if (Unit* caster =  GetCaster())
-            {
-                if (caster->GetTypeId() == TYPEID_PLAYER &&
-                    caster->ToPlayer()->GetQuestStatus(QUEST_GREAT_BANK_HEIST) != QUEST_STATUS_INCOMPLETE)
-                    return;
+            Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+            if (!player || player->GetVehicle() || player->GetQuestStatus(QUEST_GREAT_BANK_HEIST) != QUEST_STATUS_INCOMPLETE)
+                return;
 
-                Position pos = caster->GetPosition();
-                TempSummon* summon = caster->GetMap()->SummonCreature(35486, pos, NULL, 0, caster);
-
-                //
-                caster->CastSpell(summon, 67476, true);
-            }
+            // his own vault: only he sees it
+            if (TempSummon* vault = player->SummonCreature(NPC_FIRST_BANK_OF_KEZAN_VAULT, player->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN, 0, 0,
+                player->GetGUID()))
+                player->CastSpell(vault, SPELL_VAULT_CRACKING_TOOLSET, true);
         }
 
         void Register() override
@@ -2094,7 +2126,9 @@ public:
     }
 };
 
-//hacking bank spells
+// 67508 Blastcrackers, 67522 Kaja'mite Drill, 67524 Ear-O-Scope, 67525 Infinifold Lockpick, 67526 Amazing G-Ray (the vault's
+// bar): cast by the vault itself (control seat), so their TARGET_UNIT_VEHICLE hits nothing: AfterCast tells the vault which
+// tool was used. A player-cast copy (caster = the rider) still reaches the vault through the hit.
 class spell_gen_bank_hacking_spell : public SpellScriptLoader
 {
 public:
@@ -2104,24 +2138,28 @@ public:
     {
         PrepareSpellScript(spell_gen_bank_hacking_spell_SpellScript);
 
+        static void ToolUsed(Creature* vault, uint32 spellId)
+        {
+            if (vault && vault->GetEntry() == NPC_FIRST_BANK_OF_KEZAN_VAULT && vault->IsAIEnabled)
+                vault->AI()->SetData(DATA_VAULT_TOOL_USED, spellId);
+        }
+
+        void HandleAfterCast()
+        {
+            if (Creature* vault = GetCaster() ? GetCaster()->ToCreature() : nullptr)
+                ToolUsed(vault, GetSpellInfo()->Id);
+        }
+
         void HandleScript(SpellEffIndex /*effIndex*/)
         {
             Unit* caster = GetCaster();
-            if (!caster)
-                return;
-
-            Creature *vehicle = caster->GetVehicleCreatureBase();
-            if (!vehicle)
-                return;
-
-            if (!vehicle->IsAIEnabled || vehicle->GetTypeId() != TYPEID_UNIT)
-                return;
-
-            vehicle->AI()->SetData(m_scriptSpellId, 0);
+            if (caster && caster->IsPlayer())
+                ToolUsed(caster->GetVehicleCreatureBase(), GetSpellInfo()->Id);
         }
 
         void Register() override
         {
+            AfterCast += SpellCastFn(spell_gen_bank_hacking_spell_SpellScript::HandleAfterCast);
             OnEffectHitTarget += SpellEffectFn(spell_gen_bank_hacking_spell_SpellScript::HandleScript, EFFECT_0, SPELL_EFFECT_DUMMY);
         }
     };
@@ -2132,9 +2170,7 @@ public:
     }
 };
 
-uint32 const hacking_spell[5] = { 67526, 67508, 67524, 67525, 67522 };
-uint32 const hacking_text[5] =  {TEXT_REQ_SPELL_1, TEXT_REQ_SPELL_2, TEXT_REQ_SPELL_3, TEXT_REQ_SPELL_4, TEXT_REQ_SPELL_5};
-
+// 35486 First Bank of Kezan Vault (vehicle 476, seat 5326 CAN_CONTROL: the AI keeps running through the empty OnCharmed)
 class npc_hack_bank_controller : public CreatureScript
 {
     public:
@@ -2142,131 +2178,231 @@ class npc_hack_bank_controller : public CreatureScript
 
     struct npc_hack_bank_controllerAI : public ScriptedAI
     {
+        enum VaultState
+        {
+            STATE_IDLE,
+            STATE_INTRO,
+            STATE_GAP,
+            STATE_PROMPT,
+            STATE_DONE,
+        };
+
         npc_hack_bank_controllerAI(Creature* creature) : ScriptedAI(creature)
         {
             me->SetPowerType(POWER_MANA);
-            me->SetMaxPower(POWER_MANA, 100);
+            me->SetMaxPower(POWER_MANA, VAULT_MAX);
             me->SetPower(POWER_MANA, 0);
         }
 
-        EventMap events;
-        uint32 _select;
-        ObjectGuid _playerGUID;
+        void Reset() override { }
+        void OnCharmed(bool /*apply*/) override { }
+        void AttackStart(Unit* /*who*/) override { }
+        void EnterEvadeMode() override { }
 
-        void Reset() override
-        { 
-            events.Reset();
-            _select = 0;
-            _playerGUID.Clear();
-        }
-
-        void generate()
+        void IsSummonedBy(Unit* /*summoner*/) override
         {
-            if (Player *pPlayer = Unit::GetPlayer(*me, _playerGUID))
-            {
-                _select = urand(0, 4);
-                sCreatureTextMgr->SendChat(me, hacking_text[_select], _playerGUID); //
-                sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                events.ScheduleEvent(EVENT_TIMEOUT, 5000);
-                pPlayer->CastSpell(pPlayer, SPELL_TIMER, true);
-            }else
-                me->DespawnOrUnsummon();            
-        }
-
-        void SetData(uint32 type, uint32 data) override
-        {
-            if (Player *pPlayer = Unit::GetPlayer(*me, _playerGUID))
-                pPlayer->RemoveAura(SPELL_TIMER);
-
-            events.CancelEvent(EVENT_TIMEOUT);
-            
-            if (hacking_spell[_select] == type)
-            {
-                // Right
-                me->CastSpell(me, SPELL_POWER_CORRECT, true);
-                if (me->GetPower(me->GetPowerType()) < 100)
-                {
-                    events.ScheduleEvent(EVENT_BANK_GENERATE, urand(1000, 5000));
-                    sCreatureTextMgr->SendChat(me, TEXT_RIGHT, _playerGUID);
-                    sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                }
-                else
-                {
-                    //Win
-                    me->DespawnOrUnsummon();
-                    sCreatureTextMgr->SendChat(me, TEXT_WIN, _playerGUID);
-                    sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                    if (Player *pPlayer = Unit::GetPlayer(*me, _playerGUID))
-                        pPlayer->AddItem(46858, 1);
-                }
-            }else
-            {
-                // Wrong
-                events.ScheduleEvent(EVENT_BANK_GENERATE, 5000);
-                sCreatureTextMgr->SendChat(me, TEXT_WRONG, _playerGUID);
-                sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                me->CastSpell(me, SPELL_POWER_INCORECT, true);
-            }
-
-            // privent lagging casts.
-            _select = 100;
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            events.Update(diff);
-
-            while (uint32 eventId = events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    // emotes only when in vehicle.
-                    case EVENT_BANK_INTRO:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_1, _playerGUID);
-                        sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                        events.ScheduleEvent(EVENT_BANK_INTRO_2, 10000);
-                        break;
-                    case EVENT_BANK_INTRO_2:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_2, _playerGUID);
-                        sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                        events.ScheduleEvent(EVENT_BANK_INTRO_3, 10000);
-                        break;
-                    case EVENT_BANK_INTRO_3:
-                        sCreatureTextMgr->SendChat(me, TEXT_INTRO_3, _playerGUID);
-                        sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                        events.ScheduleEvent(EVENT_BANK_GENERATE, 10000);
-                        break;
-                    case EVENT_BANK_GENERATE:
-                        generate();
-                        break;
-                    case EVENT_TIMEOUT:
-                        sCreatureTextMgr->SendChat(me, TEXT_TIMEOUT, _playerGUID);
-                        sCreatureTextMgr->SendChat(me, TEXT_EMPTY_STRING, _playerGUID);
-                        me->DespawnOrUnsummon();
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-
-        void OnCharmed(bool apply) override
-        {
-            //AI should work all time. in original mode id't disabled
+            _boardTimeout = VAULT_BOARD_TIMEOUT;
         }
 
         void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
         {
-            if (!who->ToPlayer() || !apply)
+            if (!apply)
             {
-                me->DespawnOrUnsummon(1000);
+                who->RemoveAurasDueToSpell(SPELL_VAULT_TIMER);
+                if (who->GetGUID() == _riderGuid || _riderGuid.IsEmpty())
+                    Finish(nullptr, false);
                 return;
             }
 
-            _playerGUID = who->GetGUID();
-            events.ScheduleEvent(EVENT_BANK_INTRO, 1000);
-            who->ToPlayer()->KilledMonsterCredit(35486);
+            if (!who->IsPlayer() || _state != STATE_IDLE)
+                return;
+
+            _riderGuid = who->GetGUID();
+            _boardTimeout = 0;
+            _progress = 0;
+            _timer = 0;
+            _decayTimer = 0;
+            _introStep = 0;
+            me->SetPower(POWER_MANA, 0);
+            me->SetControlled(true, UNIT_STATE_ROOT);   // the control seat would let him drive the vault away
+            _state = STATE_INTRO;
         }
+
+        void SetData(uint32 type, uint32 spellId) override
+        {
+            if (type != DATA_VAULT_TOOL_USED || _state != STATE_PROMPT)
+                return;
+
+            int8 used = -1;
+            for (uint8 i = 0; i < 5; ++i)
+                if (VaultToolSpells[i] == spellId)
+                    used = int8(i);
+
+            Player* player = ObjectAccessor::GetPlayer(*me, _riderGuid);
+            if (used < 0 || !player)
+                return;
+
+            ClearPrompt(player);
+
+            if (used == _wanted)
+            {
+                _progress = std::min<int32>(_progress + VAULT_STEP, VAULT_MAX);
+                if (_progress < VAULT_MAX)
+                    Say(TALK_VAULT_CORRECT, player);
+            }
+            else
+            {
+                _progress = std::max<int32>(_progress - VAULT_STEP, 0);
+                Say(TALK_VAULT_INCORRECT, player);
+            }
+
+            me->SetPower(POWER_MANA, _progress);
+
+            if (_progress >= VAULT_MAX)
+            {
+                if (player->GetQuestStatus(QUEST_GREAT_BANK_HEIST) == QUEST_STATUS_INCOMPLETE)
+                {
+                    Say(TALK_VAULT_SUCCESS, player);
+                    player->KilledMonsterCredit(NPC_FIRST_BANK_OF_KEZAN_VAULT);
+                    me->CastSpell(player, SPELL_VAULT_CRACKED, true);
+                    if (!player->HasItemCount(ITEM_PERSONAL_RICHES, 1, true))
+                        player->AddItem(ITEM_PERSONAL_RICHES, 1);
+                }
+                Finish(player, true);
+                return;
+            }
+
+            _state = STATE_GAP;
+            _timer = 0;
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (_state == STATE_IDLE)
+            {
+                // summoned and never boarded (the ride failed): don't stand in the bank for good
+                if (_boardTimeout)
+                {
+                    if (_boardTimeout <= diff)
+                    {
+                        _boardTimeout = 0;
+                        Finish(nullptr, false);
+                    }
+                    else
+                        _boardTimeout -= diff;
+                }
+                return;
+            }
+
+            if (_state == STATE_DONE)
+                return;
+
+            Player* player = ObjectAccessor::GetPlayer(*me, _riderGuid);
+            if (!player || !player->IsOnVehicle(me))
+            {
+                Finish(nullptr, false);
+                return;
+            }
+
+            // abandoned (or otherwise no longer in progress) inside the vault: no Personal Riches without the quest
+            if (player->GetQuestStatus(QUEST_GREAT_BANK_HEIST) != QUEST_STATUS_INCOMPLETE)
+            {
+                ClearPrompt(player);
+                Finish(player, true);
+                return;
+            }
+
+            _timer += diff;
+
+            // wiki 14122: once the requests have started the bar fades 5 % every few seconds (4 s: ours)
+            if (_state == STATE_GAP || _state == STATE_PROMPT)
+            {
+                _decayTimer += diff;
+                if (_decayTimer >= VAULT_DECAY_INTERVAL)
+                {
+                    _decayTimer = 0;
+                    if (_progress > 0)
+                    {
+                        _progress = std::max<int32>(_progress - VAULT_DECAY_STEP, 0);
+                        me->SetPower(POWER_MANA, _progress);
+                    }
+                }
+            }
+
+            switch (_state)
+            {
+                case STATE_INTRO:
+                {
+                    static uint32 const introTime[4] = { 1000, 6000, 13000, 20000 };
+                    static uint8 const introText[4] = { TALK_VAULT_BREAKING_IN, TALK_VAULT_USE_THE_BELT, TALK_VAULT_PROGRESS_BAR, TALK_VAULT_GOOD_LUCK };
+                    while (_introStep < 4 && _timer >= introTime[_introStep])
+                        Say(introText[_introStep++], player);
+
+                    if (_timer >= VAULT_INTRO_END)
+                    {
+                        _state = STATE_GAP;
+                        _timer = 0;
+                        _decayTimer = 0;
+                    }
+                    break;
+                }
+                case STATE_GAP:
+                    if (_timer >= VAULT_PROMPT_GAP)
+                    {
+                        _wanted = urand(0, 4);
+                        Say(VaultToolTexts[_wanted], player);
+                        me->CastSpell(player, SPELL_VAULT_TIMER, true);
+                        _state = STATE_PROMPT;
+                        _timer = 0;
+                    }
+                    break;
+                case STATE_PROMPT:
+                    if (_timer >= VAULT_PROMPT_WINDOW)
+                    {
+                        // too slow: the fade is the cost; ask again
+                        ClearPrompt(player);
+                        Say(TALK_VAULT_TIMED_OUT, player);
+                        _state = STATE_GAP;
+                        _timer = 0;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+    private:
+        // creature_text 35486 is raid boss whisper (42): to the rider only
+        void Say(uint8 group, Player* player)
+        {
+            sCreatureTextMgr->SendChat(me, group, player->GetGUID());
+        }
+
+        void ClearPrompt(Player* player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_VAULT_TIMER);
+            me->RemoveAurasDueToSpell(SPELL_VAULT_TIMER);
+        }
+
+        void Finish(Player* player, bool exit)
+        {
+            if (_state == STATE_DONE)
+                return;
+
+            _state = STATE_DONE;
+            if (player && exit && player->IsOnVehicle(me))
+                player->ExitVehicle();
+            me->DespawnOrUnsummon(2000);
+        }
+
+        ObjectGuid _riderGuid;
+        uint8 _state = STATE_IDLE;
+        uint32 _timer = 0;
+        uint32 _decayTimer = 0;
+        uint32 _boardTimeout = 0;
+        uint8 _introStep = 0;
+        uint8 _wanted = 0;
+        int32 _progress = 0;
     };
 
     CreatureAI* GetAI(Creature* creature) const override
