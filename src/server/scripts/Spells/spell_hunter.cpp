@@ -57,6 +57,7 @@ enum HunterSpells
     HUNTER_MARKED_SHOT                           = 185901,
     HUNTER_MARKED_SHOT_DAMAGE                    = 212621,
     HUNTER_MARKING_TARGETS                       = 223138,
+    HUNTER_MEND_PET                              = 136,
     HUNTER_MULTI_SHOT                            = 2643,
     HUNTER_POSTHASTE                             = 109215,
     HUNTER_POSTHASTE_SPEED                       = 118922,
@@ -83,6 +84,56 @@ enum HunterSpells
     DIRE_BEAST_DREAD_WASTES                      = 126216,
     DIRE_BEAST_DUNGEONS                          = 132764,
     DIRE_FRENZY                                  = 217200
+};
+
+static bool CanUseMendPet(Player* hunter, SpellInfo const* mendPet)
+{
+    return hunter->getLevel() >= mendPet->SpellLevel && hunter->HasActiveSpell(HUNTER_MEND_PET);
+}
+
+// Mend Pet - 136
+class spell_hun_mend_pet : public SpellScript
+{
+    PrepareSpellScript(spell_hun_mend_pet);
+
+    SpellCastResult CheckCast()
+    {
+        if (Player* hunter = GetCaster()->ToPlayer())
+            if (hunter->getClass() == CLASS_HUNTER && !GetSpell()->IsTriggered() && !CanUseMendPet(hunter, GetSpellInfo()))
+                return SPELL_FAILED_SPELL_UNAVAILABLE;
+
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_hun_mend_pet::CheckCast);
+    }
+};
+
+// Revive Pet action bar override - 157863
+class spell_hun_mend_pet_override : public AuraScript
+{
+    PrepareAuraScript(spell_hun_mend_pet_override);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ HUNTER_MEND_PET });
+    }
+
+    bool CheckAreaTarget(Unit* target)
+    {
+        // Keep the aura on the pet so the area update can apply the override as soon as the hunter learns Mend Pet.
+        if (Player* hunter = target->ToPlayer())
+            return CanUseMendPet(hunter, sSpellMgr->GetSpellInfo(HUNTER_MEND_PET));
+
+        return true;
+    }
+
+    void Register() override
+    {
+        DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_hun_mend_pet_override::CheckAreaTarget);
+    }
 };
 
 // Spitting Cobra - 104493. The summon carries Cobra Spit in creature_template,
@@ -3220,6 +3271,8 @@ void AddSC_hunter_spell_scripts()
     new spell_hun_masters_call();
     new spell_hun_pet_heart_of_the_phoenix();
     new spell_hun_tame_beast();
+    RegisterSpellScript(spell_hun_mend_pet);
+    RegisterAuraScript(spell_hun_mend_pet_override);
     new spell_hun_fetch();
     new spell_hun_fireworks();
     new spell_hun_flanking_strike();
