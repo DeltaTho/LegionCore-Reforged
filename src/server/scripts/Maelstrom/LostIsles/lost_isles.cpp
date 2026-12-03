@@ -2000,18 +2000,56 @@ public:
         return new npc_wild_cluckerAI (creature);
     }
 
+    // 24671 Cluster Cluck (L3 E2). What the player sees (wiki Notes "watch the journey it takes all over the town before
+    // landing by the poultryizer"): a fireworked clucker lights up, rockets straight up, flies Legion's 12-point loop over
+    // the Town-in-a-Box (script_waypoint 38111, up to z 44.7) and comes down at the poultryizer (904.1 2334.1 6.0), where it
+    // vanishes; it respawns on its own spot. Legion before: the loop went out as ground moves (no Flight row:
+    // Creature::UpdateMovementFlags clears fly/gravity-off every update) at speed_fly/run 0.4 (~3 min), and a second
+    // fireworks hit while it ran gave a second credit (Start refused, the credit line did not).
+    // The flight is set at runtime with Creature::SetFlightMovement (as zone_badlands_stories' FlyAway), so the 95 wandering
+    // cluckers keep their template movement; UpdateMovementFlags keeps a flight only while the creature is clear of the
+    // ground, so it is lifted 1 yd before the take-off (under the fireworks visual). Ours: the 1 yd lift, the 10 yd
+    // take-off, flight speed 2.0 (14 yd/s, ~40 s for the 500 yd loop), the untargetable flight and the 90 s failsafe.
     struct npc_wild_cluckerAI : public npc_escortAI
     {
         npc_wild_cluckerAI(Creature* creature) : npc_escortAI(creature) {}
 
+        static uint32 const POINT_CLUCKER_TAKEOFF = 1000;
+        static uint32 const CLUCKER_FAILSAFE_MS = 90 * IN_MILLISECONDS;
+
+        bool _flying = false;
+        uint32 _failsafe = 0;
+
         void Reset() override
         {
+            if (!_flying)
+                return;
 
+            // back on its spawn after the despawn (Creature::Respawn calls Reset), or an aborted flight
+            _flying = false;
+            _failsafe = 0;
+            Land();
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            me->SetSpeed(MOVE_FLIGHT, me->GetCreatureTemplate()->speed_fly);
+            me->InitializeReactState();
+            me->setActive(false);
+        }
+
+        void Land()
+        {
+            me->SetFlightMovement(CreatureFlightMovementType::None);
+            me->SetDisableGravity(false);
+            me->SetCanFly(false);
+            me->SetAnimTier(AnimTier::Ground);
         }
 
         void SpellHit(Unit* caster, SpellInfo const* spell) override
         {
-            if (caster->GetTypeId() != TYPEID_PLAYER || spell->Id != SPELL_REMOTE_CONTROL_FIREWORKS)
+            if (!caster || caster->GetTypeId() != TYPEID_PLAYER || spell->Id != SPELL_REMOTE_CONTROL_FIREWORKS)
+                return;
+
+            // one capture per clucker: a hit while it takes off or flies gives nothing
+            if (_flying || HasEscortState(STATE_ESCORT_ESCORTING) || !me->IsAlive())
                 return;
 
             Player *player = caster->ToPlayer();
@@ -2019,10 +2057,54 @@ public:
             if (player->GetQuestStatus(QUEST_CLUSTER_CLUCK) != QUEST_STATUS_INCOMPLETE)
                 return;
 
-            Start(false, true);
+            player->KilledMonsterCredit(NPC_CLUSTER_CLUCK_KILL_CREDIT);
             me->SendPlaySound(6820, false);
             me->CastSpell(me, SPELL_CC_FIREWORKS_VISUAL, true);
-            player->KilledMonsterCredit(NPC_CLUSTER_CLUCK_KILL_CREDIT);
+
+            _flying = true;
+            _failsafe = CLUCKER_FAILSAFE_MS;
+            me->setActive(true);                // the loop leaves the shooter's 90 yd cells: keep it updating
+            // IMMUNE_TO_NPC goes on after Start (MovementInform): Start would strip it and mark the escort as "had the flag"
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC);
+            me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_NONE);   // no second click in flight
+            me->SetReactState(REACT_PASSIVE);
+            me->CombatStop(true);
+            me->DeleteThreatList();
+
+            me->StopMoving();
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveIdle();
+
+            // clear of the ground first, so the next UpdateMovementFlags keeps the flight on
+            me->GetMap()->CreatureRelocation(me, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 1.0f, me->GetOrientation());
+            me->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+            me->SetCanFly(true);
+            me->SetDisableGravity(true);
+            me->SetAnimTier(AnimTier::Fly);
+            me->SetSpeed(MOVE_FLIGHT, 2.0f);
+
+            // straight up, then the loop (MovementInform)
+            me->GetMotionMaster()->MovePoint(POINT_CLUCKER_TAKEOFF, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 10.0f, false);
+        }
+
+        void MovementInform(uint32 type, uint32 pointId) override
+        {
+            if (type == POINT_MOTION_TYPE && pointId == POINT_CLUCKER_TAKEOFF)
+            {
+                if (!_flying)
+                    return;
+
+                SetDespawnAtFar(false);
+                SetDespawnAtEnd(false);         // WaypointReached(12) lands it and despawns it 1 s later
+                SetWPStarTimer(1);              // no 2.5 s hover before the first point
+                Start(false, true);
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+                if (!HasEscortState(STATE_ESCORT_ESCORTING))    // no script_waypoint rows: don't leave it hanging
+                    me->DespawnOrUnsummon(1000);
+                return;
+            }
+
+            npc_escortAI::MovementInform(type, pointId);
         }
 
         void WaypointReached(uint32 i) override
@@ -2030,6 +2112,8 @@ public:
             switch(i)
             {
                 case 12:
+                    // down at the poultryizer: gravity back on before it vanishes
+                    Land();
                     me->DespawnOrUnsummon(1000);
                     break;
                 default:
@@ -2039,6 +2123,18 @@ public:
 
         void UpdateAI(uint32 diff) override
         {
+            if (_flying)
+            {
+                if (_failsafe <= diff)
+                {
+                    _failsafe = CLUCKER_FAILSAFE_MS;
+                    Land();
+                    me->DespawnOrUnsummon();
+                    return;
+                }
+                _failsafe -= diff;
+            }
+
             npc_escortAI::UpdateAI(diff);
         }
     };
