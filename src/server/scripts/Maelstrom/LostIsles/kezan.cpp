@@ -2712,6 +2712,13 @@ public:
 // ===========================================================================
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include "Vehicle.h"
+#include "WorldSession.h"
+#include "EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <unordered_set>
 
 namespace KezanC3
 {
@@ -2777,6 +2784,533 @@ class spell_447_sabotage_visual : public SpellScript
     }
 };
 
+
+// ---------------------------------------------------------------------------
+// 14126 "Life Savings": Sassy's drive to the yacht (KB3 B2, ledger 123/129/131/133).
+//
+// What the player sees (wiki "Life Savings" On the trip; comments 2011-09-01 + replies: Sassy drove in 2012; 2010-12-30 [+12]
+// "Villa Mook bowling at the docks leading to the yacht"): "Okay, Sassy, I'm ready to go." -> Sassy (34668 SmartAI 17/18) casts
+// 70319 "Force Cast Summon the Hot Rod" on the player, who casts 70321: Hot Rod 37676 at Sassy's spot (condition: nearby 34668),
+// the player boarded into seat 1 by its ride spell 66724 "Sassy's Driving", the Sassy accessory 37680 at the wheel (seat 0).
+// "Hang on! I'm putting the pedal to the metal!!!" - the car races down from KTC Headquarters; at the bend before the Kaja'Cola
+// balloon Sassy says "We'll have to go around.", then yells "OUT OF THE WAY!" and from there runs over the citizens and the mooks
+// on the dock (70330 knockback, conditioned to 35063/35075/49218, who walk back to their spot 4 s later). At the end of the dock
+// the car jumps onto the deck and skids (70325): "Here we are, safe and... OH NO! We've been double-crossed!"; the player is set
+// down on the deck, Chip (to a female) / Candy (to a male) says "We're through, <name>! I'm with Candy/Chip now.", the car and
+// Sassy go. Sassy's and the ex's lines go to the rider only (TalkToPlayer).
+// Sourced: the spells, the vehicle and its accessory, the lines (BT 37256-37259, 49306/49307). Ours (as MoP): the route (no sniff;
+// the corners of a navmesh ground path, every leg checked with a Detour query on Legion's own 0648 mmaps, 2026-12-03: 16 legs,
+// 30-103 yd, all complete), the speed (20 yd/s, MoP's car), the timings, where each line is said, the knockback targets, the
+// walk back. The deck jump spot of the ladder/mortar is 70390's spell_target_position (LoA's; no TDB row).
+//
+// Legion (checked in its code):
+// - The ride seat 7006 has CAN_CONTROL: boarding charms the car for the player (Unit::SetCharmedBy -> SetClientControl(car, true),
+//   AI()->OnCharmed(true), which would swap in PossessedAI). OnCharmed is empty here and the rider's control is taken back on
+//   boarding (as Gilneas' bat and UWOW's Mardum ride), so the car drives its legs and the player cannot steer.
+// - A vehicle summon is the player's minion: Unit::_ExitVehicle despawns it 200 ms after its owner leaves, so the ex's line is
+//   scheduled on the player, not on the car.
+// - The exit spot: _ExitVehicle asks the car's CalcExitVehiclePos (the aura removal runs it at once inside ExitVehicle); it puts
+//   the rider on the deck when the car stands there. _ExitVehicle restarts the fall height at the exit spot.
+// - Logout while seated: WorldSession::LogoutPlayer saves the player (in the car, on the route), then CleanupsBeforeDelete ->
+//   ExitVehicle -> PassengerBoarded(false) with PlayerLogout() set: the car marks him and player_kezan_life_savings puts him on
+//   the deck at his next login.
+// Exit paths: the rider gone mid-ride (logout: marked; any other exit on the spot while alive: sent to the deck), a leg that does
+// not arrive in 15 s (retried once without path finding, then the player is set down and sent to the deck), nobody boarding in
+// 5 s (unsummoned). The gossip stays while the quest is complete, so a failed ride can be asked for again.
+// ---------------------------------------------------------------------------
+enum LifeSavingsRide
+{
+    MAP_KEZAN                           = 648,
+    QUEST_LIFE_SAVINGS                  = 14126,
+
+    NPC_LIFE_SAVINGS_HOT_ROD            = 37676, // Vehicle 592: seat 0 (6986) Sassy, seat 1 (7006) the player
+    NPC_SASSY_DRIVER                    = 37680, // vehicle_template_accessory 37676 seat 0
+    NPC_CANDY_CANE                      = 35053,
+    NPC_CHIP_ENDALE                     = 35054,
+
+    SPELL_HOT_ROD_SKID                  = 70325, // "Life Savings: Hot Rod Skid"
+    SPELL_HOT_ROD_RIDE_KNOCKBACK        = 70330, // "Life Savings: Hot Rod - Knockback" (cone, conditioned to the run-over crowd)
+    SPELL_ROPE_LADDER_JUMP              = 70390, // "Life Savings: Rope Ladder", jump to spell_target_position (on the deck)
+
+    TALK_SASSY_GO_AROUND                = 0,     // creature_text 37680, BT 37257-37259
+    TALK_SASSY_OUT_OF_THE_WAY           = 1,
+    TALK_SASSY_DOUBLE_CROSSED           = 2,
+    TALK_SASSY_PEDAL_TO_THE_METAL       = 3,     // BT 37256, as the car sets off
+    TALK_EX_WERE_THROUGH                = 3,     // creature_text 35053 (BT 49306) / 35054 (BT 49307)
+
+    POINT_RIDE_FIRST                    = 1,     // MovePoint ids 1..N follow RideRoute
+    POINT_RIDE_JUMP                     = 100,
+
+    RIDE_ROUTE_SAY_GO_AROUND            = 4,     // index in RideRoute reached -> line
+    RIDE_ROUTE_YELL_OUT_OF_THE_WAY      = 5,     // and the knockback from here to the jump
+
+    RIDE_START_DELAY                    = 1500,  // let the boarding finish
+    RIDE_BOARD_WAIT                     = 5000,  // nobody boarded: unsummon
+    RIDE_LEG_TIMEOUT                    = 15000, // a leg is at most ~105 yd at 20 yd/s
+    RIDE_KNOCKBACK_PERIOD               = 500,
+    RIDE_EJECT_DELAY                    = 2500,  // after landing
+    RIDE_EX_LINE_DELAY                  = 1500,  // after the eject
+    RIDE_SEND_TO_DECK_DELAY             = 500,
+};
+
+static float const RideSpeed = 20.0f;            // MoP's car (speed_run 2.857); Legion's template runs 8 yd/s
+static float const RideJumpSpeedXY = 20.0f;
+static float const RideJumpSpeedZ = 10.0f;
+
+// HQ -> highway -> around the Kaja'Cola balloon -> docks (MoP's route; Detour on Legion's mmaps: every leg a complete path).
+static Position const RideRoute[] =
+{
+    { -8384.0f, 1344.0f, 102.3f },
+    { -8341.3f, 1365.3f,  89.2f },
+    { -8278.4f, 1370.7f,  65.2f },
+    { -8254.1f, 1375.2f,  51.6f },
+    { -8214.9f, 1417.9f,  33.2f }, // "We'll have to go around."
+    { -8154.1f, 1500.5f,  36.9f }, // "OUT OF THE WAY!" - runs people over from here on
+    { -8130.7f, 1553.3f,  12.4f },
+    { -8085.3f, 1621.3f,   7.9f },
+    { -8077.9f, 1664.0f,  11.9f },
+    { -8080.3f, 1719.2f,  18.6f },
+    { -8088.0f, 1787.5f,  25.5f },
+    { -8071.2f, 1804.5f,  35.7f },
+    { -8021.3f, 1813.3f,  34.6f },
+    { -7954.1f, 1829.9f,   8.1f }, // the Villa Mooks on the dock ("mook bowling")
+    { -7914.7f, 1830.7f,   5.7f },
+    { -7881.0f, 1827.9f,   4.3f }, // end of the dock (the deck is not reachable on foot: Detour finds no path onto it)
+};
+static uint32 const RideRouteSize = sizeof(RideRoute) / sizeof(RideRoute[0]);
+
+// The deck: the car lands 5 yd from the Trade Prince 35222 (189977) and the player is set down beside it.
+static Position const RideDeckLanding = { -7851.0f, 1840.4f, 7.9f, 0.0f };
+static Position const RideDeckExit    = { -7850.4f, 1840.0f, 7.9f, 0.4f };
+
+// Sassy's copy outside KTC Headquarters (189840): the only place a ride may start.
+static Position const RideStartSassy  = { -8423.26f, 1324.7f, 101.9f, 0.0f };
+
+// Distance from p to the segment a-b in the xy plane.
+static float DistToSegment2d(Position const& p, Position const& a, Position const& b)
+{
+    float const dx = b.GetPositionX() - a.GetPositionX(), dy = b.GetPositionY() - a.GetPositionY();
+    float const len2 = dx * dx + dy * dy;
+    float t = 0.0f;
+    if (len2 > 0.0f)
+        t = std::max(0.0f, std::min(1.0f, ((p.GetPositionX() - a.GetPositionX()) * dx + (p.GetPositionY() - a.GetPositionY()) * dy) / len2));
+    float const qx = a.GetPositionX() + dx * t, qy = a.GetPositionY() + dy * t;
+    return std::sqrt((p.GetPositionX() - qx) * (p.GetPositionX() - qx) + (p.GetPositionY() - qy) * (p.GetPositionY() - qy));
+}
+
+// A player saved somewhere along the ride (he logged out in the car): true when within 20 yd of the route.
+static bool IsOnRideRoute(Position const& p)
+{
+    if (DistToSegment2d(p, RideStartSassy, RideRoute[0]) <= 20.0f)
+        return true;
+    for (uint32 i = 0; i + 1 < RideRouteSize; ++i)
+        if (DistToSegment2d(p, RideRoute[i], RideRoute[i + 1]) <= 20.0f)
+            return true;
+    return DistToSegment2d(p, RideRoute[RideRouteSize - 1], RideDeckLanding) <= 20.0f;
+}
+
+// Riders whose session closed during the drive: only they are put on the deck at their next login. Written on map 648's thread
+// (the car's AI), read at login on the world thread (OnLoadFromDB): hence the lock. Lives until the worldserver stops; a player
+// whose ride was cut by a restart walks back to Sassy and asks again (the option stays while the quest is complete).
+static std::mutex RideLoggedOutLock;
+static std::unordered_set<ObjectGuid::LowType> RideLoggedOut;
+
+static void MarkRideLoggedOut(ObjectGuid const& guid)
+{
+    std::lock_guard<std::mutex> lock(RideLoggedOutLock);
+    RideLoggedOut.insert(guid.GetCounter());
+}
+
+static bool TakeRideLoggedOut(ObjectGuid const& guid)
+{
+    std::lock_guard<std::mutex> lock(RideLoggedOutLock);
+    return RideLoggedOut.erase(guid.GetCounter()) != 0;
+}
+
+static void SendRideToDeck(Player* player)
+{
+    // The lambda lives in the player's own function list: it goes with him.
+    player->AddDelayedEvent(RIDE_SEND_TO_DECK_DELAY, [player]()
+    {
+        if (player->IsInWorld() && player->IsAlive() && player->GetMapId() == MAP_KEZAN && !player->IsOnVehicle())
+            player->NearTeleportTo(RideDeckExit);
+    });
+}
+
+// Kezan (zone 4737) lies west of x = -7000 on map 648 and the Lost Isles (zone 4720) east of x = 0.
+static bool IsOnKezan(float x)
+{
+    return x < -7000.0f;
+}
+
+struct npc_life_savings_hot_rod : public ScriptedAI
+{
+    enum RidePhase
+    {
+        RIDE_WAITING,
+        RIDE_STARTING,
+        RIDE_DRIVING,
+        RIDE_JUMPING,
+        RIDE_LANDED,
+        RIDE_DONE,
+    };
+
+    explicit npc_life_savings_hot_rod(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override { }
+    void OnCharmed(bool /*apply*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetWalk(false);
+        _phase = RIDE_WAITING;
+        _timer = RIDE_BOARD_WAIT;
+
+        // Summoned anywhere but at the HQ Sassy (the yacht copy shares her menu; its option is hidden by a condition): no ride.
+        if (me->GetExactDist2d(&RideStartSassy) > 60.0f)
+        {
+            _phase = RIDE_DONE;
+            me->DespawnOrUnsummon();
+        }
+    }
+
+    void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
+    {
+        Player* player = who->ToPlayer();
+        if (!player)
+            return;
+
+        if (apply)
+        {
+            // The car is the summoner's alone: put anyone else out.
+            ObjectGuid const summoner = me->isSummon() ? me->ToTempSummon()->GetSummonerGUID() : ObjectGuid::Empty;
+            if (player->GetGUID() != summoner || _phase != RIDE_WAITING || !_riderGuid.IsEmpty())
+            {
+                if (player->GetGUID() != _riderGuid)
+                    player->AddDelayedEvent(1, [player]()
+                    {
+                        if (player->IsInWorld() && player->GetVehicleBase() && player->GetVehicleBase()->GetEntry() == NPC_LIFE_SAVINGS_HOT_ROD)
+                            player->ExitVehicle();
+                    });
+                return;
+            }
+
+            // The seat charmed the car for him (CAN_CONTROL): Sassy drives, he rides
+            player->SetClientControl(me, false);
+            _riderGuid = player->GetGUID();
+            _phase = RIDE_STARTING;
+            _timer = RIDE_START_DELAY;
+            return;
+        }
+
+        if (player->GetGUID() != _riderGuid || _phase == RIDE_DONE || _ejecting)
+            return;
+
+        // Gone before the deck: logout, death, teleport, anything that took him out of the seat.
+        TC_LOG_DEBUG("scripts", "npc_life_savings_hot_rod: %s left the ride at point %u", player->GetName(), _point);
+        _phase = RIDE_DONE;
+        _knockback = false;
+        me->DespawnOrUnsummon(1000);
+
+        if (player->GetSession() && player->GetSession()->PlayerLogout())
+            MarkRideLoggedOut(player->GetGUID());
+        else if (player->IsInWorld() && player->IsAlive() && player->GetMapId() == MAP_KEZAN &&
+            player->GetDistance(me) < 50.0f && player->GetQuestStatus(QUEST_LIFE_SAVINGS) == QUEST_STATUS_COMPLETE)
+            SendRideToDeck(player);
+    }
+
+    // Asked by Unit::_ExitVehicle for every passenger leaving: the rider set down on the deck lands beside the car.
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        if (_ejecting && me->GetExactDist2d(&RideDeckLanding) < 10.0f)
+            pos.Relocate(RideDeckExit);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (_phase == RIDE_DRIVING && type == POINT_MOTION_TYPE && id == POINT_RIDE_FIRST + _point)
+        {
+            Player* player = GetRider();
+            if (_point == RIDE_ROUTE_SAY_GO_AROUND)
+                SassyTalk(TALK_SASSY_GO_AROUND, player);
+            else if (_point == RIDE_ROUTE_YELL_OUT_OF_THE_WAY)
+            {
+                SassyTalk(TALK_SASSY_OUT_OF_THE_WAY, player);
+                _knockback = true;
+                _knockTimer = 0;
+            }
+
+            ++_point;
+            _retried = false;
+            if (_point < RideRouteSize)
+                StartLeg(true);
+            else
+            {
+                _knockback = false;
+                _phase = RIDE_JUMPING;
+                _timer = RIDE_LEG_TIMEOUT;
+                me->GetMotionMaster()->MoveJump(RideDeckLanding, RideJumpSpeedXY, RideJumpSpeedZ, POINT_RIDE_JUMP);
+            }
+            return;
+        }
+
+        if (_phase == RIDE_JUMPING && type == EFFECT_MOTION_TYPE && id == POINT_RIDE_JUMP)
+            Land();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        // A 37676 that was not summoned (none is spawned) is scenery, not a ride.
+        if (_phase == RIDE_DONE || !me->isSummon())
+            return;
+
+        if (_phase != RIDE_WAITING && _phase != RIDE_LANDED && !GetRider())
+        {
+            // The rider vanished without PassengerBoarded (removed from the world with the car).
+            if (!ObjectAccessor::FindPlayer(_riderGuid))
+                MarkRideLoggedOut(_riderGuid);
+            _phase = RIDE_DONE;
+            _knockback = false;
+            me->DespawnOrUnsummon(1000);
+            return;
+        }
+
+        if (_knockback)
+        {
+            if (_knockTimer <= diff)
+            {
+                me->CastSpell(me, SPELL_HOT_ROD_RIDE_KNOCKBACK, true);
+                _knockTimer = RIDE_KNOCKBACK_PERIOD;
+            }
+            else
+                _knockTimer -= diff;
+        }
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 0;
+
+        switch (_phase)
+        {
+            case RIDE_WAITING:
+                // Summoned, nobody boarded.
+                _phase = RIDE_DONE;
+                me->DespawnOrUnsummon();
+                break;
+            case RIDE_STARTING:
+                _phase = RIDE_DRIVING;
+                _point = 0;
+                _retried = false;
+                SassyTalk(TALK_SASSY_PEDAL_TO_THE_METAL, GetRider());
+                StartLeg(true);
+                break;
+            case RIDE_DRIVING:
+                // The leg never arrived: once more in a straight line, then give up.
+                if (!_retried)
+                {
+                    _retried = true;
+                    StartLeg(false);
+                }
+                else
+                    GiveUp();
+                break;
+            case RIDE_JUMPING:
+                Land();
+                break;
+            case RIDE_LANDED:
+                LandedStep();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    Player* GetRider() const
+    {
+        if (_riderGuid.IsEmpty())
+            return nullptr;
+        Player* player = ObjectAccessor::GetPlayer(*me, _riderGuid);
+        if (!player || player->GetVehicleBase() != me)
+            return nullptr;
+        return player;
+    }
+
+    void SassyTalk(uint8 group, Player* player)
+    {
+        if (!player || !me->GetVehicleKit())
+            return;
+        if (Unit* passenger = me->GetVehicleKit()->GetPassenger(0))
+            if (Creature* sassy = passenger->ToCreature())
+                if (sassy->GetEntry() == NPC_SASSY_DRIVER)
+                    TalkToPlayer(sassy, group, player);
+    }
+
+    void StartLeg(bool generatePath)
+    {
+        Position const& p = RideRoute[_point];
+        me->GetMotionMaster()->MovePoint(POINT_RIDE_FIRST + _point, p.GetPositionX(), p.GetPositionY(), p.GetPositionZ(), generatePath, RideSpeed);
+        _timer = RIDE_LEG_TIMEOUT;
+    }
+
+    void Land()
+    {
+        if (_phase != RIDE_JUMPING)
+            return;
+
+        _phase = RIDE_LANDED;
+        _landedStep = 0;
+        _timer = RIDE_EJECT_DELAY;
+        me->CastSpell(me, SPELL_HOT_ROD_SKID, true);
+        SassyTalk(TALK_SASSY_DOUBLE_CROSSED, GetRider());
+    }
+
+    void LandedStep()
+    {
+        switch (_landedStep++)
+        {
+            case 0:
+                if (Player* player = GetRider())
+                {
+                    // PassengerBoarded(false) must not take this exit for an abort; CalcExitVehiclePos puts him on the deck.
+                    _ejecting = true;
+                    player->ExitVehicle();
+                    _ejecting = false;
+                    // The jump's 15 s fallback may have left the car elsewhere: then he is sent to the deck.
+                    if (player->GetExactDist2d(&RideDeckExit) > 3.0f)
+                        SendRideToDeck(player);
+
+                    // The ex's line runs on the player: the core unsummons the car (his minion) 200 ms after he leaves it.
+                    player->AddDelayedEvent(RIDE_EX_LINE_DELAY, [player]()
+                    {
+                        if (!player->IsInWorld() || player->GetMapId() != MAP_KEZAN)
+                            return;
+                        uint32 const ex = player->getGender() == GENDER_FEMALE ? NPC_CHIP_ENDALE : NPC_CANDY_CANE;
+                        if (Creature* speaker = player->FindNearestCreature(ex, 40.0f))
+                            TalkToPlayer(speaker, TALK_EX_WERE_THROUGH, player);
+                    });
+                }
+                _timer = RIDE_EX_LINE_DELAY;
+                break;
+            default:
+                _phase = RIDE_DONE;
+                me->DespawnOrUnsummon();
+                break;
+        }
+    }
+
+    // A leg failed twice: set the player down and send him to the deck.
+    void GiveUp()
+    {
+        Player* player = GetRider();
+        TC_LOG_DEBUG("scripts", "npc_life_savings_hot_rod: leg %u did not arrive, the rider is sent to the deck", _point);
+        _phase = RIDE_DONE;
+        _knockback = false;
+        if (player)
+        {
+            _ejecting = true;   // not an abort: no second send from PassengerBoarded
+            player->ExitVehicle();
+            _ejecting = false;
+            SendRideToDeck(player);
+        }
+        me->DespawnOrUnsummon(1000);
+    }
+
+    ObjectGuid _riderGuid;
+    uint8 _phase = RIDE_WAITING;
+    uint32 _timer = RIDE_BOARD_WAIT;
+    uint32 _point = 0;
+    uint8 _landedStep = 0;
+    bool _retried = false;
+    bool _ejecting = false;
+    bool _knockback = false;
+    uint32 _knockTimer = 0;
+};
+
+// 70330 "Life Savings: Hot Rod - Knockback": whoever the car ran over (conditions: Kezan Citizens 35063/35075, Villa Mooks 49218)
+// gets up and walks back to his spot. Ours.
+class spell_life_savings_hot_rod_knockback : public SpellScript
+{
+    PrepareSpellScript(spell_life_savings_hot_rod_knockback);
+
+    void HandleAfterHit()
+    {
+        Creature* target = GetHitCreature();
+        if (!target || !target->IsAlive())
+            return;
+
+        // The lambda lives in the target's own function list: it goes with him.
+        target->AddDelayedEvent(4000, [target]()
+        {
+            if (target->IsAlive() && !target->isInCombat())
+                target->GetMotionMaster()->MoveTargetedHome();
+        });
+    }
+
+    void Register() override
+    {
+        AfterHit += SpellHitFn(spell_life_savings_hot_rod_knockback::HandleAfterHit);
+    }
+};
+
+// 70389 "Life Savings: Rope Ladder - Cover" (gameobject 201791, in the water by the yacht; KP's 2026_12_22_54 spawns it) and 92629
+// "Last Chance Yacht Boarding Mortar - Cover" (gameobject 207355, on the dock): both are a bare SCRIPT_EFFECT on the user; the
+// ladder's real spell is 70390 "Life Savings: Rope Ladder" (jump to its spell_target_position on the deck). The mortar has no
+// destination of its own anywhere (MoP, both TDBs): it uses 70390's too (ours). Wiki: both were added by the 2010-12-08 hotfix so
+// that a player who falls in or reaches the dock on foot can board.
+class spell_life_savings_yacht_boarding : public SpellScript
+{
+    PrepareSpellScript(spell_life_savings_yacht_boarding);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        if (Player* player = GetHitPlayer())
+            player->CastSpell(player, SPELL_ROPE_LADDER_JUMP, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_life_savings_yacht_boarding::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 14126 "Life Savings": a rider whose session closed during Sassy's drive (marked by the car, the jump included) and who logs in
+// with the quest still complete, on the route, is put on the yacht's deck, where the ride would have left him. Ours (no source
+// says what retail did). OnLoadFromDB runs after Player::LoadFromDB and before AddPlayerToMap (CharacterHandler.cpp): the player
+// is in no map yet, so Relocate places him before the client is told where he is.
+class player_kezan_life_savings : public PlayerScript
+{
+public:
+    player_kezan_life_savings() : PlayerScript("player_kezan_life_savings") { }
+
+    void OnLoadFromDB(Player* player) override
+    {
+        if (player->GetMapId() != MAP_KEZAN || !IsOnKezan(player->GetPositionX()))
+            return;
+
+        if (player->GetQuestStatus(QUEST_LIFE_SAVINGS) == QUEST_STATUS_COMPLETE)
+        {
+            Position const pos = player->GetPosition();
+            if (!TakeRideLoggedOut(player->GetGUID()) || !IsOnRideRoute(pos))
+                return;
+
+            TC_LOG_DEBUG("scripts", "player_kezan_life_savings: %s logged in on Sassy's route at %.1f %.1f %.1f, moved to the yacht's deck",
+                player->GetName(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
+            player->Relocate(RideDeckExit);
+            player->SetFallInformation(0, RideDeckExit.GetPositionZ());
+            // LoadFromDB stored the recall position at the saved spot
+            player->SaveRecallPosition();
+        }
+    }
+};
+
 } // namespace KezanC3
 
 // Registered from AddSC_kezan (one call, so the other C++ sections' registrations merge around it).
@@ -2784,6 +3318,10 @@ static void AddSC_kezan_c_k3()
 {
     using namespace KezanC3;
     RegisterSpellScript(spell_447_sabotage_visual);
+    RegisterCreatureAI(npc_life_savings_hot_rod);
+    RegisterSpellScript(spell_life_savings_hot_rod_knockback);
+    RegisterSpellScript(spell_life_savings_yacht_boarding);
+    new player_kezan_life_savings();
 }
 // ===========================================================================
 // end C-K3
