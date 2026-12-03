@@ -2822,6 +2822,9 @@ enum LifeSavingsRide
 {
     MAP_KEZAN                           = 648,
     QUEST_LIFE_SAVINGS                  = 14126,
+    SPELL_LIFE_SAVINGS_COMPLETE         = 91847, // the quest's RewardSpell: movie 22 + screen effect (aura 260, AreaGroup Kezan)
+    SPELL_LIFE_SAVINGS_TELEPORT         = 74100, // bind + teleport to the Lost Isles beach (stp 74100, 2026_12_22_44)
+    AREA_SHIPWRECK_SHORE                = 4721,  // where 74100 binds (EffectBind takes the destination's area)
 
     NPC_LIFE_SAVINGS_HOT_ROD            = 37676, // Vehicle 592: seat 0 (6986) Sassy, seat 1 (7006) the player
     NPC_SASSY_DRIVER                    = 37680, // vehicle_template_accessory 37676 seat 0
@@ -3281,10 +3284,19 @@ class spell_life_savings_yacht_boarding : public SpellScript
     }
 };
 
-// 14126 "Life Savings": a rider whose session closed during Sassy's drive (marked by the car, the jump included) and who logs in
-// with the quest still complete, on the route, is put on the yacht's deck, where the ride would have left him. Ours (no source
-// says what retail did). OnLoadFromDB runs after Player::LoadFromDB and before AddPlayerToMap (CharacterHandler.cpp): the player
-// is in no map yet, so Relocate places him before the client is told where he is.
+// 14126 "Life Savings": the login net (KB3 B1 and the ride's logout exit). Ours: no source says what retail did on a disconnect.
+// OnLoadFromDB runs after Player::LoadFromDB and before AddPlayerToMap (CharacterHandler.cpp): the player is in no map yet, so
+// Relocate places him before the client is told where he is.
+// - A rider whose session closed during Sassy's drive (marked by the car, the jump included) and who logs in with the quest still
+//   complete, on the route, is put on the yacht's deck, where the ride would have left him. Nobody else with the quest complete is
+//   moved (a player who logged out on the deck stays there to hand it in).
+// - At the hand-in the RewardSpell 91847 plays the movie, and quest_end_scripts 14126 (2026_12_22_44) has the player cast 74100
+//   2 s later: bind at the beach (area 4721) and a near teleport there, at once, under the movie (map 648 both sides; only a far
+//   teleport waits for the movie). A logout in those 2 s leaves the player saved on Kezan with 14126 rewarded: the queued script
+//   step finds no target, and nothing would ever move him (Kezan has no way out). He is put on the 74100 landing point and his
+//   hearthstone is bound there if it still points at Kezan.
+// - The 91847 screen effect is saved with the player (Legion has no DONT_SAVE attribute table): taken off at login, when no movie
+//   can be playing. Arriving on the Lost Isles also clears it (Player::UpdateAreaDependentAuras, its AreaGroup is Kezan).
 class player_kezan_life_savings : public PlayerScript
 {
 public:
@@ -3307,7 +3319,32 @@ public:
             player->SetFallInformation(0, RideDeckExit.GetPositionZ());
             // LoadFromDB stored the recall position at the saved spot
             player->SaveRecallPosition();
+            return;
         }
+
+        if (player->GetQuestStatus(QUEST_LIFE_SAVINGS) != QUEST_STATUS_REWARDED)
+            return;
+
+        SpellTargetPosition const* landing = sSpellMgr->GetSpellTargetPosition(SPELL_LIFE_SAVINGS_TELEPORT);
+        if (!landing || landing->target_mapId != MAP_KEZAN)
+            return;
+
+        TC_LOG_DEBUG("scripts", "player_kezan_life_savings: %s logged in on Kezan at %.1f %.1f %.1f with Life Savings rewarded, moved to the Lost Isles landing",
+            player->GetName(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+
+        Position const pos(landing->target_X, landing->target_Y, landing->target_Z, landing->target_Orientation);
+        player->Relocate(pos);
+        player->SetFallInformation(0, pos.GetPositionZ());
+        player->SaveRecallPosition();
+
+        if (player->m_homebindMapId == MAP_KEZAN && IsOnKezan(player->m_homebindX))
+            player->SetHomebind(WorldLocation(MAP_KEZAN, pos), AREA_SHIPWRECK_SHORE);
+    }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->HasAura(SPELL_LIFE_SAVINGS_COMPLETE))
+            player->RemoveAurasDueToSpell(SPELL_LIFE_SAVINGS_COMPLETE);
     }
 };
 
