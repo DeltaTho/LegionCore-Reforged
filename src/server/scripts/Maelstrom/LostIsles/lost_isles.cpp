@@ -3780,6 +3780,81 @@ class spell_lost_isles_sweet_oil_explosion : public SpellScript
 };
 // ---- end C-L6 Good-bye, Sweet Oil ------------------------------------------------------------------------------------
 
+// ---- C-L6 (goblin-start port): Final Confrontation 25251, the Ultimate Footbomb Uniform leash ------------------------
+// A driver who strays from the Slave Pits (4956) and the Gallywix Docks (4954) is warned once (BroadcastText 39579, boss
+// whisper, creature_text 39598 group 0) and loses the suit after 15 s outside. Sourced: comment 2013-12-25 [+6] ("a message
+// that you need to return to the Slave Pits if you stray too far, and you get about 15-20 seconds before you lose the
+// suit"), BroadcastText 39579 (7.3.5). Ours (MoP 24060194): the 15 s, the two areas, a plain exit instead of the unproven
+// involuntary-exit spells 74016 / 74017, and the exit when 25251 has left the log by abandoning it (the hand-in exit is
+// Sassy's SmartAI on 25251 reward). The seat (7638) is CAN_CONTROL: VehicleAI::OnCharmed keeps this AI running while the
+// player drives (it does not hand the creature to PossessedAI as CreatureAI::OnCharmed does).
+enum LostIslesUniformLeash
+{
+    AREA_LI_GALLYWIX_DOCKS                  = 4954,
+    AREA_LI_SLAVE_PITS                      = 4956,
+    TEXT_UNIFORM_OUT_OF_BOUNDS              = 0,
+    UNIFORM_LEASH_MS                        = 15000,
+};
+
+struct npc_lost_isles_ultimate_footbomb_uniform : public VehicleAI
+{
+    npc_lost_isles_ultimate_footbomb_uniform(Creature* creature) : VehicleAI(creature), _checkTimer(1000), _outside(0) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        uint32 const elapsed = 1000 + (diff - _checkTimer);
+        _checkTimer = 1000;
+
+        Vehicle* kit = me->GetVehicleKit();
+        Unit* passenger = kit ? kit->GetPassenger(0) : nullptr;
+        Player* player = passenger ? passenger->ToPlayer() : nullptr;
+        if (!player)
+        {
+            _outside = 0;
+            return;
+        }
+
+        // Abandoned while seated: nothing to fight for any more.
+        if (player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_NONE)
+        {
+            _outside = 0;
+            player->ExitVehicle();
+            me->DespawnOrUnsummon(1000);
+            return;
+        }
+
+        uint32 const area = player->GetAreaId();
+        if (area == AREA_LI_GALLYWIX_DOCKS || area == AREA_LI_SLAVE_PITS)
+        {
+            _outside = 0;
+            return;
+        }
+
+        if (!_outside)
+            Talk(TEXT_UNIFORM_OUT_OF_BOUNDS, player->GetGUID());
+
+        _outside += elapsed;
+        if (_outside >= UNIFORM_LEASH_MS)
+        {
+            _outside = 0;
+            player->ExitVehicle();
+            me->DespawnOrUnsummon(1000);
+        }
+    }
+
+private:
+    uint32 _checkTimer;
+    uint32 _outside;
+};
+// ---- end C-L6 uniform leash ------------------------------------------------------------------------------------------
+
 enum princePhases
 {
     PHASE_PRINCE_COMBAT = 1,
@@ -5538,4 +5613,5 @@ void AddSC_lost_isle()
     RegisterSpellScript(spell_lost_isles_big_red_button);
     RegisterCreatureAI(npc_lost_isles_sweet_oil_explosion_controller);
     RegisterSpellScript(spell_lost_isles_sweet_oil_explosion);
+    RegisterCreatureAI(npc_lost_isles_ultimate_footbomb_uniform);
 }
