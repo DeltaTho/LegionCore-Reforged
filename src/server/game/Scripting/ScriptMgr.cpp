@@ -2244,6 +2244,20 @@ void ScriptMgr::OnSessionLogin(WorldSession* session)
     FOREACH_SCRIPT(SessionScript)->OnLogin(session);
 }
 
+void ScriptMgr::OnCharacterEnum(WorldSession* session, WorldPackets::Character::EnumCharactersResult& charEnum)
+{
+    FOREACH_SCRIPT(SessionScript)->OnCharacterEnum(session, charEnum);
+}
+
+bool ScriptMgr::CanCreateCharacter(WorldSession* session, uint8 race, uint8 classId, ResponseCodes& code)
+{
+    code = CHAR_CREATE_DISABLED;
+    for (auto const& itr : ScriptRegistry<SessionScript>::Instance()->GetScripts())
+        if (!itr.second->CanCreateCharacter(session, race, classId, code))
+            return false;
+    return true;
+}
+
 void ScriptMgr::OnPlayerLogout(Player* player)
 {
     FOREACH_SCRIPT(PlayerScript)->OnLogout(player);

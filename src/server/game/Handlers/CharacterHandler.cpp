@@ -164,6 +164,9 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, bool isDeleted)
         }
     }
 
+    if (!isDeleted)
+        sScriptMgr->OnCharacterEnum(this, charEnum);
+
     SendPacket(charEnum.Write());
 
     // Only trigger login scripts for normal character enum
@@ -268,6 +271,15 @@ void WorldSession::HandleCharCreateOpcode(WorldPackets::Character::CreateChar& c
         if ((1 << (charCreate.CreateInfo->Class - 1)) & uint32(sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK)))
         {
             SendCharCreate(CHAR_CREATE_DISABLED);
+            return;
+        }
+    }
+
+    {
+        ResponseCodes refusal;
+        if (!sScriptMgr->CanCreateCharacter(this, charCreate.CreateInfo->Race, charCreate.CreateInfo->Class, refusal))
+        {
+            SendCharCreate(refusal);
             return;
         }
     }

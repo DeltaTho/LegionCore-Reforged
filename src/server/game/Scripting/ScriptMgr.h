@@ -65,6 +65,14 @@ struct Condition;
 struct ItemTemplate;
 struct OutdoorPvPData;
 
+namespace WorldPackets
+{
+    namespace Character
+    {
+        class EnumCharactersResult;
+    }
+}
+
 #define VISIBLE_RANGE       166.0f                          //MAX visible range (size of grid)
 
 // Generic scripting text function.
@@ -735,6 +743,14 @@ class TC_GAME_API SessionScript : public ScriptObject
 
         // Called when a account logs in.
         virtual void OnLogin(WorldSession* /*session*/) { }
+
+        // Called before the character list is sent (not the list of deleted characters): the place to change what the
+        // character creation screen offers this account (DisabledClassesMask, RaceUnlockData).
+        virtual void OnCharacterEnum(WorldSession* /*session*/, WorldPackets::Character::EnumCharactersResult& /*charEnum*/) { }
+
+        // Called when the account asks to create a character, after the core's own race and class checks.
+        // Return false to refuse it; code is the answer the client shows (CHAR_CREATE_DISABLED unless changed).
+        virtual bool CanCreateCharacter(WorldSession* /*session*/, uint8 /*race*/, uint8 /*classId*/, ResponseCodes& /*code*/) { return true; }
 };
 
 class TC_GAME_API GuildScript : public ScriptObject
@@ -1044,6 +1060,8 @@ class TC_GAME_API ScriptMgr
         
         /* SessionScript */
         void OnSessionLogin(WorldSession* session);
+        void OnCharacterEnum(WorldSession* session, WorldPackets::Character::EnumCharactersResult& charEnum);
+        bool CanCreateCharacter(WorldSession* session, uint8 race, uint8 classId, ResponseCodes& code);
 
         /* GuildScript */
         void OnGuildAddMember(Guild* guild, Player* player, uint8& plRank);
