@@ -6129,7 +6129,30 @@ bool Player::ResetTalents(bool no_cost)
         }
     }
 
-    RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+    // InitTalentForLevel resets the talents of every character below level 15 at each login and level-up: dismissing the
+    // pet there unslotted a hunter's pet before the login could call it back (and sent it away at each level-up).
+    // Only a reset with talents to take away dismisses it; the talents that change the pet (Lone Wolf, Grimoire of
+    // Sacrifice, Lonely Winter) also dismiss it through spell_talent_linked_spell when removed.
+    bool hasTalents = false;
+    for (uint8 spec = 0; spec < MAX_SPECIALIZATIONS && !hasTalents; ++spec)
+    {
+        for (auto const& talent : *GetTalentMap(spec))
+            if (talent.second != PLAYERSPELL_REMOVED)
+            {
+                hasTalents = true;
+                break;
+            }
+
+        for (auto const& talent : *GetPvPTalentMap(spec))
+            if (talent.second != PLAYERSPELL_REMOVED)
+            {
+                hasTalents = true;
+                break;
+            }
+    }
+
+    if (hasTalents)
+        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
     for (TalentEntry const* talentInfo : sTalentStore)
         if (talentInfo->ClassID == getClass() && talentInfo->SpellID)
