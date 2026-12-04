@@ -326,6 +326,8 @@ bool InstanceScript::SetBossState(uint32 id, EncounterState state)
         bossInfo->state = state;
         SaveToDB();
 
+        sScriptMgr->OnBossStateChange(instance, id, uint32(state));
+
         for (auto & type : bossInfo->door)
             for (auto i : type)
                 UpdateDoorState(i);

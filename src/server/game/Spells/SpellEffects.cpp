@@ -9179,7 +9179,7 @@ void Spell::EffectGiveExperience(SpellEffIndex effIndex)
         return;
 
     float questXpRate = playerTarget->GetPersonnalXpRate() ? playerTarget->GetPersonnalXpRate() : sWorld->getRate(RATE_XP_QUEST);
-    if (playerTarget->getLevel() < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    if (playerTarget->getLevel() < playerTarget->GetLevelCap())
         playerTarget->GiveXP(questXp->Difficulty[m_spellInfo->GetEffect(effIndex, m_diffMode)->MiscValueB] * questXpRate * playerTarget->GetTotalAuraMultiplier(SPELL_AURA_MOD_XP_QUEST_PCT), nullptr);
 }
 

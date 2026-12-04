@@ -3771,7 +3771,7 @@ void Player::GiveXP(uint32 xp, Unit* victim, float groupRate /*= 1.0f*/)
     xp = uint32(xp * (1 + favoredExpMultiplier));
 
     // XP to money conversion processed in Player::RewardQuest
-    if (level >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    if (level >= GetLevelCap())
         return;
 
     // Both bonuses are computed on xp, which already went through the server rate, so they
@@ -3788,16 +3788,20 @@ void Player::GiveXP(uint32 xp, Unit* victim, float groupRate /*= 1.0f*/)
     uint32 nextLvlXP = GetUInt32Value(PLAYER_FIELD_NEXT_LEVEL_XP);
     uint32 newXP = GetUInt32Value(PLAYER_FIELD_XP) + xp + bonusXP;
 
-    while (newXP >= nextLvlXP && level < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    while (newXP >= nextLvlXP && level < GetLevelCap())
     {
         newXP -= nextLvlXP;
 
-        if (level < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+        if (level < GetLevelCap())
             GiveLevel(level + 1);
 
         level = getLevel();
         nextLvlXP = GetUInt32Value(PLAYER_FIELD_NEXT_LEVEL_XP);
     }
+
+    // At the level cap nothing is stored toward a level the player cannot reach yet
+    if (level >= GetLevelCap())
+        newXP = 0;
 
     SetXP(newXP);
 }
@@ -3809,10 +3813,29 @@ void Player::SetXP(uint32 xp)
     int32 playerLevelDelta = 0;
 
     // If XP < 25%, player should see scaling creature with -1 level except for level max
-    if (getLevel() < MAX_LEVEL && xp < (GetUInt32Value(PLAYER_FIELD_NEXT_LEVEL_XP) / 4))
+    if (getLevel() < GetLevelCap() && xp < (GetUInt32Value(PLAYER_FIELD_NEXT_LEVEL_XP) / 4))
         playerLevelDelta = -1;
 
     SetInt32Value(PLAYER_FIELD_SCALING_PLAYER_LEVEL_DELTA, playerLevelDelta);
+}
+
+uint8 Player::GetLevelCap() const
+{
+    uint32 serverMax = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    return uint8(m_levelCap && m_levelCap < serverMax ? m_levelCap : serverMax);
+}
+
+void Player::SetLevelCap(uint8 cap)
+{
+    m_levelCap = cap;
+
+    // The client treats this field as the player's max level: no experience bar, max-level money shown on quests
+    SetUInt32Value(PLAYER_FIELD_MAX_LEVEL, m_levelCap ? GetLevelCap() : MAX_LEVEL);
+
+    if (getLevel() >= GetLevelCap())
+        SetXP(0);
+    else
+        SetXP(GetUInt32Value(PLAYER_FIELD_XP));             // the scaling level delta depends on the cap
 }
 
 // Give xp when gathering herbalism and mininh
@@ -3822,7 +3845,7 @@ void Player::GiveGatheringXP(uint32 xpLevel)
     uint32 level = getLevel();
     float gain = 0;
 
-    if (level >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    if (level >= GetLevelCap())
         return;
 
     if (level < 50)
@@ -4460,7 +4483,7 @@ void Player::InitStatsForLevel(bool reapplyMods)
     PlayerLevelInfo info;
     sObjectMgr->GetPlayerLevelInfo(getRace(), getClass(), GetEffectiveLevel(), &info);
 
-    SetUInt32Value(PLAYER_FIELD_MAX_LEVEL, MAX_LEVEL);
+    SetUInt32Value(PLAYER_FIELD_MAX_LEVEL, m_levelCap ? GetLevelCap() : MAX_LEVEL);
     SetUInt32Value(PLAYER_FIELD_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(getLevel()));
 
     // reset before any aura state sources (health set/aura apply)
@@ -8846,7 +8869,7 @@ void Player::CheckAreaExploreAndOutdoor()
         if (areaEntry->ExplorationLevel > 0)
         {
             GetCheatData()->OnExplore(areaEntry);
-            if (getLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            if (getLevel() >= GetLevelCap())
                 SendExplorationExperience(areaId, 0);
             else
             {
@@ -19766,7 +19789,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     if (quest->GetRewMoneyMaxLevel() < 0)
         quest->GetRewMoneyMaxLevel();
-    else if (getLevel() < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    else if (getLevel() < GetLevelCap())
         GiveXP(XP, nullptr);
     else
         moneyRew = int32(quest->GetRewMoneyMaxLevel() * (GetMap()->IsDungeon() && sWorld->getBoolConfig(CONFIG_DROP_DUNGEON_ONLY_X1) ? 1.0f: sWorld->getRate(RATE_DROP_MONEY)));
@@ -21867,7 +21890,7 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP, Object* questGiver, 
 
     uint32 xp = 0;
 
-    if (getLevel() < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+    if (getLevel() < GetLevelCap())
         xp = XP;
     else // At max level, increase gold reward
         xp = 0;

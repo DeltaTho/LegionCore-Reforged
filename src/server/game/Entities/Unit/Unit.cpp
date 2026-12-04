@@ -22528,6 +22528,9 @@ void Unit::Kill(Unit* victim, bool durabilityLoss, SpellInfo const* spellProto)
             victim->ToPlayer()->UpdateAchievementCriteria(CRITERIA_TYPE_KILLED_BY_PLAYER, 1, ToPlayer()->GetTeam());
     }
 
+    if (Creature* killedCreature = victim->ToCreature())
+        sScriptMgr->OnCreatureDeath(killedCreature, this);
+
     // Hook for OnPVPKill Event
     if (Player* killerPlr = ToPlayer())
     {

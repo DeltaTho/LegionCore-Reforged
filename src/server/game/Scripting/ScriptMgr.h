@@ -141,6 +141,12 @@ class TC_GAME_API WorldScript : public ScriptObject
 
         // Called when the world is actually shut down.
         virtual void OnShutdown() { }
+
+        // Called in the map's thread after an instance boss changed its state (state: EncounterState).
+        virtual void OnBossStateChange(InstanceMap* /*map*/, uint32 /*bossId*/, uint32 /*state*/) { }
+
+        // Called in the map's thread when any creature dies (killer may be the creature itself).
+        virtual void OnCreatureDeath(Creature* /*creature*/, Unit* /*killer*/) { }
 };
 
 class TC_GAME_API FormulaScript : public ScriptObject
@@ -880,6 +886,8 @@ class TC_GAME_API ScriptMgr
         void OnShutdownCancel();
         void OnStartup();
         void OnShutdown();
+        void OnBossStateChange(InstanceMap* map, uint32 bossId, uint32 state);
+        void OnCreatureDeath(Creature* creature, Unit* killer);
         void OnWorldUpdate(uint32 diff);
 
         /* FormulaScript */

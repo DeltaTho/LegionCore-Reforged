@@ -85,7 +85,7 @@ void WorldPackets::LFG::ShortageReward::Initialize(::Quest const* quest /*= null
     Mask = 0;
     if (player)
     {
-        if (player->getLevel() < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+        if (player->getLevel() < player->GetLevelCap())
             RewardXP = player->GetQuestXPReward(quest);
         else
             RewardMoney = player->GetQuestMoneyReward(quest);

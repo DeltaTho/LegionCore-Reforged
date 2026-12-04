@@ -2038,6 +2038,16 @@ void ScriptMgr::OnShutdown()
     FOREACH_SCRIPT(WorldScript)->OnShutdown();
 }
 
+void ScriptMgr::OnBossStateChange(InstanceMap* map, uint32 bossId, uint32 state)
+{
+    FOREACH_SCRIPT(WorldScript)->OnBossStateChange(map, bossId, state);
+}
+
+void ScriptMgr::OnCreatureDeath(Creature* creature, Unit* killer)
+{
+    FOREACH_SCRIPT(WorldScript)->OnCreatureDeath(creature, killer);
+}
+
 void ScriptMgr::OnWorldUpdate(uint32 diff)
 {
     FOREACH_SCRIPT(WorldScript)->OnUpdate(diff);

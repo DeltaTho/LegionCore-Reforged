@@ -1595,6 +1595,10 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
 
         void GiveXP(uint32 xp, Unit* victim, float groupRate = 1.0f);
         void SetXP(uint32 xp);
+        // The level up to which the player gains experience; at it quests pay their max-level money instead, as at
+        // MaxPlayerLevel (retail: trial and expansion-less accounts). A cap of 0 means MaxPlayerLevel. Set by modules.
+        uint8 GetLevelCap() const;
+        void SetLevelCap(uint8 cap);
         void GiveGatheringXP(uint32 xpLevel);
         void GiveLevel(uint8 level);
 
@@ -3804,6 +3808,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
 
         uint32 _lastTargetedGO;
         float m_PersonnalXpRate;
+        uint8 m_levelCap = 0;                               // GetLevelCap; 0: MaxPlayerLevel
 
         uint32 m_knockBackTimer;
 
