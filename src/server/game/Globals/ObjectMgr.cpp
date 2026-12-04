@@ -5707,6 +5707,12 @@ uint32 ObjectMgr::GetXPForLevel(uint8 level) const
     return 0;
 }
 
+void ObjectMgr::SetXPForLevel(uint8 level, uint32 xp)
+{
+    if (level && xp && level < _playerXPperLevel.size())
+        _playerXPperLevel[level] = xp;
+}
+
 int32 ObjectMgr::GetFishingBaseSkillLevel(uint32 entry) const
 {
     FishingBaseSkillContainer::const_iterator itr = _fishingBaseForAreaStore.find(entry);

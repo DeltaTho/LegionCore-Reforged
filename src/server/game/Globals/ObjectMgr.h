@@ -695,6 +695,9 @@ class TC_GAME_API ObjectMgr
         std::string GeneratePetName(uint32 entry);
         uint32 GetBaseXP(uint8 level);
         uint32 GetXPForLevel(uint8 level) const;
+        // Replaces the experience needed to go from level to level + 1 (for modules with another leveling curve).
+        // Call it from the world thread. Players already in the world keep their next-level value until InitStatsForLevel.
+        void SetXPForLevel(uint8 level, uint32 xp);
 
         int32 GetFishingBaseSkillLevel(uint32 entry) const;
 
