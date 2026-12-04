@@ -788,7 +788,7 @@ PlayerStart.AllReputation = 0
 #        Default: 0 - (Disabled)
 #                 1 - (Enabled)
 
-DungeonFinder.DebugJoin = 1
+DungeonFinder.DebugJoin = 0
 
 #
 #    Bpay.Enabled
@@ -904,7 +904,7 @@ Player.ControlGuardianPets = 1
 #        Default: 0 - (Disabled, blizzlike limit of 2)
 #                 1 - (Enabled, unlimited)
 
-Player.UnlimitedLegionLegendaries = 1
+Player.UnlimitedLegionLegendaries = 0
 
 #
 #    DisableRestart
@@ -949,7 +949,7 @@ WeeklyReset.Hour = 19
 #        Default: 0 - (Disabled, level required)
 #                 1 - (Enabled, any level accepted)
 
-Instance.IgnoreLevel = 1
+Instance.IgnoreLevel = 0
 
 #
 #    Instance.IgnoreRaid
@@ -957,7 +957,7 @@ Instance.IgnoreLevel = 1
 #        Default: 0 - (Disabled, raid group required)
 #                 1 - (Enabled, solo entry possible)
 
-Instance.IgnoreRaid = 1
+Instance.IgnoreRaid = 0
 
 #
 #    Quests.LowLevelHideDiff
@@ -1017,7 +1017,7 @@ MaxPrimaryTradeSkill = 2
 #        Range: 0-4
 #        Default: 4
 
-MinPetitionSigns = 0
+MinPetitionSigns = 4
 
 #
 #    MailDeliveryDelay
@@ -1530,10 +1530,10 @@ Rate.Drop.Item.ReferencedAmount = 1
 #        Experience multipliers: kills, quests, exploration, gathering.
 #        Default: 1
 
-Rate.XP.Kill      = 3
-Rate.XP.Quest     = 3
-Rate.XP.Explore   = 3
-Rate.XP.Gathering = 3
+Rate.XP.Kill      = 1
+Rate.XP.Quest     = 1
+Rate.XP.Explore   = 1
+Rate.XP.Gathering = 1
 
 #
 #    Rate.RepairCost
@@ -1715,35 +1715,35 @@ DurabilityLoss.InPvP = 0
 #        Durability loss percentage on each death.
 #        Default: 10
 
-DurabilityLoss.OnDeath = 0
+DurabilityLoss.OnDeath = 10
 
 #
 #    DurabilityLossChance.Damage
 #        Chance to lose durability on an equipped item when taking damage.
 #        Default: 0.5 - (100/0.5 = every 200 damage, 1 item loses durability)
 
-DurabilityLossChance.Damage = 0.0000001
+DurabilityLossChance.Damage = 0.5
 
 #
 #    DurabilityLossChance.Absorb
 #        Chance to lose durability on an armor piece when absorbing damage.
 #        Default: 0.5 - (100/0.5 = every 200 damage absorbed)
 
-DurabilityLossChance.Absorb = 0.0000001
+DurabilityLossChance.Absorb = 0.5
 
 #
 #    DurabilityLossChance.Parry
 #        Chance to lose durability on the main weapon when parrying an attack.
 #        Default: 0.05 - (100/0.05 = every 2000 damage parried)
 
-DurabilityLossChance.Parry = 0.0000001
+DurabilityLossChance.Parry = 0.05
 
 #
 #    DurabilityLossChance.Block
 #        Chance to lose durability on the shield when blocking an attack.
 #        Default: 0.05 - (100/0.05 = every 2000 damage blocked)
 
-DurabilityLossChance.Block = 0.0000001
+DurabilityLossChance.Block = 0.05
 
 #
 #    Death.SicknessLevel
@@ -1764,7 +1764,7 @@ Death.SicknessLevel = 11
 #        Default: 1 - (Enabled, blizzlike behavior)
 #                 0 - (Disabled, constant delay)
 
-Death.CorpseReclaimDelay.PvP = 0
+Death.CorpseReclaimDelay.PvP = 1
 Death.CorpseReclaimDelay.PvE = 0
 
 #
