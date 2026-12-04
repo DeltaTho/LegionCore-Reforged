@@ -2649,6 +2649,12 @@ bool Creature::canStartAttack(Unit const* who, bool force) const
         if (!_IsTargetAcceptable(who))
             return false;
 
+        // _IsTargetAcceptable also takes a neutral unit fighting a friend (one demon helps another against a demon hunter
+        // NPC), but a creature not hostile to a player's side does not join against it on sight: a hunter's pet on one
+        // Mottled Boar drew every boar nearby. Guards still defend their neutral town (Booty Bay).
+        if (!IsHostileTo(who) && !isGuard() && who->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return false;
+
         if (who->isInCombat() && IsWithinDist(who, ATTACK_DISTANCE))
             if (Unit* victim = who->getAttackerForHelper())
                 if (IsWithinDistInMap(victim, sWorld->getFloatConfig(CONFIG_CREATURE_FAMILY_ASSISTANCE_RADIUS)))
