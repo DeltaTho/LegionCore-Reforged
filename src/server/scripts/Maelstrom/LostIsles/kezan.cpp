@@ -1061,6 +1061,14 @@ namespace KezanHotRod
                     _bagErrorTimer = LOOTER_BAG_ERROR_INTERVAL;
                 }
             }
+            else if (player->GetVehicleBase() && player->GetVehicleBase()->GetEntry() == NPC_HOT_ROD)
+            {
+                // user decision (2026-12-05): the Hot Rod keeps running looters over once the loot is no longer needed
+                // (quest done, never taken, or all 12 carried); no item, no corpse loot or XP, as above
+                me->SetLootRecipient(nullptr);
+                me->Kill(me, false);
+                return;
+            }
 
             // only pushed aside
             Unit* vehicle = player->GetVehicleBase();
