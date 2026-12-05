@@ -10,9 +10,10 @@
 -- Ours: which point starts which line (the BroadcastText order laid on the route: point 5 "guys back home", 7 over the Crossroads,
 -- 8 the stall, 9 the dive, 10 "not part of the travel plan", 11 the climb into the detour, 12 the green button, then "Nothing's
 -- working!" and "crash landing" 6 s apart on the 20 s dive, 13 the crash); the first three lines keep Legion's 10 / 30 / 60 s.
--- Ours: a rider who leaves the rocket while 29094 is still incomplete (the leave button of seat 9759, or a logout) gets
+-- Ours: a rider who leaves the rocket while 29094 is still incomplete (the leave button of seat 9759) gets
 -- People-Ported's 10 s Safe Fall (66002; cast by the rocket, its teleport effect does nothing for this caster:
--- spell_nb_people_ported). At the crash the quest is complete before the rocket despawns, so nothing is cast there.
+-- spell_nb_people_ported). At the crash the quest is complete before the rocket despawns, so nothing is cast there. At a
+-- logout the passenger is removed during map cleanup, where no aura can be applied: the login set-down below covers it.
 -- A logout on the rocket sets the player down at the launch on login (player_nb_silver_bullet, zone_northern_barrens_s11.cpp).
 -- Kept from Legion: the countdown, the route, the seats (Gyrotilt in seat 1 as accessory, the player in seat 0), the credit to
 -- players within 3 yd at point 13 (MoP's "credit the summoner" does not translate: in Legion the summoner is the parked rocket
