@@ -1,11 +1,13 @@
 -- Northern Barrens, Verog the Dervish (851): only Wyneth's death calls Verog. She calls out for her mate, Verog yells
--- "I am summoned! Intruders, come to my tent and face your death!", charges and attacks her killer, and goes away 2 minutes
+-- "I am summoned! Intruders, come to my tent and face your death!", charges and attacks her killer (a killer beyond leash
+-- range of his summon spot makes him evade), and goes away 2 minutes
 -- after his fight ends (or 2 minutes after his death, to leave time to loot his head). A second Verog is not called while
 -- the first one is still alive near Wyneth.
 -- Sourced: killing other Kolkar no longer summons Verog since Cataclysm (Wowhead comment 2010-11-24 [+3]); Wyneth's emote
 -- BroadcastText 35124; Verog's yell BroadcastText 1079 and his Rushing Charge on aggro (both TDBs). Ours: the 2-minute
--- lifetime (as the MoP fix), attacking the killer, the one-Verog guard (80 yd).
--- Removes Legion's 3% / 10% "I am slain! Summon Verog!" death summons of Kolkar Pack Runner 3274 (ids 1-2), Kolkar
+-- lifetime (as the MoP fix), attacking the killer, the one-Verog guard (80 yd), and removing the Kolkar death summons
+-- against both TDBs (they keep the Vanilla rows: 3274 3%, 3397 20%), on the strength of the 2010-11-24 comment.
+-- Removes Legion's 20% / 10% "I am slain! Summon Verog!" death summons of Kolkar Pack Runner 3274 (ids 1-2), Kolkar
 -- Bloodcharger 3397 (ids 2-3) and the orphan death line of Kolkar Marauder 3275 (id 1 link 2, which linked to its Tetanus
 -- row), and their group-0 texts (BroadcastText 1017), which no other row speaks.
 
