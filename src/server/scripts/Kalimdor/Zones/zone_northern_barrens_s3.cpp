@@ -26,8 +26,8 @@
  *
  * One mechanism for the three (npc_nb_brutusk_ride_base): the ride waits for its player on board, drives a route point by point
  * (each leg its own MovePoint with path finding, a JUMP point reached by a leap), checks every 500 ms that its player is still
- * on board, credits only that player, and ends exactly once on every path: arrival, the player leaving the seat (the seat of
- * 13653 / 13712 has a leave button), death, logout, a teleport, a timeout. An early end lets the player off where Brutusk is,
+ * on board, credits that player (13628: also his group nearby, by the sourced 62890), and ends exactly once on every path:
+ * arrival, the player leaving the seat (the seat of 13653 / 13712 has a leave button), death, logout, a teleport, a timeout. An early end lets the player off where Brutusk is,
  * takes every rider and actor away and leaves the quest open: the giver starts a new ride at once.
  *
  * Research: internal notes plan.md "S3", dossiers\A-C.md rows 13628 / 13653 / 13712 and section 2 (A4 / A5);
@@ -109,6 +109,7 @@ enum Misc
 
     // Spells
     SPELL_RIDE_BRUTUSK_SUMMON       = 62885,   // the click on 33374: summons 33386, the clicker casts 62896 on it
+    SPELL_RIDE_BRUTUSK_KILL_CREDIT  = 62890,   // KILL_CREDIT2 33374 (Spell::EffectKillCredit: the target and his group nearby)
     SPELL_RIDE_BRUTUSK_II           = 63202,   // 13653: the player's ride aura
     SPELL_GORKA_RIDE_BRUTUSK        = 63209,   // 13653: Gorka's ride aura
     SPELL_GORKA_BOWSHOT             = 63262,
@@ -829,7 +830,7 @@ protected:
 // seated on a Brutusk of his own and carried out of the Mor'shan gate along the road (Legion's native path); on the way "Brutusk
 // roars as he leaps into the ambush!", two elves yell "Kill the Kodo and capture the rider!" / "Do not let it pass!" and Brutusk
 // leaps past them (sourced lines BT 33537 33521 33522; comments 2010-07-09 / 2013-07-13); at point 14 he is credited
-// ("Brutusk mounted"), at the camp he is let off and the kodo goes. Ours: the ambush beat on the native road (the two
+// ("Brutusk mounted"; 62890 credits his group members nearby too), at the camp he is let off and the kodo goes. Ours: the ambush beat on the native road (the two
 // skirmishers are private copies; Legion has no static ambushers), the leap, the speed.
 // ---------------------------------------------------------------------------------------------------------------------------
 struct npc_nb_brutusk_got_wood : public npc_nb_brutusk_ride_base
@@ -871,11 +872,19 @@ struct npc_nb_brutusk_got_wood : public npc_nb_brutusk_ride_base
         if (index == GotWoodAmbushIndex)
             Ambush();
         else if (index == GotWoodCreditIndex)
-        {
-            Player* player = GetRider();
-            if (IsRiding(player))
-                GiveRideCredit(player, QUEST_GOT_WOOD, NPC_BRUTUSK_PARKED);
-        }
+            CreditRider();
+    }
+
+    // The sourced credit: the rider casts 62890 Ride Brutusk Kill Credit on himself (7.3.5 effect 134 KILL_CREDIT2 33374,
+    // target 25; Spell::EffectKillCredit -> RewardPlayerAndGroupAtEvent: he and his group members nearby). The direct credit
+    // only fills in if the spell did not land (a no-op otherwise).
+    void CreditRider()
+    {
+        Player* player = GetRider();
+        if (!IsRiding(player) || player->GetQuestStatus(QUEST_GOT_WOOD) != QUEST_STATUS_INCOMPLETE)
+            return;
+        player->CastSpell(player, SPELL_RIDE_BRUTUSK_KILL_CREDIT, true);
+        GiveRideCredit(player, QUEST_GOT_WOOD, NPC_BRUTUSK_PARKED);
     }
 
     // The emote and the yells before the leap: two private skirmishers beside the landing spot
@@ -920,7 +929,7 @@ struct npc_nb_brutusk_got_wood : public npc_nb_brutusk_ride_base
     {
         Player* player = GetRider();
         if (IsRiding(player))
-            GiveRideCredit(player, QUEST_GOT_WOOD, NPC_BRUTUSK_PARKED);   // a ride that skipped point 14's inform (no-op otherwise)
+            CreditRider();   // a ride that skipped point 14's inform (no-op otherwise)
         ReleasePassengers();
         End(false);
         DespawnActors(0);
