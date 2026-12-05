@@ -981,6 +981,22 @@ class npc_strangle_vine : public CreatureScript
                 return;
             if (apply)
                 passenger->CastSpell(passenger, SPELL_VISUAL_VILE_CAPTURE, true);
+            else if (!me->IsAlive() && urand(0, 1))
+            {
+                // C-L2b (L2 E2): the vine was killed and this scout came too late, "about half live and thank you while
+                // the other half die" (quest_14236 comment 2010-12-10 [+18]). Ours: the even split and the 30 s corpse
+                // (the accessory is TEMPSUMMON_MANUAL_DESPAWN: without it the bodies pile up with every vine respawn).
+                // The kill waits for the next update: we are inside Vehicle::RemovePassenger here.
+                passenger->RemoveAura(SPELL_VISUAL_VILE_CAPTURE);
+                passenger->AddDelayedEvent(500, [passenger]() -> void
+                {
+                    if (!passenger->IsAlive())
+                        return;
+                    passenger->Kill(passenger);
+                    if (Creature* scout = passenger->ToCreature())
+                        scout->DespawnOrUnsummon(30000);
+                });
+            }
             else
             {
                 passenger->RemoveAura(SPELL_VISUAL_VILE_CAPTURE);
