@@ -336,8 +336,26 @@ struct npc_nb_hogtied_razormane : public SmartAI
     }
 };
 
+// WorldSession::LogoutPlayer saves the player while his Hogtied Razormane still exists, and Aura::CanBeSaved keeps auras a plain
+// TempSummon cast (isAnySummons covers guardians, pets, totems and vehicles only): "Dragging a Razormane" 65601 and the rope 65596
+// would come back at login with no razormane behind him, and CanPound would refuse every new prisoner for up to 10 minutes.
+// The razormane never survives a logout (it despawns once its owner is gone), so both auras are removed at login; an autosave
+// followed by a crash comes back the same way. (MoP: spell_custom_attribute DONT_SAVE; Legion has no such table.)
+class player_nb_dragging_razormane : public PlayerScript
+{
+public:
+    player_nb_dragging_razormane() : PlayerScript("player_nb_dragging_razormane") { }
+
+    void OnLogin(Player* player) override
+    {
+        player->RemoveAurasDueToSpell(SPELL_DRAGGING_A_RAZORMANE);
+        player->RemoveAurasDueToSpell(SPELL_HOGTIED_RAZORMANE_ROPE);
+    }
+};
+
 void AddSC_zone_northern_barrens_s8()
 {
     new npc_nb_razormane_pillager();
     RegisterCreatureAI(npc_nb_hogtied_razormane);
+    new player_nb_dragging_razormane();
 }
