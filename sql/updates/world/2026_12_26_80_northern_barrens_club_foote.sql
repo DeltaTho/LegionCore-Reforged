@@ -1,7 +1,7 @@
 -- Northern Barrens, Club Foote (14034): knocking Chief Engineer Foote out in the Broken Keel tavern, Ratchet.
 -- What the player sees: with the quest in progress, "<Club him unconscious.>" (BT 35012): you punch him, the window closes,
 -- Foote lies asleep on the floor with Zzz over him, Sashya laughs "Hahaha, very nice, <name>!" naming you, and two Theramore
--- Deck Hands appear and attack (Legion's own summons, kept). Talking to him again reads "<The Engineer slumbers fitfully on
+-- Deck Hands appear and attack (Foote summons them himself since 2026_12_26_86). Talking to him again reads "<The Engineer slumbers fitfully on
 -- the floor.>" (npc_text 14616, BT 35019) with "<Rifle through his pockets.>" (BT 35020), which gives Foote's Schematics.
 -- He gets back up (seated, as before) after 60 s.
 -- Sourced: the two options and their order (both TDBs, Legion's menu 10556 and its option conditions), the knocked-out text,

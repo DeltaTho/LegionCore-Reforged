@@ -3,7 +3,7 @@
 -- Sourced: the seven lines and their order (Wowhead 13999 comments 2010-11-24 [+30] and 2011-03-07 [+20]); broadcast texts
 -- 34921-34925 (Hargash), 34926-34928 (Sashya). Neither TDB has a script for either NPC.
 -- Ours: the delays (1-6 s), the place of the closing emote, the 35 s cooldown (a second hand-in during the scene gets none).
--- Sashya's existing rows (ids 0-1, list 3465100, text group 0) belong to Club Foote (14034) and stay; this file uses id 10,
+-- Sashya's existing rows (ids 0-1, list 3465100, text group 0) belonged to Club Foote (14034) and are removed by 2026_12_26_86; this file uses id 10,
 -- list 3465110 and text groups 10-12 to keep clear of them. Hargash keeps his template; he speaks as the talk target of
 -- Sashya's list, so $C / $r are the player who handed in.
 

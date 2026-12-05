@@ -18,7 +18,7 @@
 --   * the delivery credit goes to the kodo's seated players (CALL_KILLEDMONSTER on the vehicle itself credits each seated player,
 --     SmartScript.cpp), then the native eject; the core removes the summoner's guardian kodo 200 ms after he leaves the seat, and
 --     FORCE_DESPAWN 5 s (the delay Legion's own Chief Caravan Kodo 52209 uses at the same point of ride 3) is only the backstop;
---   * when its rider leaves the seat before the Rampart (death, logout, or the leave button: seat 5106 has CAN_ENTER_OR_EXIT) the
+--   * when its rider leaves the seat before the Rampart (death or logout; no caravan seat can be left at will, VehicleHandler.cpp) the
 --     kodo stops and cannot be boarded; the summoner's kodo is removed by the core 200 ms later, another rider's fades in 20 s;
 --   * the kodo takes no damage (ours: the rider can still be hurt by the Burning Blade wind riders, MoP test sheet Q22).
 -- Overwrites Legion's smart_scripts 52314 id 10 (target OWNER_OR_SUMMONER -> the kodo itself, i.e. its riders) and id 12 (CAST
