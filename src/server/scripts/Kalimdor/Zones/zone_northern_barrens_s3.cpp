@@ -637,9 +637,10 @@ struct npc_nb_brutusk_ride_base : public ScriptedAI
         ClearUnselectable(player);
 
         // Leaving the seat before the ride's own end (the leave button, death, logout, a teleport) ends it (ours: no trap if the
-        // ride stalls; the giver starts a new one)
+        // ride stalls; the giver starts a new one). Vehicle::RemovePassenger calls this hook before Unit::_ExitVehicle clears
+        // the player's vehicle: End must not call ExitVehicle on him again from inside it.
         if (!_ended && !_releasing)
-            End(true);
+            End(true, true);
     }
 
     void ClearUnselectable(Player* player)
@@ -652,7 +653,8 @@ struct npc_nb_brutusk_ride_base : public ScriptedAI
     }
 
     // Ends the ride once. abort: the player is let off where Brutusk is, the riders and actors go at once, the quest stays open.
-    void End(bool abort)
+    // playerLeaving: called from PassengerBoarded(false), the player is already on his way off the seat.
+    void End(bool abort, bool playerLeaving = false)
     {
         if (_ended)
             return;
@@ -668,7 +670,7 @@ struct npc_nb_brutusk_ride_base : public ScriptedAI
         Player* player = GetRider();
         if (player)
         {
-            if (IsRiding(player))
+            if (!playerLeaving && IsRiding(player))
                 player->ExitVehicle();
             ClearUnselectable(player);
         }
