@@ -11,7 +11,9 @@
 -- "heads ta roll" showed in every state).
 -- Removes Legion's smart_scripts 3467 id 0 (close gossip on "Never", so no reply showed); overwrites creature_text 3467/0
 -- (BT 0, emote 0, no sound, a backtick for the apostrophe) and option 1's text and BT 0. Keeps Legion's ids 1-4 (the freed
--- line, kill credit 34769, event credit 14046, close), the options' QUESTTAKEN 14046 conditions and the frFR text row.
+-- line, kill credit 34769, event credit 14046, close) and the options' QUESTTAKEN 14046 conditions. The frFR rows are in
+-- the locale tables, keyed apart and untouched here: creature_text_locale 3467/0/0 (the freed line) and
+-- gossip_menu_option_locale 10567/0-1 (the option texts; option 1's frFR text stays as Legion had it).
 
 -- "Never" opens the reply
 UPDATE `gossip_menu_option` SET `ActionMenuID` = 10568 WHERE `MenuID` = 10567 AND `OptionID` = 0;
