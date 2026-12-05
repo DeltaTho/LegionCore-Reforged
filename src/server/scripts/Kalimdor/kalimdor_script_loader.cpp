@@ -166,6 +166,7 @@ void AddSC_feralas();
 void AddSC_moonglade();
 void AddSC_mulgore();
 void AddSC_northern_barrens_s9();
+void AddSC_northern_barrens_s10();
 void AddSC_orgrimmar();
 void AddSC_silithus();
 void AddSC_stonetalon_mountains();
@@ -353,6 +354,7 @@ void AddKalimdorScripts()
     AddSC_moonglade();
     AddSC_mulgore();
     AddSC_northern_barrens_s9();
+    AddSC_northern_barrens_s10();
     AddSC_orgrimmar();
     AddSC_silithus();
     AddSC_stonetalon_mountains();
