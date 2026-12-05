@@ -3822,6 +3822,13 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->Effects[EFFECT_1]->TargetA = TARGET_UNIT_TARGET_ENEMY;
     });
 
+    // Face Smash (Northern Barrens caravans): TARGET_UNIT_NEARBY_ENTRY with range 0 never finds a target;
+    // spell_nb_face_smash picks the raider itself
+    ApplySpellFix({96792}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0]->TargetA = TARGET_UNIT_CASTER;
+    });
+
     ApplySpellFix({178153}, [](SpellInfo* spellInfo)
     {
         spellInfo->Effects[EFFECT_1]->MiscValue = 5;

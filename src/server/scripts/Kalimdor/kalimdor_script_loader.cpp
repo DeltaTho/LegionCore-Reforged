@@ -157,6 +157,7 @@ void AddSC_durotar();
 void AddSC_durotar_events();
 void AddSC_durotar_rides();
 void AddSC_northern_barrens_s3();
+void AddSC_northern_barrens_s5();
 void AddSC_dustwallow_marsh();
 void AddSC_echo_isles();
 void AddSC_echo_isles_rides();
@@ -340,6 +341,7 @@ void AddKalimdorScripts()
     AddSC_durotar_events();
     AddSC_durotar_rides();
     AddSC_northern_barrens_s3();
+    AddSC_northern_barrens_s5();
     AddSC_dustwallow_marsh();
     AddSC_echo_isles();
     AddSC_echo_isles_rides();
