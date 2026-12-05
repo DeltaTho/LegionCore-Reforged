@@ -1,0 +1,14 @@
+-- Northern Barrens: the Theramore Commandos sneak, sprint and threaten, the Theramore Deck Hands throw and slice, and Glomp
+-- knocks players down: their SmartAI rows existed but never ran (empty AIName; plan ruling 12, owners of 891 and 14056).
+--
+-- Rows switched on, each read on Legion's SmartScript.cpp (enum_map: no row needs translation; spell_diff: all five spells
+-- have the same effects in 7.3.5 as in 5.4.8, none has a spell script):
+-- - Theramore Commando 5629 (4 spawns between Ratchet and the Merchant Coast, 891): 0 on respawn and 1 on evade cast Sneak 22766 on self
+--   (its addon aura already), 2 on aggro Sprint 66060, 3 on aggro says group 0 "$R, I'll have your head." (BT 34971; $R is
+--   the aggro target's race when that is a player, empty for a pet's pull, as on MoP). Rows 0-3 not repeatable.
+-- - Theramore Deck Hand 34707 (14 spawns on the Merchant Coast; 891's medals): 0 on aggro Throw 66076 at the attacker (a dummy: cast bar only),
+--   1 in combat Swashbuckling Slice 75361 (110 % weapon damage) on the victim every 12-16 s.
+-- - Glomp 34747 (1 spawn, area 720, 14056): 0 in combat Knockdown 5164 (2 s stun) on the victim every 15-21 s.
+-- mop_world runs the same rows (AIName SmartAI on all three), TDB 12.1.0 has AIName SmartAI on all three. All spawns are in
+-- zone 17. No row changed; only the three templates' AIName ('' -> SmartAI; no ScriptName on any).
+UPDATE `creature_template` SET `AIName` = 'SmartAI' WHERE `entry` IN (5629, 34707, 34747) AND `AIName` = '' AND `ScriptName` = '';
