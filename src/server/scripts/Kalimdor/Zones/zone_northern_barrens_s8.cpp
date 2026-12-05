@@ -24,6 +24,10 @@
 #include "SmartAI.h"
 #include "Player.h"
 #include "TemporarySummon.h"
+#include "ChatTextBuilder.h"
+#include "CreatureTextMgr.h"
+#include "CreatureTextMgrImpl.h"
+#include "Language.h"
 
 enum GroldomFarmS8
 {
@@ -184,6 +188,10 @@ public:
             {
                 fled = true;
                 me->DoFleeToGetAssistance();
+                // "%s attempts to run away in fear!" (BT 1150), as SMART_ACTION_FLEE_FOR_ASSIST with its emote parameter does:
+                // TDB 4.4.2 and 12.1 run 34503's flee with action 25 param1 1
+                Trinity::BroadcastTextBuilder builder(me, CHAT_MSG_MONSTER_EMOTE, BROADCAST_TEXT_FLEE_FOR_ASSIST);
+                CreatureTextMgr::SendChatPacket(me, builder, CHAT_MSG_MONSTER_EMOTE);
             }
         }
 
