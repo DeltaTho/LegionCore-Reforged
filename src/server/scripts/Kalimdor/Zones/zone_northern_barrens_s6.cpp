@@ -147,6 +147,31 @@ struct npc_northern_barrens_tonga_eyes : public ScriptedAI
             return;
 
         _ownerGUID = summoner->GetGUID();
+
+        // One eagle per player (W3 W6: a totem used while an eagle was out left two, and both played the scene). The newer
+        // one replaces the older, unless the older is in the middle of its scene: then the newer one goes and the scene
+        // finishes. SummonProperties 821 slot 6 does not evict an older summon itself (TempSummon::InitStats, canUnsummon).
+        // Ours: which of the two stays.
+        GuidList const eagles = *summoner->GetSummonList(me->GetEntry());   // a copy: the list changes as summons leave
+        for (ObjectGuid const& guid : eagles)
+        {
+            if (guid == me->GetGUID())
+                continue;
+            Creature* other = ObjectAccessor::GetCreature(*me, guid);
+            if (!other || other->IsDespawn())
+                continue;
+            npc_northern_barrens_tonga_eyes* otherAI = CAST_AI(npc_northern_barrens_tonga_eyes, other->AI());
+            if (!otherAI || otherAI->_ended)
+                continue;
+            if (otherAI->_inScene)
+            {
+                _ended = true;
+                me->DespawnOrUnsummon(100);   // not at once: the summoning spell still handles this creature after InitSummon
+                return;
+            }
+            otherAI->End();
+        }
+
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->GetMotionMaster()->MoveFollow(summoner, EYES_FOLLOW_DIST, float(M_PI) * 0.75f);
