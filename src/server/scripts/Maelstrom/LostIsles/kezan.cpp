@@ -202,7 +202,8 @@ namespace KezanHotRod
     // 66301's cone is 8 degrees wide (SpellTargetRestrictions ConeDegrees 8: +-4 degrees from the driver's seat, 12 yd), so a
     // car driven into a looter or citizen hit him only when he stood dead ahead of the seat. Mostly it missed: the looter,
     // hostile, turned on the car and his first hit ended the ride (66392's aura interrupt flags include TAKE_DAMAGE and
-    // DIRECT_DAMAGE, 7.3.5 DB2), so Robbing Hoods by car threw the player out instead of handing him the loot. Now whoever
+    // DIRECT_DAMAGE, 7.3.5 DB2; since 2026-12-05 SpellMgr strips those so only the car's death ends the ride), so Robbing
+    // Hoods by car threw the player out instead of handing him the loot. Now whoever
     // the car is about to touch is run over too (ours): checked every 100 ms, a body in the car's path, from just behind its
     // centre to one check's travel ahead of its front (run speed with Punch It: up to ~3 yd per check), within the two bodies'
     // reach plus 0.5 yd to either side of its heading. Same three entries as conditions 13/1/66301, only those the driver can see.
@@ -3566,6 +3567,70 @@ static void AddSC_kezan_c_k3()
 // end C-K3
 // ===========================================================================
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Waltz Right In (14123): the Keensnout Potbelly pigs (35613) in Gallywix's villa smell a player through Hobart's cap
+// only from close by. A deliberate deviation the user decided (2026-12-05): at the normal aggro radius (about 13 yd for a
+// level 3 pig and a level 5 player, Creature::GetAttackDistance) two pigs wandering 10 yd make the quest impossible.
+// SmartAI cannot do this here: a passive or defensive creature gets no MoveInLineOfSight at all
+// (shouldCallMoveInLineOfSight, GridNotifiers.cpp, needs REACT_AGGRESSIVE), so an OOC_LOS row never fires, and an
+// aggressive one also pulls at the full radius (SmartAI::MoveInLineOfSight). So the pig stays aggressive (fights back
+// when attacked, joins a pack call) and only its notice range is replaced. Only players are noticed; a pet or creature
+// walking by is ignored, a pet that attacks it is fought (no strip: a pet has no cap). Its two former SmartAI rows are
+// here: Boar Charge on aggro, and the strip of the cap from whoever it engaged.
+// ---------------------------------------------------------------------------------------------------------------------
+namespace KezanPotbelly
+{
+    enum PotbellyData
+    {
+        POTBELLY_SPELL_BOAR_CHARGE      = 3385,
+        POTBELLY_SPELL_MOOK_CAP         = 67435,    // Hobart's Ingenious Cap of Mook Foolery
+    };
+
+    // The one knob: how near (yd, IsWithinDistInMap, so plus both bounding radii) a player must come to be noticed.
+    // canStartAttack still applies the normal radius as well, so the pig never notices from farther than before.
+    float const POTBELLY_SPOT_RANGE     = 6.0f;
+
+    struct npc_kezan_keensnout_potbelly : public ScriptedAI
+    {
+        explicit npc_kezan_keensnout_potbelly(Creature* creature) : ScriptedAI(creature) { }
+
+        void MoveInLineOfSight(Unit* who) override
+        {
+            if (!who || !who->IsPlayer() || me->getVictim() || me->isInCombat())
+                return;
+
+            // canStartAttack: hostility, GM and flags, the Z gap, the normal aggro radius and line of sight
+            if (!me->IsWithinDistInMap(who, POTBELLY_SPOT_RANGE) || !me->canStartAttack(who, false))
+                return;
+
+            AttackStart(who);
+        }
+
+        void EnterCombat(Unit* who) override
+        {
+            DoCast(me, POTBELLY_SPELL_BOAR_CHARGE);     // as the SmartAI row did: on self, once per fight
+
+            // the mooks (reaction forced to neutral by the cap) turn hostile; spell_area gives the cap back later
+            if (who)
+                who->RemoveAurasDueToSpell(POTBELLY_SPELL_MOOK_CAP);
+        }
+
+        void UpdateAI(uint32 /*diff*/) override
+        {
+            if (!UpdateVictim())
+                return;
+
+            DoMeleeAttackIfReady();
+        }
+    };
+} // namespace KezanPotbelly
+
+static void AddSC_kezan_potbelly()
+{
+    using namespace KezanPotbelly;
+    RegisterCreatureAI(npc_kezan_keensnout_potbelly);
+}
+
 void AddSC_kezan()
 {
     new npc_defiant_troll;
@@ -3594,4 +3659,5 @@ void AddSC_kezan()
     new KezanBoulders::npc_kezan_bazillion_boulder_caster();
     new KezanBoulders::player_kezan_bazillion_boulders();
     AddSC_kezan_c_k3();
+    AddSC_kezan_potbelly();
 }
