@@ -92,7 +92,7 @@ static constexpr uint32 AmbushOutOfCombatDespawnMs = 15 * IN_MILLISECONDS;
 // where the treasure is, but never promised ye could keep it!" and both attack the digger. Running off, they give up after a
 // while and vanish. The chest opens as before.
 // Legion before: the chest's SmartAI summoned both copies on GOSSIP_HELLO with NOT_REPEATABLE, which a gameobject never resets
-// (SmartGameObjectAI::Reset is not called), so the ambush came once per server start for whoever clicked first, quest or not,
+// (SmartGameObjectAI::Reset is not called), so the ambush came once per grid load (a reload rebuilds the AI) for whoever clicked first, quest or not,
 // on the click before the "Digging" cast; the copies attacked any player within 30 yd for five minutes.
 // Now: sprung when the chest is opened (Spell::SendLoot -> GossipHello with isUse true; the click's CMSG_GAMEOBJ_REPORT_USE
 // calls it with isUse false), only for a digger with 14050 in progress, one ambush per digger at a time (a second digger gets
