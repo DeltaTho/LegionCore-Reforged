@@ -1,0 +1,16 @@
+-- Northern Barrens: the Southsea Cutthroats, Rear Admiral Hartley and the Rageroar crew fight with their retail abilities.
+-- Their SmartAI rows existed but never ran (AIName '', no ScriptName; dormant SmartAI, plan ruling 12). The rows are
+-- identical to TDB 12.1 and 4.4.2 (which run them as SmartAI); Legion's generic AI instead cast the creature_template_spell
+-- list on its own timers (Enrage at any health, Focused Strike 82615 cast alone although Focused Strikes 82616 triggers it).
+--   3383 Southsea Cutthroat (20): Poison 744 within 5 yd every 25-28 s (not while poisoned), Swashbuckling Slice 75361
+--        every 14-16 s.
+--   34733 Rear Admiral Hartley (1): Swashbuckling Slice every 12-16 s; at 30% Enrage 8599 and "%s becomes enraged!" (once).
+--   38658 Rageroar Grunt (46: 5 in zone 17, 41 in Southern Barrens 4709): Sunder Armor 11971 within 5 yd every 12-14.5 s; Blood Fury 82836 at 30% (once).
+--   38659 Rageroar Lieutenant (11: 1 in zone 17, 10 in 4709): Battle Shout 32064 on aggro; at 30% Enrage and "%s becomes enraged!" (once).
+--   38661 Rageroar Sea Dog (17: 8 in zone 17, 6 after S10 a30f6d1f, 9 in 4709): Focused Strikes 82616 every 12-20 s.
+-- 7.3.5 spells (spell_diff, area 17): none missing or area-limited; 744 / 32064 / 82836 have other values than 5.4.8, the
+-- effects are the same. Texts: Legion's own creature_text 34733 / 38659 group 0 (BT 10677). No locale rows needed.
+-- Most Rageroar spawns are in Southern Barrens: the switch reaches them too (same template, same TDB rows); the
+-- Southern Barrens port should count these three as already switched on.
+-- No guid SmartAI on any spawn (checked). Removes or overwrites no smart_scripts row; changes only the five AINames.
+UPDATE `creature_template` SET `AIName` = 'SmartAI' WHERE `entry` IN (3383, 34733, 38658, 38659, 38661) AND `ScriptName` = '';
