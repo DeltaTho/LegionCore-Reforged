@@ -1217,6 +1217,9 @@ public:
                 return;
 
              PlayerOn = true;
+             // F-B (walk WE W2): point 6 is the last waypoint, and the escort's end-of-line branch despawned the gyrochoppa on
+             // the next update (DespawnAtEnd, ScriptedEscortAI.cpp:249-288), before the explosion's 1 s below; it ends there.
+             SetDespawnAtEnd(false);
              Start(false, true, who->GetGUID());
              who->ToPlayer()->PlayDistanceSound(16422, who->ToPlayer());
         }
@@ -1237,7 +1240,8 @@ public:
                     // Force Cast from Gyrochoppa" makes the player cast 66127 "Up, Up & Away!: Kill Credit + Explosion"; cast by
                     // the gyrochoppa on itself the spell shows its explosion and its KILL_CREDIT effect (target: the caster, a
                     // creature) gives nobody 50046 (Spell::EffectKillCredit takes players only). Ours: who casts it. Before, the
-                    // gyrochoppa hovered over the deck until the player was out of the escort's range.
+                    // gyrochoppa vanished one update after the player's drop (the escort's end of line); it now stays for the
+                    // explosion and goes 1 s later (SetDespawnAtEnd(false) at boarding).
                     SetEscortPaused(true);
                     me->CastSpell(me, SPELL_UP_UP_AWAY_KILL_CREDIT, true);
                     me->DespawnOrUnsummon(1000);
