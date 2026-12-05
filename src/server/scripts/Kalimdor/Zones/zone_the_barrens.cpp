@@ -181,9 +181,23 @@ public:
     {
         if (quest->GetQuestId() == QUEST_ESCAPE)
         {
+            npc_escortAI* pEscortAI = CAST_AI(npc_wizzlecrank_shredder::npc_wizzlecrank_shredderAI, creature->AI());
+            if (!pEscortAI || pEscortAI->HasEscortState(STATE_ESCORT_ESCORTING))
+                return true;
+
+            // The quest goes with the escort, so npc_escortAI::JustDied fails 863 for the escorting player (and his group)
+            // when the shredder is destroyed on the way; without it the quest stayed open with nothing left to escort.
+            // Start refuses a creature in combat: then the shredder keeps its own faction and its quest flag (the player
+            // abandons and takes 863 again) instead of standing as faction 637 with no escort.
             creature->setFaction(FACTION_RATCHET);
-            if (npc_escortAI* pEscortAI = CAST_AI(npc_wizzlecrank_shredder::npc_wizzlecrank_shredderAI, creature->AI()))
-                pEscortAI->Start(true, false, player->GetGUID());
+            pEscortAI->Start(true, false, player->GetGUID(), quest);
+            if (!pEscortAI->HasEscortState(STATE_ESCORT_ESCORTING))
+            {
+                creature->RestoreFaction();
+                return true;
+            }
+
+            DoScriptText(SAY_START, creature, player);    // both TDBs (actionlist 343900): line 0 when 863 is accepted
         }
         return true;
     }
