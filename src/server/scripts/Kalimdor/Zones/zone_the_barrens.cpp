@@ -31,6 +31,8 @@ EndContentData */
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "ScriptedEscortAI.h"
+#include "Group.h"
+#include "Player.h"
 
 /*#####
 ## npc_wizzlecrank_shredder
@@ -65,11 +67,64 @@ public:
             IsPostEvent = false;
             PostEventTimer = 1000;
             PostEventCount = 0;
+            FarCheckTimer = 1000;
         }
 
         bool IsPostEvent;
         uint32 PostEventTimer;
         uint32 PostEventCount;
+        uint32 FarCheckTimer;
+
+        // The escort's own far check (npc_escortAI::UpdateAI, DespawnAtFar) despawns the shredder without failing 863, so a
+        // player who ran off kept an open quest with nothing to escort. OnQuestAccept turns that check off and this one does
+        // the same test (escorter or a group member on the map within GetMaxPlayerDistance, once a second, not in combat or
+        // returning) and fails 863 for those who still have it incomplete before the same despawn, as JustDied does on death.
+        bool IsEscorterInRange()
+        {
+            Player* player = GetPlayerForEscort();
+            if (!player)
+                return false;
+
+            if (Group* group = player->GetGroup())
+            {
+                bool inRange = false;
+                group->ForEachMemberInMap(me->GetMap(), [this, &inRange](Player* member)
+                {
+                    if (me->IsWithinDistInMap(member, GetMaxPlayerDistance()))
+                        inRange = true;
+                });
+                return inRange;
+            }
+
+            return me->IsWithinDistInMap(player, GetMaxPlayerDistance());
+        }
+
+        void FailEscapeForEscorters()
+        {
+            Player* player = GetPlayerForEscort();    // logged out: his quest stays open (abandon), as before
+            if (!player)
+                return;
+
+            auto failQuest = [](Player* member)
+            {
+                if (member->GetQuestStatus(QUEST_ESCAPE) == QUEST_STATUS_INCOMPLETE)
+                    member->FailQuest(QUEST_ESCAPE);
+            };
+
+            if (Group* group = player->GetGroup())
+            {
+                // members on other maps belong to other threads
+                for (Group::MemberSlot const& slot : group->GetMemberSlots())
+                {
+                    if (Player* member = ObjectAccessor::GetPlayer(*me, slot.Guid))
+                        failQuest(member);
+                    else
+                        ObjectAccessor::PostToPlayer(slot.Guid, failQuest);
+                }
+            }
+            else
+                failQuest(player);
+        }
 
         void Reset()
         {
@@ -137,6 +192,23 @@ public:
 
         void UpdateEscortAI(const uint32 Diff)
         {
+            if (HasEscortState(STATE_ESCORT_ESCORTING) && !HasEscortState(STATE_ESCORT_RETURNING) && !me->getVictim())
+            {
+                if (FarCheckTimer <= Diff)
+                {
+                    FarCheckTimer = 1000;
+                    if (!IsEscorterInRange())
+                    {
+                        TC_LOG_DEBUG("scripts", "npc_wizzlecrank_shredder: escorter out of range, 863 failed, shredder despawned");
+                        FailEscapeForEscorters();
+                        me->DespawnOrUnsummon();
+                        return;
+                    }
+                }
+                else
+                    FarCheckTimer -= Diff;
+            }
+
             if (!UpdateVictim())
             {
                 if (IsPostEvent)
@@ -196,6 +268,7 @@ public:
                 creature->RestoreFaction();
                 return true;
             }
+            pEscortAI->SetDespawnAtFar(false);    // the shredder's own far check fails 863 first (UpdateEscortAI)
 
             DoScriptText(SAY_START, creature, player);    // both TDBs (actionlist 343900): line 0 when 863 is accepted
         }
