@@ -2876,22 +2876,29 @@ public:
                 return;
 
             me->setActive(true);
-            Start(false, false);
-            if (me->GetPositionY() < 2285.0f)
+
+            // F-B (smoke run1 Z1): Reset also runs while the patrol is already on or a fight is (a second Reset on the
+            // respawn / AI-init paths), and Start then refused and logged ("Start while in combat" / "while already
+            // escorting": 2000+ Server.log lines in one evening) while the SetNextWaypoint below still moved the walker to a
+            // random point of its route (setPosition = true: a jump). Start and place the patrol only when it is idle.
+            if (!me->getVictim() && !HasEscortState(STATE_ESCORT_ESCORTING))
             {
-                switch(me->GetGUID().GetCounter()%3)
+                Start(false, false);
+                if (me->GetPositionY() < 2285.0f)
                 {
-                    case 0:
-                        SetNextWaypoint(urand(0, 15), true, false);
-                        break;
-                    case 1:
-                        SetNextWaypoint(urand(26, 41), true, false);
-                        break;
-                    default:
-                        SetNextWaypoint(urand(51, 66), true, false);
-                        break;
+                    switch(me->GetGUID().GetCounter()%3)
+                    {
+                        case 0:
+                            SetNextWaypoint(urand(0, 15), true, false);
+                            break;
+                        case 1:
+                            SetNextWaypoint(urand(26, 41), true, false);
+                            break;
+                        default:
+                            SetNextWaypoint(urand(51, 66), true, false);
+                            break;
+                    }
                 }
-                
             }
             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
             events.ScheduleEvent(EVENT_GENERIC_1, urand(20000, 40000));
