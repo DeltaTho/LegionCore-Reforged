@@ -1625,6 +1625,35 @@ struct npc_nb_gorka : public ScriptedAI
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// 62772 Summon Gorat's Spirit (item 45023 Imbued Blood of Gorat, 13621 Gorat's Vengeance) - one spirit per player at a time.
+// Replaces Legion's condition 17/0/62772 (no 33304 within 100 yd), which also saw the personal spirit of another player and so
+// refused a second player's cast while someone else's event played (walk W1, Minor). The spirit is a personal summon
+// (SummonProperties 719), so only its own summoner counts now.
+// ---------------------------------------------------------------------------------------------------------------------------
+enum GoratsSpirit
+{
+    NPC_SPIRIT_OF_GORAT             = 33304,
+};
+
+class spell_nb_summon_gorats_spirit : public SpellScript
+{
+    PrepareSpellScript(spell_nb_summon_gorats_spirit);
+
+    SpellCastResult CheckOwnSpirit()
+    {
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        if (player && HasOwnSummon(player, NPC_SPIRIT_OF_GORAT, 100.0f))
+            return SPELL_FAILED_ALREADY_HAVE_SUMMON;
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_nb_summon_gorats_spirit::CheckOwnSpirit);
+    }
+};
+
 void AddSC_northern_barrens_s3()
 {
     RegisterCreatureAI(npc_nb_morshan_actor);
@@ -1634,4 +1663,5 @@ void AddSC_northern_barrens_s3()
     RegisterCreatureAI(npc_nb_brutusk_rescue);
     RegisterCreatureAI(npc_nb_kadrak);
     RegisterCreatureAI(npc_nb_gorka);
+    RegisterSpellScript(spell_nb_summon_gorats_spirit);
 }
