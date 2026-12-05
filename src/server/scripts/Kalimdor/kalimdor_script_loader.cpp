@@ -176,6 +176,7 @@ void AddSC_teldrassil();
 void AddSC_the_barrens();
 void AddSC_northern_barrens_s6();
 void AddSC_zone_northern_barrens_s8();
+void AddSC_northern_barrens_s11();
 void AddSC_thousand_needles();
 void AddSC_thunder_bluff();
 void AddSC_ungoro_crater();
@@ -364,6 +365,7 @@ void AddKalimdorScripts()
     AddSC_the_barrens();
     AddSC_northern_barrens_s6();
     AddSC_zone_northern_barrens_s8();
+    AddSC_northern_barrens_s11();
     AddSC_thousand_needles();
     AddSC_thunder_bluff();
     AddSC_ungoro_crater();
