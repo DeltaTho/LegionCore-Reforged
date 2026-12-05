@@ -51,6 +51,7 @@ enum NorthernBarrensFaceSmash
 
     NPC_BURNING_BLADE_RAIDER        = 34594,   // ride 2 (13975), Brown Wolf 6654 aura mount
     NPC_BURNING_BLADE_ATTACKER      = 52338,   // ride 4 (29111)
+    NPC_BURNING_BLADE_WOLF_RIDER    = 345940,  // ride 4 (29111), Legion's hidden wolf riders on route 52314, 6654 aura mount
     NPC_BURNING_BLADE_WINDRIDER     = 52386,   // ride 4 (29111), template mount
 };
 
@@ -87,7 +88,7 @@ class spell_nb_face_smash : public SpellScript
 
         Creature* best = nullptr;
         float bestDist = FACE_SMASH_REACH + 1.0f;
-        for (uint32 entry : { NPC_BURNING_BLADE_RAIDER, NPC_BURNING_BLADE_ATTACKER, NPC_BURNING_BLADE_WINDRIDER })
+        for (uint32 entry : { NPC_BURNING_BLADE_RAIDER, NPC_BURNING_BLADE_ATTACKER, NPC_BURNING_BLADE_WOLF_RIDER, NPC_BURNING_BLADE_WINDRIDER })
         {
             std::list<Creature*> candidates;
             attacker->GetCreatureListWithEntryInGrid(candidates, entry, FACE_SMASH_REACH);
