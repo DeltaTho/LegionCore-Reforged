@@ -209,7 +209,7 @@ private:
 // the crew and Tony leave 30 s after the credit, a 25 s failsafe puts Tony at the cabin should his walk be interrupted.
 // Factions (7.3.5 FactionTemplate): Tony's copy and his crew 106 (friendly to the Horde, hostile to the Alliance, to 230 and to
 // 14), Alicia 7 until the fight, then 14 (Legion's own rows set 14). The deck's Cutthroats and Privateers (230) fight the crew;
-// the Cannoneers (190) stay out of it (MoP turned them to 230 for the event; not done here).
+// the Cannoneers fight them too since their template has the TDBs' 230 (S12; MoP turned them to 230 for the event alone).
 // The static giver on Fray Island (guid 87440) runs the same script and keeps the plain behaviour: only a summoned copy
 // (IsSummon) plays the event.
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -279,7 +279,9 @@ static Position const MutineerDeckPos[]   =
     { -1672.4f, -4387.4f, 10.61f, 1.57f },
     { -1690.5f, -4385.7f, 10.79f, 0.00f },
 };
-static uint32 const MutinyEventLifetime     = 240 * IN_MILLISECONDS;    // Tony's copy's own summon time (event 21888)
+// Alicia's and the crew's hard life time: longer than Tony's copy's 240 s (event 21888), whose timer pauses in combat; they
+// leave with him anyway (their 2 s check), this only bounds a lost copy
+static uint32 const MutinyEventLifetime     = 600 * IN_MILLISECONDS;
 static float const  MutinyPlayerRange       = 60.0f;
 static uint32 const MutinyNoPlayerAbortTicks = 12;                      // x 5 s
 
@@ -292,7 +294,10 @@ struct npc_nb_alicia_cuthbert : public ScriptedAI
     {
         if (summoner)
             _tonyGUID = summoner->GetGUID();
+        // out of reach until Tony comes for her (she duels him: "Alicia (only now) duels him"); otherwise a player first in
+        // the cabin would beat a passive, silent Alicia for the credit
         me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->setActive(true);
         _events.ScheduleEvent(EVENT_ALICIA_TONY_CHECK, 2000);
     }
@@ -306,6 +311,7 @@ struct npc_nb_alicia_cuthbert : public ScriptedAI
                     return;
                 _fighting = true;
                 Talk(SAY_ALICIA_TRAITOR);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
                 me->setFaction(FACTION_ALICIA_FIGHTING);
                 me->SetReactState(REACT_AGGRESSIVE);
                 if (Creature* tony = ObjectAccessor::GetCreature(*me, _tonyGUID))
@@ -447,10 +453,10 @@ struct npc_nb_tony_two_tusk : public ScriptedAI
         if (summon->GetGUID() != _aliciaGUID)
             return;
 
-        if (_state == STATE_WALK || _state == STATE_CABIN || _state == STATE_DUEL)
+        if (_state == STATE_CABIN || _state == STATE_DUEL)
             Victory();
-        else if (_state == STATE_DECK)
-            _aliciaDead = true;     // a player got there first: Tony still clears the deck, then claims the ship
+        else if (_state == STATE_DECK || _state == STATE_WALK)
+            _aliciaDead = true;     // Tony finishes his walk to the cabin first, so the 25 yd credit reaches the players there
     }
 
     void MovementInform(uint32 type, uint32 id) override
@@ -634,6 +640,7 @@ private:
         me->SetReactState(REACT_PASSIVE);
         me->CombatStop(true);
         me->DeleteThreatList();
+        me->getHostileRefManager().deleteReferences();     // the deck pirates drop him too, so they don't follow him below
         me->SetFullHealth();
         me->SetWalk(false);
         me->GetMotionMaster()->MovePoint(POINT_TONY_WALK, TonyWalkPath[0], false);
