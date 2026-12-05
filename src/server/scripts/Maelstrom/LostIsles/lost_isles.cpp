@@ -1674,6 +1674,10 @@ enum LostIslesL2aData
     NPC_L2A_SLING_ROCKET            = 36505,    // npc_sling_rocket
 
     SPELL_L2A_SUMMON_CYCLONE        = 68408,    // Warchief's Revenge: Summon Cyclone (vehicle summon, the player rides it by 68436)
+
+    // F-B (walk WG W2): the L5 rides
+    NPC_FB_OLD_FRIENDS_BOMBER       = 38918,    // 25023 Old Friends: Sassy's Flying Bomber (npc_flying_bomber)
+    SPELL_FB_PARACHUTE              = 73429,    // "Parachute": feather fall, no duration, ends on landing (AURA_INTERRUPT_FLAG_LANDING)
 };
 
 // Where the L2a set-downs put a player. The deck spot is 3.4 yd from the deck Thrall 36161 (spawn 190107), who starts 14243
@@ -1683,6 +1687,10 @@ enum LostIslesL2aData
 static Position const L2aDeckPos     = { 977.5f, 3822.5f, 11.3f, 0.18f };
 static Position const L2aOverlookPos = { 871.797f, 2768.51f, 119.17f, 3.0f };
 static Position const L2aSlingPos    = { 876.0f, 2743.0f, 122.6f, 5.0f };
+// F-B: the Warchief's Lookout, where the Old Friends bomber sets its rider down (script_waypoint 38918 point 25, 1584.9 2684.9,
+// 5 yd above the slope): 8.3 yd south of the 25023 ender Bamm Megabomb 38935 (spawn 242408, 1582.86 2722.31 83.22), on the
+// ground (5.4.8 terrain 83.5 there, no vmap surface; Bamm's spawn z matches the same data), facing him.
+static Position const L2aLookoutPos  = { 1583.0f, 2714.0f, 83.6f, 1.59f };
 
 // The cyclone's whole loop (script_waypoint 36178 points 1-25) lies within 141 yd of the deck spot; the Vicious Vale (the nearest
 // place a player does other quests) is 260 yd away
@@ -1750,6 +1758,14 @@ static std::unordered_map<ObjectGuid, Position> L2aSetDowns;
 //    14243 incomplete and no cyclone (a logout that was not recorded: a server restart in between).
 //  - Logout on the cyclone with 14243 complete: at the Overlook landing.
 //  - Logout on the sling rocket (14244 incomplete, the credit comes at the landing): back at the Rocket Sling to fly again.
+// F-B (walk WG W2; after MoP): the L5 rides had nothing of the kind. Player::SaveToDB keeps the vehicle's position, so
+// a relog on Sassy's Old Friends bomber 38918 (25023) or the Pride of Kezan 39074 (25066) brought him back high over the island
+// or the sea to fall (the exit's parachute, spell_linked_spell -73427 -> 73429, does not fire at logout).
+//  - Logout on the bomber: at the Lookout, where its flight ends (L2aLookoutPos, beside the 25023 ender Bamm).
+//  - Any other login on map 648 more than 10 yd above the ground or water and on no ride (the Pride of Kezan, a bomber logout
+//    that was not recorded, a fall cut by a disconnect): the Parachute 73429, as leaving the plane gives; the core takes it off
+//    at the landing (Player::HandleFall, AURA_INTERRUPT_FLAG_LANDING). MoP's own watcher for the landing is not needed here.
+//    A landing in water keeps it until the next landing (no CMSG_MOVE_FALL_LAND in water). Ours: the 10 yd (MoP's).
 // Threads, as player_badlands_uncrashable: OnLogout runs on the map thread after the save and before the vehicle exit, so the
 // ride is known there; OnLoadFromDB relocates the player before the client is told where he is (only the player and the set
 // are touched); OnLogin (world thread) only queues the unrecorded fallback onto the player's next update, where the ground
@@ -1814,6 +1830,8 @@ public:
             land = player->GetQuestStatus(QUEST_L2A_WARCHIEFS_REVENGE) == QUEST_STATUS_COMPLETE ? &L2aOverlookPos : &L2aDeckPos;
         else if (ride->GetEntry() == NPC_L2A_SLING_ROCKET)
             land = &L2aSlingPos;
+        else if (ride->GetEntry() == NPC_FB_OLD_FRIENDS_BOMBER)
+            land = &L2aLookoutPos;
 
         if (!land)
             return;
@@ -1909,6 +1927,13 @@ private:
             player->SetFallInformation(0, land->GetPositionZ());
             player->NearTeleportTo(*land);
             ScheduleGravityRestore(player);
+        }
+        else if (!reseat && HeightAboveGround(player) > 10.0f && !player->HasAura(SPELL_FB_PARACHUTE))
+        {
+            // F-B: still high in the air with no set-down of its own (the Pride of Kezan, ...): float down as from the plane
+            TC_LOG_DEBUG("scripts", "player_lost_isles_l2a_rides: %s logged in %.1f yd up at %.1f %.1f %.1f, parachute",
+                player->GetName(), HeightAboveGround(player), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+            player->CastSpell(player, SPELL_FB_PARACHUTE, true);
         }
 
         if (!reseat)
