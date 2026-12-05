@@ -89,8 +89,17 @@ public:
         // ATTACK_ME effect has already turned the pillager on the thrower and the net then ends that fight
         void SpellHit(Unit* caster, SpellInfo const* spell) override
         {
-            if (spell->Id != SPELL_GROLDOM_NET || netted || !me->IsAlive())
+            if (spell->Id != SPELL_GROLDOM_NET || !me->IsAlive())
                 return;
+
+            // A second net on a netted pillager: its ATTACK_ME effect has just put the thrower on the threat list again, and
+            // a netted pillager neither updates its victim nor evades, so end that fight here and change nothing else
+            if (netted)
+            {
+                me->DeleteThreatList();
+                me->CombatStop(true);
+                return;
+            }
 
             Player* player = caster ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
             if (!player)
