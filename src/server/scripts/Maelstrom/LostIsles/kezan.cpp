@@ -199,9 +199,46 @@ namespace KezanHotRod
     //   Wowhead 14071 2010-12-11 [+44] "run over citizens", 2011-01-04 [+9]. The cone reaches the citizens and looters only
     //   (conditions); the looters' side is npc_kezan_hired_looter. The driver casts it (as MoP) so a looter knows
     //   whose quest the hit is for.
+    // 66301's cone is 8 degrees wide (SpellTargetRestrictions ConeDegrees 8: +-4 degrees from the driver's seat, 12 yd), so a
+    // car driven into a looter or citizen hit him only when he stood dead ahead of the seat. Mostly it missed: the looter,
+    // hostile, turned on the car and his first hit ended the ride (66392's aura interrupt flags include TAKE_DAMAGE and
+    // DIRECT_DAMAGE, 7.3.5 DB2), so Robbing Hoods by car threw the player out instead of handing him the loot. Now whoever
+    // the car is about to touch is run over too (ours): checked every 100 ms, a body in the car's path, from just behind its
+    // centre to one check's travel ahead of its front (run speed with Punch It: up to ~3 yd per check), within the two bodies'
+    // reach plus 0.5 yd to either side of its heading. Same three entries as conditions 13/1/66301, only those the driver can see.
+    float const HOT_ROD_RUN_OVER_MARGIN     = 0.5f;
+    uint32 const HOT_ROD_RUN_OVER_INTERVAL  = 100;
+    uint32 const HOT_ROD_RUN_OVER_COOLDOWN  = 1000;    // the same body is not knocked again within 1 s
+
+    void CollectRunOver(Creature* car, Player* driver, float lookAhead, std::vector<Creature*>& out)
+    {
+        std::list<Creature*> nearby;
+        for (uint32 entry : { 35234u, 35063u, 35075u })   // Hired Looter, Kezan Citizen x2 (conditions 13/1/66301)
+            car->GetCreatureListWithEntryInGridAppend(nearby, entry, 15.0f);
+
+        float const cosO = std::cos(car->GetOrientation());
+        float const sinO = std::sin(car->GetOrientation());
+        for (Creature* target : nearby)
+        {
+            if (!target->IsAlive() || target->IsInEvadeMode() || !target->InSamePhase(driver) || !driver->canSeeOrDetect(target))
+                continue;
+
+            float const dx = target->GetPositionX() - car->GetPositionX();
+            float const dy = target->GetPositionY() - car->GetPositionY();
+            float const along = dx * cosO + dy * sinO;           // ahead of the car's centre along its heading
+            float const side = std::fabs(dy * cosO - dx * sinO); // off its line
+            float const reach = car->GetCombatReach() + target->GetCombatReach() + HOT_ROD_RUN_OVER_MARGIN;
+            if (along < -car->GetCombatReach() || along > reach + lookAhead || side > reach)
+                continue;
+
+            if (std::find(out.begin(), out.end(), target) == out.end())
+                out.push_back(target);
+        }
+    }
+
     struct npc_hot_rodAI : public ScriptedAI
     {
-        npc_hot_rodAI(Creature* creature) : ScriptedAI(creature), _knockTimer(0) { }
+        npc_hot_rodAI(Creature* creature) : ScriptedAI(creature), _knockTimer(0), _runOverTimer(0) { }
 
         // the driver charms the car (seat 0 CAN_CONTROL): CreatureAI::OnCharmed would switch this AI off
         void OnCharmed(bool /*apply*/) override { }
@@ -220,25 +257,29 @@ namespace KezanHotRod
             {
                 _driverGuid = player->GetGUID();
                 _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
+                _runOverTimer = HOT_ROD_RUN_OVER_INTERVAL;
             }
             else
             {
                 _driverGuid.Clear();
+                _lastRunOver.clear();
                 player->PlayDistanceSound(GOBLIN_ZONE_MUSIC, player);
             }
         }
+
+        // read by spell_kezan_hot_rod_knockback while the knockback picks its targets (same call stack as the cast below)
+        std::vector<Creature*> const& GetPendingRunOver() const { return _pendingRunOver; }
 
         void UpdateAI(uint32 diff) override
         {
             if (_driverGuid.IsEmpty())
                 return;
 
-            if (_knockTimer > diff)
-            {
-                _knockTimer -= diff;
+            _now += diff;
+            _knockTimer = _knockTimer > diff ? _knockTimer - diff : 0;
+            _runOverTimer = _runOverTimer > diff ? _runOverTimer - diff : 0;
+            if (_knockTimer && _runOverTimer)
                 return;
-            }
-            _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
 
             Player* driver = ObjectAccessor::GetPlayer(*me, _driverGuid);
             if (!driver || driver->GetVehicleBase() != me)
@@ -247,13 +288,50 @@ namespace KezanHotRod
                 return;
             }
 
-            if (me->HasUnitMovementFlag(MOVEMENTFLAG_FORWARD))
-                driver->CastSpell(driver, SPELL_HOT_ROD_KNOCKBACK, true);
+            bool const forward = me->HasUnitMovementFlag(MOVEMENTFLAG_FORWARD);
+
+            if (!_runOverTimer)
+            {
+                _runOverTimer = HOT_ROD_RUN_OVER_INTERVAL;
+                if (forward)
+                {
+                    std::vector<Creature*> touched;
+                    float const lookAhead = me->GetSpeed(MOVE_RUN) * HOT_ROD_RUN_OVER_INTERVAL / float(IN_MILLISECONDS);
+                    CollectRunOver(me, driver, lookAhead, touched);
+                    for (Creature* target : touched)
+                    {
+                        auto itr = _lastRunOver.find(target->GetGUID());
+                        if (itr != _lastRunOver.end() && _now - itr->second < HOT_ROD_RUN_OVER_COOLDOWN)
+                            continue;
+                        _lastRunOver[target->GetGUID()] = _now;
+                        _pendingRunOver.push_back(target);
+                    }
+
+                    if (!_pendingRunOver.empty())
+                    {
+                        driver->CastSpell(driver, SPELL_HOT_ROD_KNOCKBACK, true);
+                        _pendingRunOver.clear();
+                        _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
+                        return;
+                    }
+                }
+            }
+
+            if (!_knockTimer)
+            {
+                _knockTimer = HOT_ROD_KNOCKBACK_INTERVAL;
+                if (forward)
+                    driver->CastSpell(driver, SPELL_HOT_ROD_KNOCKBACK, true);
+            }
         }
 
     private:
         ObjectGuid _driverGuid;
         uint32 _knockTimer;
+        uint32 _runOverTimer;
+        uint32 _now = 0;
+        std::vector<Creature*> _pendingRunOver;
+        std::map<ObjectGuid, uint32> _lastRunOver;
     };
 
     class npc_hot_rod : public CreatureScript
@@ -264,6 +342,45 @@ namespace KezanHotRod
         CreatureAI* GetAI(Creature* creature) const override
         {
             return new npc_hot_rodAI(creature);
+        }
+    };
+
+    // 66301: adds the bodies the car's AI found in its path (CollectRunOver) to the cone's own targets. A looter hit twice in
+    // one cast is listed once; a looter whose loot was handed over is dead, so a later hit gives nothing (npc_kezan_hired_looter).
+    class spell_kezan_hot_rod_knockback : public SpellScriptLoader
+    {
+    public:
+        spell_kezan_hot_rod_knockback() : SpellScriptLoader("spell_kezan_hot_rod_knockback") { }
+
+        class spell_kezan_hot_rod_knockback_SpellScript : public SpellScript
+        {
+            PrepareSpellScript(spell_kezan_hot_rod_knockback_SpellScript);
+
+            void AddRunOver(std::list<WorldObject*>& targets)
+            {
+                Unit* caster = GetCaster();
+                Creature* car = caster && caster->GetVehicleBase() ? caster->GetVehicleBase()->ToCreature() : nullptr;
+                if (!car || car->GetEntry() != NPC_HOT_ROD || !car->IsAIEnabled)
+                    return;
+
+                npc_hot_rodAI* ai = dynamic_cast<npc_hot_rodAI*>(car->AI());
+                if (!ai)
+                    return;
+
+                for (Creature* target : ai->GetPendingRunOver())
+                    if (target->IsInWorld() && target->IsAlive() && std::find(targets.begin(), targets.end(), target) == targets.end())
+                        targets.push_back(target);
+            }
+
+            void Register() override
+            {
+                OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_kezan_hot_rod_knockback_SpellScript::AddRunOver, EFFECT_0, TARGET_UNIT_CONE_ENTRY);
+            }
+        };
+
+        SpellScript* GetSpellScript() const override
+        {
+            return new spell_kezan_hot_rod_knockback_SpellScript();
         }
     };
 
@@ -1102,8 +1219,11 @@ class VehicleTriger : public BasicEvent
 //   Sharks!" to him, and 5 s later eight Steamwheedle Sharks 37114 (his own, nobody else sees them) walk at him from the far
 //   end of the pitch; a footbomb (69992 -> 69993) that lands on one drops it and counts it. When none is left (all hit, or
 //   gone after 2 min) a new set walks in 2 s later, until he has eight. He hands the quest in from the tracker, seated.
-// - Fourth and Goal (pop-up after the hand-in, or the Coach): he is taken out of the shredder, set down at the parked
-//   shredder's spot facing the far goal, and 1 s later sits in the kicking shredder 37213 (70075). Coach Crosscheck tells him
+// - Fourth and Goal (pop-up after the hand-in, or the Coach): taken from the pop-up while still seated (the shredder waits up
+//   to 60 s for his answer), he goes straight from it into the kicking shredder 37213 (70075) on the same spot; taken later
+//   (or 28414 from the Coach) he is set down at the parked shredder's spot facing the far goal and 1 s later sits in 37213.
+//   37213 always stands on the kick spot facing the goal before he boards it (its seat camera is placed from that facing,
+//   aimed at the smokestacks: CameraMode 129). Coach Crosscheck tells him
 //   "Kick the Footbomb between the smokestacks up and behind the opposing goal!" (to him only). A kick (70051 -> 70052) aimed
 //   through the smokestacks and long enough scores when the ball gets there; the ground shakes, Deathwing flies over the
 //   pitch (his own copy of Legion's Deathwing 423070, path 423070, his yell), Ace and Izzy (if still with him) say their
@@ -1153,6 +1273,7 @@ namespace KezanFootball
         FB_FIRST_WAVE_DELAY             = 5000,
         FB_WAVE_CHECK_INTERVAL          = 2000,
         FB_EJECT_DELAY                  = 6000,
+        FB_HAND_OVER_WAIT               = 60000,    // seated after the 24502 hand-in while the 24503 pop-up is open (ours)
         FB_DEATHWING_LIFETIME           = 60000,
     };
 
@@ -1340,9 +1461,25 @@ namespace KezanFootball
                     return;
 
                 QuestStatus const status = player->GetQuestStatus(FB_QUEST_NECESSARY_ROUGHNESS);
+                if (status == QUEST_STATUS_REWARDED && !HasScored(player) && _handOverWait < FB_HAND_OVER_WAIT)
+                {
+                    // handed in from the tracker: Fourth and Goal (24503) is offered at once in a pop-up. He stays seated
+                    // while he answers it; accepting it puts him straight into the kicking shredder on this spot
+                    // (player_kezan_football::OnQuestAccept), as retail's 24503 does (PLAYER_CAST_ON_ACCEPT, the
+                    // kicking shredder 70075 summoned on the caster). Putting him down at once (2026_12_22_16) threw him
+                    // out of the shredder only to put him into the next one 2 s later.
+                    _handOverWait += diff;
+                    _soundTimer = 0;
+                    _waveTimer = 0;
+                    if (!_sharks.empty())
+                        _sharks.DespawnAll();
+                    return;
+                }
+
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_REWARDED)
                 {
-                    // abandoned, or handed in from the tracker (Fourth and Goal's pop-up, if taken, hands him over itself)
+                    // abandoned, or handed in and the pop-up left unanswered (he can take it later from the tracker,
+                    // the hand-over then sets him down at the kick spot first)
                     player->ExitVehicle();
                     return;
                 }
@@ -1407,6 +1544,7 @@ namespace KezanFootball
             uint32 _soundTimer = 0;
             uint32 _waveTimer = 0;
             uint32 _boardTimeout = 0;
+            uint32 _handOverWait = 0;
         };
 
         CreatureAI* GetAI(Creature* creature) const override
@@ -1515,13 +1653,32 @@ namespace KezanFootball
                 if (!summoner->IsPlayer())
                     return;
 
+                // 70075 summons on the caster, facing his way. Seat 6806's camera (CameraMode 129) is locked on the
+                // smokestacks (its target is that world point) and is placed from the shredder's facing, and the seat turns
+                // only 90 degrees either side: a shredder summoned facing the parked one (spellclick) or sideways put the
+                // camera off to the side. It stands on the kick spot facing the goal before anyone boards it.
+                if (me->IsWithinDist3d(&KickSpot, 30.0f))
+                {
+                    Position spot = KickSpot;
+                    spot.SetOrientation(KickSpot.GetAngle(GoalTargetPos.GetPositionX(), GoalTargetPos.GetPositionY()));
+                    me->NearTeleportTo(spot);
+                }
+
                 ObjectGuid summonerGuid = summoner->GetGUID();
                 Creature* shredder = me;
                 me->AddDelayedEvent(100, [shredder, summonerGuid]() -> void
                 {
                     Player* player = ObjectAccessor::GetPlayer(*shredder, summonerGuid);
-                    if (player && player->IsAlive() && !player->GetVehicle() && player->IsWithinDistInMap(shredder, 30.0f))
-                        player->CastSpell(shredder, FB_SPELL_RIDE_HARDCODED, true);
+                    if (!player || !player->IsAlive() || !player->IsWithinDistInMap(shredder, 30.0f))
+                        return;
+
+                    // still in the Necessary Roughness shredder (24503 taken from its pop-up): straight from one into
+                    // the other, the ride takes him out of the first (Unit::_EnterVehicle); any other vehicle: no
+                    Unit* base = player->GetVehicleBase();
+                    if (base && base->GetEntry() != FB_NPC_BUCCANEER_SHARKS)
+                        return;
+
+                    player->CastSpell(shredder, FB_SPELL_RIDE_HARDCODED, true);
                 });
                 _summonerGuid = summonerGuid;
                 _boardTimeout = 5000;
@@ -1725,8 +1882,10 @@ namespace KezanFootball
     };
 
     // Quest hooks (Legion has no quest ScriptName):
-    // - Fourth and Goal taken (the pop-up after the tracker hand-in, while still in 37179, or the Coach): out of the shredder,
-    //   1 s later set down at the kick spot facing the far goal, 1 s later 70075 (the kicking shredder) if he is still there.
+    // - Fourth and Goal taken from the pop-up while still seated in 37179: 70075 at once, and he rides the kicking shredder
+    //   from the first one (no set-down); should he still sit in 37179 1 s later, he is put down.
+    // - Taken otherwise (the pop-up answered after he was put down, or 28414 from the Coach): out of any other vehicle, 1 s
+    //   later set down at the kick spot facing the far goal, 1 s later 70075 (the kicking shredder) if he is still there.
     // - Fourth and Goal complete (the goal): the ground shakes, his own Deathwing flies over, Ace and Izzy speak.
     class player_kezan_football : public PlayerScript
     {
@@ -1741,8 +1900,27 @@ namespace KezanFootball
                 if (!player->IsWithinDist3d(&KickSpot, KICK_SPOT_RANGE))
                     return;
 
-                if (player->IsOnVehicle())
+                if (Unit* base = player->GetVehicleBase())
+                {
+                    // the 24503 pop-up answered while still seated in the Necessary Roughness shredder (it waits for him):
+                    // the kicking shredder comes on this spot and he rides it from the first one, nobody is put down
+                    if (base->GetEntry() == FB_NPC_BUCCANEER_SHARKS)
+                    {
+                        player->CastSpell(player, FB_SPELL_SUMMON_GOAL_SHREDDER, true);
+
+                        // the switch failed (no kicking shredder, or its ride refused): don't leave him in an inert 37179
+                        // for the rest of its 60 s wait; out, and the parked shredder's click (70075) is there for him
+                        player->AddDelayedEvent(1000, [player]() -> void
+                        {
+                            Unit* seat = player->GetVehicleBase();
+                            if (seat && seat->GetEntry() == FB_NPC_BUCCANEER_SHARKS && HasFourthAndGoalIncomplete(player))
+                                player->ExitVehicle();
+                        });
+                        return;
+                    }
+
                     player->ExitVehicle();
+                }
 
                 player->AddDelayedEvent(1000, [player]() -> void
                 {
@@ -3407,6 +3585,7 @@ void AddSC_kezan()
     new spell_kezan_gasbot_master();
     new npc_kezan_gasbot();
     new KezanHotRod::npc_hot_rod();
+    new KezanHotRod::spell_kezan_hot_rod_knockback();
     new KezanHotRod::player_kezan_homie_followers();
     new KezanHotRod::npc_kezan_hired_looter();
     new KezanFootball::npc_kezan_steamwheedle_shark();
