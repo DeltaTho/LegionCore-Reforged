@@ -295,7 +295,8 @@ struct npc_nb_alicia_cuthbert : public ScriptedAI
         if (summoner)
             _tonyGUID = summoner->GetGUID();
         // out of reach until Tony comes for her (she duels him: "Alicia (only now) duels him"); otherwise a player first in
-        // the cabin would beat a passive, silent Alicia for the credit
+        // the cabin would beat a passive, silent Alicia for the credit. Until then a click shows her template's gossip
+        // (menu 34782, npc_text 14631 "Do not trifle with me, $r.")
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->setActive(true);
@@ -312,6 +313,7 @@ struct npc_nb_alicia_cuthbert : public ScriptedAI
                 _fighting = true;
                 Talk(SAY_ALICIA_TRAITOR);
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
                 me->setFaction(FACTION_ALICIA_FIGHTING);
                 me->SetReactState(REACT_AGGRESSIVE);
                 if (Creature* tony = ObjectAccessor::GetCreature(*me, _tonyGUID))
