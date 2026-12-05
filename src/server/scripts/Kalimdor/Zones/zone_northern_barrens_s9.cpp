@@ -13,7 +13,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Northern Barrens, Ratchet: the Baron's ambush on Gazlowe's Fortune (14050) */
+/* Northern Barrens, Ratchet: the Limpet Mine's blast (14038), the Baron's ambush on Gazlowe's Fortune (14050) */
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -22,7 +22,46 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "TemporarySummon.h"
+#include "SpellScript.h"
 #include <unordered_map>
+
+/*######
+## Love it or Limpet (14038): the Limpet Mine's blast hurts only its planter
+######*/
+
+enum NorthernBarrensLimpetMine
+{
+    NPC_LIMPET_MINE                 = 34767,
+};
+
+// 66168 Explosion, cast by the Limpet Mine 34767 (summoned for the planter by event 21873, smart_scripts list 3476700)
+// What the player sees: if he has not swum off when the countdown ends, the planter takes the blast (200-300 damage within
+// 25 yd). Sourced: 66168 (7.3.5 SpellEffect: effect 1 SCHOOL_DAMAGE, TARGET_UNIT_DEST_AREA_ENTRY, radius index 20), Wowhead
+// 14038 comments 2010-12-16 [+9] "swim away", 2013-05-10 [+10].
+// Ours: the target choice. TARGET_CHECK_ENTRY with no source-13 conditions takes every unit in the radius
+// (WorldObjectSpellTargetCheck falls to its default), so other players, a second planter or the mine itself were hit; the
+// dossier (D-F F-2) asks for the participants only. No condition can name the summoner of a plain summon (RELATION_OWNED_BY
+// reads UNIT_FIELD_SUMMONED_BY, which a summon without properties never gets), so the targets are filtered here to the mine's
+// summoner. 66168 cast by anything else keeps its targets.
+class spell_northern_barrens_limpet_mine_explosion : public SpellScript
+{
+    PrepareSpellScript(spell_northern_barrens_limpet_mine_explosion);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        if (!caster || caster->GetEntry() != NPC_LIMPET_MINE || !caster->ToTempSummon())
+            return;
+
+        ObjectGuid const planter = caster->ToTempSummon()->GetSummonerGUID();
+        targets.remove_if([planter](WorldObject* object) { return !object || object->GetGUID() != planter; });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_northern_barrens_limpet_mine_explosion::FilterTargets, EFFECT_1, TARGET_UNIT_DEST_AREA_ENTRY);
+    }
+};
 
 /*######
 ## Gazlowe's Fortune (14050): the Baron's ambush at the Curious Pirate Landmark
@@ -120,5 +159,6 @@ private:
 
 void AddSC_northern_barrens_s9()
 {
+    RegisterSpellScript(spell_northern_barrens_limpet_mine_explosion);
     RegisterGameObjectAI(go_northern_barrens_curious_pirate_landmark);
 }
