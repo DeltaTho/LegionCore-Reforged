@@ -101,6 +101,14 @@ enum SheathState : uint8
     MAX_SHEATH_STATE
 };
 
+// slots of UNIT_FIELD_VIRTUAL_ITEMS (the weapons a creature shows)
+enum VirtualItemSlot : uint8
+{
+    VIRTUAL_ITEM_SLOT_MAIN_HAND = 0,
+    VIRTUAL_ITEM_SLOT_OFF_HAND  = 1,
+    VIRTUAL_ITEM_SLOT_RANGED    = 2
+};
+
 // byte (1 from 0..3) of UNIT_FIELD_BYTES_2
 enum UnitPVPStateFlags : uint8
 {

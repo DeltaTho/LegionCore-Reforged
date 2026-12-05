@@ -3151,6 +3151,11 @@ void Unit::AttackerStateUpdate(Unit* victim, WeaponAttackType attType, bool extr
     if (attType != BASE_ATTACK && attType != OFF_ATTACK)
         return;                                             // ignore ranged case
 
+    // a creature that was shooting (Spell::prepare drew its ranged weapon) takes its melee weapon back to swing;
+    // one with only a ranged weapon keeps it in hand rather than fighting bare-handed
+    if (IsCreature() && GetSheath() == SHEATH_STATE_RANGED && GetVirtualItemId(VIRTUAL_ITEM_SLOT_MAIN_HAND))
+        SetSheath(SHEATH_STATE_MELEE);
+
     if (replacementAttackTrigger)
         CastSpell(victim, replacementAttackTrigger, true);
     else

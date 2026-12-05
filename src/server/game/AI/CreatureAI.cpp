@@ -114,6 +114,14 @@ bool CreatureAI::_EnterEvadeMode()
     me->ClearSaveThreatTarget();
     me->CombatStop(true);
     me->LoadCreaturesAddon();
+    // a shooter drew its ranged weapon in combat (Spell::prepare); without an addon sheath state it goes home
+    // with its melee weapon ready, as at spawn (Creature::UpdateEntry). An addon sheath state was restored above.
+    if (!me->isPet() && me->GetSheath() == SHEATH_STATE_RANGED)
+    {
+        CreatureAddon const* addon = me->GetCreatureAddon();
+        if (!addon || !addon->bytes2)
+            me->SetSheath(SHEATH_STATE_MELEE);
+    }
     me->SetLootRecipient(nullptr);
     me->SetCannotReachTarget(false);
     me->ResetPlayerDamageReq();

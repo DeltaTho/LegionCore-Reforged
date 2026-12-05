@@ -3993,6 +3993,14 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets)
     // set timer base at cast time
     ReSetTimer();
 
+    // A creature that fires a bow, gun or crossbow spell (Shoot and the like) draws the weapon of its ranged slot and keeps
+    // it out between shots; its next melee swing puts the melee weapon back (Unit::AttackerStateUpdate).
+    if (m_caster->IsCreature() && m_spellInfo->EquippedItemClass == ITEM_CLASS_WEAPON && m_spellInfo->IsRangedSpell()
+        && m_caster->GetSheath() != SHEATH_STATE_RANGED)
+        if (ItemEntry const* rangedItem = sItemStore.LookupEntry(m_caster->GetVirtualItemId(VIRTUAL_ITEM_SLOT_RANGED)))
+            if (rangedItem->ClassID == ITEM_CLASS_WEAPON && (m_spellInfo->EquippedItemSubClassMask & (1 << rangedItem->SubclassID)))
+                m_caster->SetSheath(SHEATH_STATE_RANGED);
+
     TC_LOG_DEBUG("spells", "Spell::prepare: spell id %u m_caster %u m_originalCaster %u customCastFlags %u mask %u target %s",
         m_spellInfo->Id, m_caster->GetGUIDLow(), m_originalCaster ? m_originalCaster->GetGUIDLow() : 0,
         _triggeredCastFlags, m_targets.GetTargetMask(), m_targets.GetUnitTarget() ? m_targets.GetUnitTarget()->ToString().c_str() : "" );
