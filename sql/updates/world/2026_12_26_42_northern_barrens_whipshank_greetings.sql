@@ -6,7 +6,7 @@
 -- Now (sourced: the wiki's gossip of 29109 / 29110 / 29111 and their BroadcastTexts, as MoP cf43f632c):
 --   * Rocco: "$n, glad to see you're still in one piece! I saw a rocket fly by earlier..." (npc_text 17889, BroadcastText 50941);
 --   * Balgor at the peak: "They're planning to sacrifice me! ..." (npc_text 17898, BroadcastText 50993) under menu 12751, the
---     menu id MoP and the TDB give him, with the gossip flag added to his questgiver flag (MoP's npcflag 3);
+--     menu id MoP gives him (the TDBs have npcflag 3 but no menu row for him), with the gossip flag added (npcflag 3, MoP and TDB);
 --   * Nagala: "I can hear the howls of the Burning Blade as we speak..." (npc_text 17900, BroadcastText 51216) while 29111 is in
 --     the log and incomplete, her supply-route text 17901 otherwise (ours: the text window; Player::GetGossipTextId keeps the last
 --     matching row, so the two rows exclude each other);

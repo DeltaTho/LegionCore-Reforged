@@ -12,8 +12,10 @@
 --     6.04; the pack kodo and cart copies wait 13 and 24 yd behind it on the same line, path 52209 starts 4 yd ahead);
 --   * only a player on 29109 can board it; Balgor 344310, the kodo's accessory, still takes seat 0 (the source-18 conditions are
 --     checked for the accessory as well: Unit::HandleSpellClick, so his entry is allowed in an else-group);
---   * when its rider leaves the seat before the camp (death, logout) the kodo stops, cannot be boarded and fades 20 s later
---     without the ambush; at the camp the native eject still ends the ride (the native 5 s despawn comes first);
+--   * when its rider leaves the seat before the camp (death, logout; seat 5549 has no exit) the kodo stops, cannot be boarded and
+--     goes without the ambush: the summoner's guardian kodo is removed by the core 200 ms later (Unit::_ExitVehicle), another
+--     rider's fades in 20 s; at the camp the native eject ends the ride and the core removes the kodo 200 ms later (the native
+--     5 s despawn is the backstop);
 --   * the kodo takes no damage (MoP bef3865ac / aca3010f1: nobody attacks on this road; ours: the mechanism).
 -- Kept (native): path 52209, Balgor's seven lines on the way, the arrival credit 96795 (KILL_CREDIT2 52303 on passenger 1, the
 -- rider's seat: already rider-scoped), the eject, the Burning Blade ambush (52227, 52274-52276) and the pack kodo / cart copies.

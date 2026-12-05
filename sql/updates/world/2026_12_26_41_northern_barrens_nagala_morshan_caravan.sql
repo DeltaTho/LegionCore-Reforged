@@ -4,8 +4,9 @@
 -- (and its kodo and cart copies) as often as he liked; the kodo appeared on the player (96749 aims at TARGET_DEST_DB and has no
 -- spell_target_position row); anybody could board it; at the Mor'shan Rampart the delivery credit 52326 went to the kodo's summoner
 -- (OWNER_OR_SUMMONER), not to whoever rode it; the kodo then cast "[PH] Teleport to Undercity" 5000 on itself instead of going
--- away (a teleport effect toward map 0 on a creature: it stayed, Balgor on its back, until the summon's 10 min ran out); a rider
--- who died on the way left it to drive on alone to the Rampart.
+-- away (a no-op: a teleport effect toward map 0 on a creature on map 1; the native eject before it already made the core remove
+-- the summoner's guardian kodo 200 ms later and Balgor 2 s later, Unit::_ExitVehicle); a rider who was not the summoner and
+-- died on the way left it to drive on alone to the Rampart.
 -- Now:
 --   * Nagala's option shows, and her SmartAI summon row runs, only with 29111 in the log and incomplete and while no Master Caravan
 --     Kodo stands within 40 yd of the player (one choice, one kodo; the "Speak to Nagala" credit 52505 stays on the summon spell
@@ -15,10 +16,10 @@
 --   * only a player on 29111 can board it; Balgor 344311, its accessory, still takes seat 1 (source-18 conditions are checked for
 --     the accessory too: Unit::HandleSpellClick);
 --   * the delivery credit goes to the kodo's seated players (CALL_KILLEDMONSTER on the vehicle itself credits each seated player,
---     SmartScript.cpp), then the native eject, and the kodo goes 5 s later (FORCE_DESPAWN, the delay Legion's own Chief Caravan
---     Kodo 52209 uses at the same point of ride 3);
---   * when its rider leaves the seat before the Rampart (death, logout: the seat has no exit) the kodo stops, cannot be boarded and
---     fades 20 s later;
+--     SmartScript.cpp), then the native eject; the core removes the summoner's guardian kodo 200 ms after he leaves the seat, and
+--     FORCE_DESPAWN 5 s (the delay Legion's own Chief Caravan Kodo 52209 uses at the same point of ride 3) is only the backstop;
+--   * when its rider leaves the seat before the Rampart (death, logout, or the leave button: seat 5106 has CAN_ENTER_OR_EXIT) the
+--     kodo stops and cannot be boarded; the summoner's kodo is removed by the core 200 ms later, another rider's fades in 20 s;
 --   * the kodo takes no damage (ours: the rider can still be hurt by the Burning Blade wind riders, MoP test sheet Q22).
 -- Overwrites Legion's smart_scripts 52314 id 10 (target OWNER_OR_SUMMONER -> the kodo itself, i.e. its riders) and id 12 (CAST
 -- 5000 "[PH] Teleport to Undercity" on itself -> despawn in 5 s). Keeps path 52314, Balgor's six lines, the kodo/cart copies, the
