@@ -1,0 +1,14 @@
+-- Northern Barrens: the Deviates in the hollow outside the Wailing Caverns use their abilities again (Infected Wound, Fatal
+-- Bite, Sneak, Clone, Biletoad Infection), and the vulture over it casts like the others.
+-- Fourteen guid SmartAI scripts -86980..-86993 are stale guid reuse (legion_lint L20): each is one row "on spawn cast
+-- Ride Vehicle Hardcoded 46598 at creature guid N", and every N (38315-38327, 39719) is an Argent Hippogryph 37968 in
+-- Icecrown (map 571) or a Felhound in the Blasted Lands (map 0). In Legion these guids are Barrens spawns, so the cast never
+-- finds its target, and a guid script replaces the entry's (SmartScript::GetScript reads -guid first): eleven spawns ran
+-- this dead row instead of their entry's ability.
+--   -86982 Deviate Creeper 3632 (entry: Infected Wound 3427)  -86990 / -86992 Deviate Slayer 3633 (Fatal Bite 7938 at 40%)
+--   -86981 / -86986 Deviate Stalker 3634 (Sneak 22766)       -86983 / -86993 Devouring Ectoplasm 3638 (Clone 7952 at 50%)
+--   -86984 / -86991 Biletoad 3835 (Biletoad Infection 10251 on death)   -86987 Barrens Vulture 34640 (its two casts)
+--   inert, removed so they can't wake if the template ever gets SmartAI: -86980 Deviate Coiler 3630, -86988 / -86989
+--   Deviate Lurker 3641 (AIName ''), -86985 Fleeting Plainstrider 3246 (no entry rows).
+-- Removes Legion smart_scripts -86980..-86993 source 0 id 0 (one row each, 14 rows). Every spawn is zone 17, map 1.
+DELETE FROM `smart_scripts` WHERE `entryorguid` BETWEEN -86993 AND -86980 AND `source_type` = 0 AND `id` = 0 AND `action_type` = 11 AND `action_param1` = 46598 AND `target_type` = 10;
