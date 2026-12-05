@@ -1718,7 +1718,9 @@ namespace KezanFootball
                 if (Creature* coach = me->FindNearestCreature(FB_NPC_COACH_CROSSCHECK, 200.0f))
                     TalkToPlayer(coach, FB_TALK_COACH_KICK, player);
 
-                player->CastSpell(player, 76651, true);  // Legion's: Increased Mod Detected Range
+                // No 76651 (Increased Mod Detected Range, +1000 yd, infinite, death-persistent) on the player here, as
+                // UWOW had: it was saved with him and every hostile creature of Kezan and the Lost Isles noticed him from
+                // as far as it could see him. Retail puts it only on creatures (TDB creature_addon, e.g. 47606/23837).
                 me->SetFacingTo(me->GetAngle(GoalTargetPos.GetPositionX(), GoalTargetPos.GetPositionY()));
             }
 
