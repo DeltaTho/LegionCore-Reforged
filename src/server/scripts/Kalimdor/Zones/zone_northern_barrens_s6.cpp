@@ -397,8 +397,50 @@ private:
     bool _ended = false;
 };
 
+// Tonga's Spirit 34623, the actor of the eagle's summit scene
+// What the player should see: the ghostly Tonga goes when the eagle goes, whatever ends it. The eagle's own End() unsummons
+// him; this covers the ends that bypass the eagle's script: SummonProperties 821 flag 0x8 unsummons the eagle 100 ms after
+// its owner dies (Unit.cpp, the tempSummonList loop), and TempSummon::UnSummon runs no AI hook of the eagle, so the spirit
+// (summoned by the eagle, no properties) stood for the rest of his 60 s (walk W3 W5). Ours: the 0.5 s check.
+struct npc_northern_barrens_tonga_spirit : public ScriptedAI
+{
+    npc_northern_barrens_tonga_spirit(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = 500;
+
+        TempSummon* summon = me->ToTempSummon();
+        if (!summon || summon->IsDespawn())
+            return;
+
+        // The summoner is the eagle; once it is despawning or gone from the map, so is the spirit
+        Unit* eagle = summon->GetSummoner();
+        if (!eagle || !eagle->IsAlive() || (eagle->ToCreature() && eagle->ToCreature()->IsDespawn()))
+            summon->UnSummon();
+    }
+
+private:
+    uint32 _checkTimer = 500;
+};
+
 void AddSC_northern_barrens_s6()
 {
     RegisterSpellScript(spell_northern_barrens_tame_echeyakee);
     RegisterCreatureAI(npc_northern_barrens_tonga_eyes);
+    RegisterCreatureAI(npc_northern_barrens_tonga_spirit);
 }
