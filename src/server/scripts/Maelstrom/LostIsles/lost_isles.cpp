@@ -1601,13 +1601,23 @@ public:
         // C-L2a (L2 E4): the flight to the Wild Overlook has begun (14243 complete)
         bool IsFinishing() const { return onFinish; }
 
+        // F-B (walk WE W1): fly to waypoint 'pointId' next. SetNextWaypoint(id) leaves CurrentWP on the point after 'id', and
+        // npc_escortAI::MovementInform advances it once more after WaypointReached returns (ScriptedEscortAI.cpp:383-391), so
+        // naming the target itself skipped two points: the loop went on at 6 instead of 4, and the flight to the Overlook
+        // left out 26-27 (the climb out of the loop) and went straight down to 28 above the water. script_waypoint 36178 is
+        // numbered 1-34 without gaps.
+        void FlyToWaypointNext(uint32 pointId)
+        {
+            SetNextWaypoint(pointId - 2, false, false);
+        }
+
         void WaypointReached(uint32 i) override
         {
             switch(i)
             {
-                // last point of cycle. set 4 point, skipp start.
+                // last point of cycle: back to point 4, skipping the start by the deck
                 case 25:
-                    SetNextWaypoint(4, false, false);
+                    FlyToWaypointNext(4);
                     break;
                 case 34:
                     if (Player* player = GetPlayerForEscort())
@@ -1622,7 +1632,7 @@ public:
                         if (player->GetQuestStatus(QUEST_WARCHIEF_REVENGE) == QUEST_STATUS_COMPLETE)
                         {
                             sCreatureTextMgr->SendChat(me, TEXT_GENERIC_0, player->GetGUID());
-                            SetNextWaypoint(26, false, false);
+                            FlyToWaypointNext(26);
                             onFinish = true;
                         }
                     }
