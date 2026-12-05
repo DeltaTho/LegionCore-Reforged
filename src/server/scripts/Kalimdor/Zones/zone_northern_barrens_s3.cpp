@@ -49,7 +49,7 @@
  *   PassengerBoarded(apply) came; the ride checks for it 3 s after asking.
  * - 33386 is the clicker's minion (SummonProperties 1601 = SUMMON_CATEGORY_VEHICLE, Map::SummonCreature UNIT_MASK_MINION):
  *   Unit::_ExitVehicle despawns it 200 ms after its owner leaves the seat. Brutusk II / III are plain personal summons
- *   (WorldObject::SummonCreature with the player as viewer: only he sees them, and nobody's group): the ride despawns them.
+ *   (WorldObject::SummonCreature with the player as viewer: only he and his group see them): the ride despawns them.
  * - Personal summons are seen by creatures: the live Ashenvale mobs beside the road could attack the riders. Brutusk, the NPC
  *   riders and the actors are passive and immune to players and creatures; the player is unselectable while seated (ours, as
  *   MoP), cleared whenever he leaves the seat.
@@ -366,7 +366,7 @@ float GroundZ(WorldObject const* ref, float x, float y, float z)
     return ground > INVALID_HEIGHT ? ground : z;
 }
 
-// A personal summon of the player: only he sees it (WorldObject::canSeeOrDetect, the personal visibility list)
+// A personal summon of the player: only he and his group see it (WorldObject::canSeeOrDetect, the personal visibility list)
 Creature* SummonPrivate(Player* player, uint32 entry, Position const& pos)
 {
     return player->SummonCreature(entry, pos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
@@ -1603,7 +1603,12 @@ struct npc_nb_gorka : public ScriptedAI
             TalkToPlayer(me, SAY_GORKA_FOLLOW, player);
     }
 
-    void UpdateAI(uint32 /*diff*/) override { }
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!UpdateVictim())
+            return;
+        DoMeleeAttackIfReady();
+    }
 };
 
 void AddSC_northern_barrens_s3()
