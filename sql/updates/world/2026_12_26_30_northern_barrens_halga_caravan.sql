@@ -9,7 +9,7 @@
 --     incomplete-only in Legion; MoP's option conditions on menu 10514/0, carried to the menu Legion uses);
 --   * the arrival credit goes to the kodo's own passengers (CALL_KILLEDMONSTER on the vehicle itself credits each seated player);
 --   * the kodo keeps the guid of its own pack kodo (SUMMONED_UNIT -> stored target 1) and sends it away at the arrival and
---     when its rider leaves the seat (bail, death, logout; the kodo itself is the player's vehicle minion and the core removes it
+--     when its rider leaves the seat (death, logout, teleport; seat 5106 has no CAN_ENTER_OR_EXIT, so no voluntary exit; the kodo itself is the player's vehicle minion and the core removes it
 --     200 ms after its owner leaves the seat, Unit::_ExitVehicle);
 --   * the kodo takes no damage (Wowhead 13975 / 13949 comments: "you shouldn't die and caravan gets safely to Xroads").
 --   * the pack kodo 34432 gets SmartAI for one data row (despawn) and an evade row that keeps it following its lead kodo

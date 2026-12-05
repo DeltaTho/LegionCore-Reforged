@@ -4,7 +4,7 @@
 -- player is seated (Vehicle::AddPassenger boards in a VehicleJoinEvent on the next update) and also when the boarding cast fails
 -- (HandleSpellClick calls OnSpellClick whenever a click spell passed, e.g. a mounted player): the kodo set off without its rider,
 -- or the boarding's vehicle charm (Unit::SetCharmedBy clears the active motion slot) dropped the first leg; at waypoint 23 the kodo
--- completed 13975 for every player within 10 yd, rider or not; a rider who jumped off left the kodo walking the road alone; the
+-- completed 13975 for every player within 10 yd, rider or not; a rider who left the seat (death, logout; no voluntary exit) left the kodo walking the road alone; the
 -- pack kodo 34432 was never sent away (5 min) and the raiders could beat the lead kodo down.
 -- Now:
 --   * Rocco's option shows, and his SmartAI summon row runs, only with 13975 in the log and incomplete (MoP 04729e7eb's option
@@ -12,7 +12,7 @@
 --   * the route starts when the passenger is seated (PASSENGER_BOARDED, as Legion's own Lead Caravan Kodo 34430 does);
 --   * waypoint 23 completes 13975 for the kodo's passengers only (CALL_AREAEXPLOREDOREVENTHAPPENS on the vehicle itself credits
 --     each seated player, SmartScript.cpp);
---   * when its rider leaves the seat (jump off, death, logout, or the native eject at waypoint 24) the kodo stops, can no longer be
+--   * when its rider leaves the seat (death, logout, teleport, or the native eject at waypoint 24; seat 5106 has no CAN_ENTER_OR_EXIT, so no voluntary exit) the kodo stops, can no longer be
 --     boarded and fades 20 s later (the native finale still ends it 8 s after Balgor's data, as before), and its own pack kodo
 --     (stored on SUMMONED_UNIT) is sent away (SmartAI rows of 34432 from 2026_12_26_30);
 --   * the kodo takes no damage (Wowhead 13975: "No matter how many will attack you, you shouldn't die and caravan gets safely
