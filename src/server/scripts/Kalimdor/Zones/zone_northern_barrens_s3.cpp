@@ -1236,11 +1236,12 @@ struct npc_nb_brutusk_crisis : public npc_nb_brutusk_ride_base
 // siege!", "For the Horde!!", "Open the gates brothers! Let us welcome our visitors in true Horde fashion!"; guards come out
 // ("Blood and Thunder!", "For the Horde!!") and fight the skirmishers, "Drive them back! Back to Darnassus!", lightning on the
 // skirmishers; a Raging Ancient throws a boulder at Brutusk, who falls; both riders are thrown off, "Brutusk... NOOOOOO!!";
-// Kadrak throws his axe and the Ancient falls; "The siege is broken... for now. Follow me to Splintertree." - the credit
-// ("Splintertree Post Siege Broken"), and Kadrak walks into Splintertree to where his Splintertree self stands, and goes.
+// Kadrak throws his axe and the Ancient falls; "The siege is broken... for now. Follow me to Splintertree.", and Kadrak walks
+// into Splintertree to where his Splintertree self stands, and goes. The credit ("Splintertree Post Siege Broken").
 // Ours: the route, the actors' entries, counts and spots, every line's timing, the throw and the axe as emotes (64477 Throw
 // Brutusk Boulder is a dummy whose nearby-entry search would run at its 50 000 yd range), the Ancient killed by script,
-// Brutusk lying dead (a stand state: he keeps his AI so the scene can finish), the credit after "The siege is broken".
+// Brutusk lying dead (a stand state: he keeps his AI so the scene can finish), the credit as Brutusk falls, while the player is
+// still seated (walk W1: at "The siege is broken" it came 6.3 s after the set-down, and a hearth or logout there lost it).
 // ---------------------------------------------------------------------------------------------------------------------------
 enum RescueScene
 {
@@ -1454,6 +1455,9 @@ struct npc_nb_brutusk_rescue : public npc_nb_brutusk_ride_base
                 break;
             case EVENT_RESCUE_BRUTUSK_FALLS:
                 _events.CancelEvent(EVENT_RIDE_CHECK);
+                // The ride is done: credit while he is still on the seat, before the set-down (the scene below is only to watch)
+                if (IsRiding(player))
+                    GiveRideCredit(player, QUEST_TO_THE_RESCUE, NPC_BRUTUSK_RESCUE);
                 ReleasePassengers();
                 End(false);
                 me->SetStandState(UNIT_STAND_STATE_DEAD);
@@ -1479,7 +1483,6 @@ struct npc_nb_brutusk_rescue : public npc_nb_brutusk_ride_base
                 break;
             case EVENT_RESCUE_SIEGE_BROKEN:
                 Say(kadrak, SAY_KADRAK_RIDER_SIEGE_BROKEN);
-                GiveRideCredit(player, QUEST_TO_THE_RESCUE, NPC_BRUTUSK_RESCUE);
                 _events.ScheduleEvent(EVENT_RESCUE_KADRAK_LEAVES, 3000);
                 break;
             case EVENT_RESCUE_KADRAK_LEAVES:
