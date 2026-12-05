@@ -7,7 +7,7 @@
 -- turns back, "... oops.". Steps and timings as the TDB lists.
 -- Ours: the samophlange is summoned (Samophlange 162024, 2 yd in front of the NPC, 13 s / 7 s as TDB's respawn durations):
 -- TDB "respawns the closest 162024", but no 162024 is spawned in either TDB or in Legion. Break Samophlange's dummy targets
--- that object (Legion's condition 13/1/13727 OBJECT_ENTRY GO 162024), so it plays on the summoned one. Sputtervalve also ends
+-- that object (condition 13/1/13727 OBJECT_ENTRY GO 162024, added by 2026_12_27_07), so it plays on the summoned one. Sputtervalve also ends
 -- by walking to his spot and calling Brak and Nozzlepot home (both no-ops when they are there): if a 29024 hand-in cuts into
 -- the Read the Manual scene (2026_12_27_03, same NPC, CALL_TIMED_ACTIONLIST restarts), nobody is left standing in the camp.
 -- frFR: every text carries its BroadcastTextID, whose frFR text the core sends.
