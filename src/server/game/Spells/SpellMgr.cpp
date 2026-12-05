@@ -4106,6 +4106,14 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->AuraInterruptFlags[0] |= AURA_INTERRUPT_FLAG_DIRECT_DAMAGE;
     });
 
+    // Kezan Hot Rod ride (vehicle 34840): the 7.3.5 data ends the ride on any damage or hostile spell hit, so a looter's
+    // or citizen's swing threw the driver out at random. Server choice (user, 2026-12-05): the driver leaves only when the
+    // Hot Rod is destroyed or when he gets out himself.
+    ApplySpellFix({66392}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AuraInterruptFlags[0] &= ~(AURA_INTERRUPT_FLAG_HITBYSPELL | AURA_INTERRUPT_FLAG_TAKE_DAMAGE | AURA_INTERRUPT_FLAG_DIRECT_DAMAGE);
+    });
+
     //Affix: Bolster
     ApplySpellFix({209859, 241593, 221299 }, [](SpellInfo* spellInfo)
     {
