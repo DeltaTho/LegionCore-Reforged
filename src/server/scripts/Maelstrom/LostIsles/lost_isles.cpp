@@ -1662,6 +1662,7 @@ public:
 #include "../../EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // HoldInAir, ScheduleGravityRestore: a scripted set-down from the air
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 enum LostIslesL2aData
@@ -3487,7 +3488,37 @@ public:
             std::list<Creature*> Minions;
             caster->GetAllMinionsByEntry(Minions, NPC_KCGYI_GREELY);
             if (Minions.empty())
-                caster->CastSpell(caster, SPELL_KCGYI_SUMMON_GREELY, true);            
+            {
+                caster->CastSpell(caster, SPELL_KCGYI_SUMMON_GREELY, true);
+                GreetOnce(caster->ToPlayer());
+            }
+        }
+
+        // F-B (walks WG M2, C-L5b review M1): "I'VE GOT AN IDEA!" (39199 group 0, BroadcastText 39259, a yell) comes once per
+        // player when she first joins him after the 25110 hand-in, before he takes Morale Boost from her. It was her SmartAI
+        // AI-init row (Legion's 39199 id 0, removed in SQL), so every re-summon yelled it: zone change, login, resurrection
+        // and, since C-L5b's mine area rows, every walk back into the mine, Sky Falls or the lumber yard. The summon above is
+        // synchronous (73603, triggered), so the new minion is found at once. Ours: once per player per server run, only
+        // while 25122 is not yet taken (MoP yells it on the 73631 tick).
+        static void GreetOnce(Player* player)
+        {
+            if (!player || player->GetQuestStatus(QUEST_MORALE_BOOST) != QUEST_STATUS_NONE)
+                return;
+
+            std::list<Creature*> greelys;
+            player->GetAllMinionsByEntry(greelys, NPC_KCGYI_GREELY);
+            if (greelys.empty())
+                return;
+
+            {
+                static std::mutex lock;
+                static std::unordered_set<ObjectGuid> greeted;
+                std::lock_guard<std::mutex> guard(lock);
+                if (!greeted.insert(player->GetGUID()).second)
+                    return;
+            }
+
+            sCreatureTextMgr->SendChat(greelys.front(), 0, player->GetGUID());
         }
 
         void Register() override
