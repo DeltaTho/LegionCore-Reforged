@@ -575,12 +575,21 @@ public:
             DoCast(me, SPELL_SUMMON_ORE_CART);
         }
 
+        // The cart, his controlled guardian, is put in combat with him (Unit::SetInCombatState walks m_Controlled) and a guardian
+        // that is not a player's pet never leaves combat on its own (Unit::Update's combat timer; AnyPetAI never evades). The
+        // chain is a friendly spell on a unit in combat, which puts its caster in combat (Spell::DoSpellHitOnUnit, no
+        // SPELL_ATTR3_NO_INITIAL_AGGRO on 68122): re-hooking a cart still in combat started a new fight with no enemy, the
+        // escort evaded again at once and he walked "back" to the spot he stood on, over and over. The cart leaves the fight
+        // with him, before the chain goes back on.
         void EnterEvadeMode() override
         {
             npc_escortAI::EnterEvadeMode();
             me->SetReactState(REACT_DEFENSIVE);
             if (Creature* cart = Unit::GetCreature(*me, cartGUID))
+            {
+                cart->CombatStop(true);
                 me->CastSpell(cart, SPELL_VISUAL_ORE_CART_CHAIN, true);
+            }
         }
 
         // the miner is a private summon of his player: his lines go to that player only (TalkToPlayer), as Doc's (ours: a say
@@ -599,8 +608,11 @@ public:
             summon->setFaction(35);
             summon->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
             summon->SetReactState(REACT_PASSIVE);
-            SetFollowerGUID(summon->GetGUID());
-            //summon->GetMotionMaster()->MoveFollow(me, 1.0f, 0);
+            // He pulls it behind him on the chain. As the escort's follower it was sent to his next waypoint (npc_escortAI::
+            // MovePoint) at its own run speed, got there first, and its AnyPetAI then put it on a side follow
+            // (MovementInform POINT): it ran ahead and back around him at every point. A plain follow behind him instead (the
+            // follow matches his walk and speed, FollowMovementGenerator); it goes with him through RemoveAllControlled.
+            summon->GetMotionMaster()->MoveFollow(me, 1.0f, float(M_PI));
             cartGUID = summon->GetGUID();
         }
 
