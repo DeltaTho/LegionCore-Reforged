@@ -848,11 +848,19 @@ public:
                 target->ToPlayer()->GetQuestStatus(QUEST_CAPTURE_UNKNOWN) != QUEST_STATUS_INCOMPLETE)
                 return;
 
-            // The bunny is the camera: 70641 binds the player's sight to it, and its spawn facing frames the painting.
-            // Retail spawns it unable to turn (TDB StaticFlags3 CANNOT_TURN), but Spell::_cast turned it toward the
-            // player for this 68279 cast, and every client that created it later got that facing. Face it back first.
+            // The bunny is the camera: 70641 binds the player's sight to it and the client looks along its facing.
+            // Its sniffed spawn facing points out of the wall into the room (every floor spawn near each bunny lies in
+            // front of it), so the view looked away from the painting. Retail videos show the photo framing the
+            // painting from the room side. Face the bunny into the wall for the 3 s view, then back to its spawn facing.
             if (Creature* bunny = caster->ToCreature())
-                bunny->SetFacingTo(bunny->GetHomePosition().GetOrientation());
+            {
+                bunny->SetFacingTo(Position::NormalizeOrientation(bunny->GetHomePosition().GetOrientation() + float(M_PI)));
+                bunny->AddDelayedEvent(3500, [bunny]()
+                {
+                    if (!bunny->HasAura(SPELL_PHOTO_VISUAL_BIND_SIGHT))     // another photo of it still running keeps the turn
+                        bunny->SetFacingTo(bunny->GetHomePosition().GetOrientation());
+                });
+            }
 
             target->CastSpell(target, SPELL_PHOTO_VISUAL_SCREEN_EFFECT, true);
             target->CastSpell(caster, SPELL_PHOTO_VISUAL_BIND_SIGHT, true);
