@@ -2053,6 +2053,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void ReputationChanged(FactionEntry const* factionEntry);
         void CurrencyChanged(uint32 currencyID, int32 change);
         bool HasQuestForItem(uint32 itemid) const;
+        bool GetQuestItemNeededCount(uint32 itemid, uint32& needed) const;
         bool HasQuestForCreature(CreatureTemplate const* cInfo) const;
         bool HasQuestForGO(int32 GOId) const;
         void UpdateForQuestWorldObjects();

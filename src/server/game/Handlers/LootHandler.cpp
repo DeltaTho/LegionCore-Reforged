@@ -650,7 +650,10 @@ void WorldSession::HandleMasterLootItem(WorldPackets::Loot::MasterLootItem& pack
         }
 
         ItemPosCountVec dest;
-        InventoryResult msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.item.ItemID, item.count);
+        // a quest drop: no more than the target's quests still need
+        uint32 const lootCount = item.GetCountFor(target);
+        // 0: the target's quests need no more of it, the item stays for someone else
+        InventoryResult msg = lootCount ? target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.item.ItemID, lootCount) : EQUIP_ERR_CANT_EQUIP_EVER;
         if (item.follow_loot_rules && !loot->AllowedForPlayer(target, item.item.ItemID, item.item.CurrencyID, item.type, item.needs_quest, &item))
             msg = EQUIP_ERR_CANT_EQUIP_EVER;
         if (msg != EQUIP_ERR_OK)
@@ -668,10 +671,10 @@ void WorldSession::HandleMasterLootItem(WorldPackets::Loot::MasterLootItem& pack
         // list of players allowed to receive this item in trade
         // not move item from loot to target inventory
         Item* newitem = target->StoreNewItem(dest, item.item.ItemID, true, item.item.RandomPropertiesID, item.GetAllowedLooters(), item.item.ItemBonus.BonusListIDs, item.item.ItemBonus.Context);
-        target->SendNewItem(newitem, uint32(item.count), false, false, true);
-        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_ITEM, item.item.ItemID, item.count);
-        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_TYPE, loot->loot_type, item.count);
-        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_EPIC_ITEM, item.item.ItemID, item.count);
+        target->SendNewItem(newitem, lootCount, false, false, true);
+        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_ITEM, item.item.ItemID, lootCount);
+        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_TYPE, loot->loot_type, lootCount);
+        target->UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_EPIC_ITEM, item.item.ItemID, lootCount);
 
         // mark as looted
         item.count = 0;

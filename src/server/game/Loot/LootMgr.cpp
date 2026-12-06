@@ -642,6 +642,66 @@ static bool IsBookLootAllowedOnMap(uint32 mapId)
     return (sWorld->getIntConfig(CONFIG_ARTIFACT_KNOWLEDGE_BOOK_RAIDS) & raidBit) != 0;
 }
 
+// A quest drop (QuestRequired) of a quest item (bonding "quest item") that an item objective asks
+// for stops at what the player's quests still need, so the rest of a stack is not left in the bags
+// once the quest is handed in; 0 when they need no more. Everything else keeps its count: other
+// loot, quest drops no objective asks for (quest source items), and objective items that are not
+// quest items (tradeable turn-ins players keep or sell, such as Arcane Tome or Un'Goro Soil).
+uint32 LootItem::GetCountFor(Player const* player) const
+{
+    if (!needs_quest || currency || !player)
+        return count;
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.ItemID);
+    if (!proto || proto->GetBonding() != BIND_QUEST_ITEM)
+        return count;
+
+    uint32 needed = 0;
+    if (!player->GetQuestItemNeededCount(item.ItemID, needed))
+        return count;
+
+    return std::min(count, needed);
+}
+
+// Closes a quest slot for this player only, as if he had looted it, without giving anything (his
+// quests need no more of the item). A free for all slot was counted once per player; any other
+// was counted once, so it is only spent, and the count lowered, when no other player still has it.
+void Loot::CloseQuestItemFor(Player const* player, QuestItem& qitem)
+{
+    if (qitem.is_looted)
+        return;
+
+    qitem.is_looted = true;
+
+    LootItem& item = quest_items[qitem.index];
+    if (!item.freeforall)
+    {
+        for (auto const& entry : PlayerQuestItems)
+            if (entry.first != player->GetGUIDLow())
+                for (QuestItem const& other : *entry.second)
+                    if (other.index == qitem.index && !other.is_looted)
+                        return;
+
+        item.is_looted = true;
+    }
+
+    if (unlootedCount)
+        --unlootedCount;
+}
+
+// Before the loot window is built: so a loot holding nothing else for the player ends up looted
+// (corpse released for skinning, chest despawned, container destroyed on release).
+void Loot::CloseUnneededQuestItemsFor(Player const* player)
+{
+    QuestItemMap::const_iterator itr = PlayerQuestItems.find(player->GetGUIDLow());
+    if (itr == PlayerQuestItems.end())
+        return;
+
+    for (QuestItem& qitem : *itr->second)
+        if (!qitem.is_looted && !quest_items[qitem.index].is_looted && !quest_items[qitem.index].GetCountFor(player))
+            CloseQuestItemFor(player, qitem);
+}
+
 // Basic checks for player/item compatibility - if false no chance to see the item in the loot
 bool LootItem::AllowedForPlayer(Player const* player) const
 {
@@ -1943,13 +2003,18 @@ void Loot::BuildLootResponse(WorldPackets::Loot::LootResponse& packet, Player* v
             if (personal)
                 canLoot = !item.is_looted;
 
+            // a quest drop the viewer's quests no longer need is not offered
+            uint32 const quantity = item.GetCountFor(viewer);
+            if (!quantity)
+                canLoot = false;
+
             TC_LOG_DEBUG("loot", "Loot::BuildLootResponse canLoot %i personal %u LootListID %i is_looted %u ItemID %u", canLoot, personal, item.LootListID, qi->is_looted, item.item.ItemID);
 
             if (canLoot)
             {
                 WorldPackets::Loot::LootItem lootItem;
                 lootItem.LootListID = item.LootListID ? item.LootListID : (items.size() + (qi - q_list->begin()) + 1);
-                lootItem.Quantity = item.count;
+                lootItem.Quantity = quantity;
                 lootItem.Loot.Initialize(item);
 
                 if (item.follow_loot_rules)

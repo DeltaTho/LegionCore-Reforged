@@ -2025,7 +2025,9 @@ void Group::CountTheRoll(Roll* roll)
                 player->UpdateAchievementCriteria(CRITERIA_TYPE_ROLL_NEED_ON_LOOT, roll->item.ItemID, maxresul);
 
                 ItemPosCountVec dest;
-                InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, roll->item.ItemID, item->count);
+                // 0: a quest drop the winner's quests need no more of
+                uint32 const rollCount = item->GetCountFor(player);
+                InventoryResult msg = rollCount ? player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, roll->item.ItemID, rollCount) : EQUIP_ERR_CANT_EQUIP_EVER;
                 if (msg == EQUIP_ERR_OK)
                 {
                     item->is_looted = true;
@@ -2085,7 +2087,9 @@ void Group::CountTheRoll(Roll* roll)
                 if (rollvote == GREED)
                 {
                     ItemPosCountVec dest;
-                    InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, roll->item.ItemID, item->count);
+                    // 0: a quest drop the winner's quests need no more of
+                    uint32 const rollCount = item->GetCountFor(player);
+                    InventoryResult msg = rollCount ? player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, roll->item.ItemID, rollCount) : EQUIP_ERR_CANT_EQUIP_EVER;
                     if (msg == EQUIP_ERR_OK)
                     {
                         item->is_looted = true;

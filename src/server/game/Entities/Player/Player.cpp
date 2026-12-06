@@ -12372,6 +12372,8 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
         }
         packet.AELooting = AoeLoot;
         loot->isOpen = true;
+        // quest drops this player's quests no longer need are closed for him, not shown
+        loot->CloseUnneededQuestItemsFor(this);
         loot->BuildLootResponse(packet, this, permission, groupThreshold);
 
         SendDirectMessage(packet.Write());
@@ -12386,6 +12388,7 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
             packetPers.AcquireReason = loot_type;
             packetPers.Owner = guid;
             packetPers.AELooting = true;
+            lootPesonal->CloseUnneededQuestItemsFor(this);
             lootPesonal->BuildLootResponse(packetPers, this, ALL_PERMISSION, groupThreshold);
             SendDirectMessage(packetPers.Write());
             lootPesonal->isOpen = true;
@@ -21704,6 +21707,54 @@ bool Player::HasQuestForItem(uint32 itemid) const
         }
     }
     return false;
+}
+
+// Whether an item objective of a quest in the log (incomplete or complete, delivery quests, as
+// UpdateQuestItemObjectives keeps them) asks for the item; if so, needed = how many more the
+// quests still want: their Amounts together (the items in the bags count for all of them at once,
+// and handing one in takes its share away from the others) less what the bags hold, and 0 once
+// no incomplete quest still lacks the item.
+bool Player::GetQuestItemNeededCount(uint32 itemid, uint32& needed) const
+{
+    needed = 0;
+    uint32 asked = 0;
+    bool objective = false;
+    bool lacking = false;
+    for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+    {
+        uint32 questid = GetQuestSlotQuestId(i);
+        if (!questid)
+            continue;
+
+        QuestStatusData const* status = const_cast<Player*>(this)->getQuestStatus(questid);
+        if (!status || (status->Status != QUEST_STATUS_INCOMPLETE && status->Status != QUEST_STATUS_COMPLETE))
+            continue;
+
+        Quest const* qInfo = sQuestDataStore->GetQuestTemplate(questid);
+        if (!qInfo || !qInfo->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER))
+            continue;
+
+        for (QuestObjective const& obj : qInfo->GetObjectives())
+        {
+            if (obj.Type != QUEST_OBJECTIVE_ITEM || uint32(obj.ObjectID) != itemid || obj.Amount <= 0)
+                continue;
+
+            objective = true;
+            asked += uint32(obj.Amount);
+            if (status->Status == QUEST_STATUS_INCOMPLETE && GetQuestObjectiveData(qInfo, obj.StorageIndex) < obj.Amount)
+                lacking = true;
+        }
+    }
+
+    if (!objective)
+        return false;
+
+    // the bags only, as the objectives count them
+    uint32 held = GetItemCount(itemid, false);
+    if (lacking && asked > held)
+        needed = asked - held;
+
+    return true;
 }
 
 bool Player::HasQuestForCreature(CreatureTemplate const* cInfo) const
@@ -33572,11 +33623,15 @@ bool Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore cons
         else
         {
             ItemPosCountVec dest;
-            InventoryResult msg = CanStoreNewItem(bag, slot, dest, lootItem->item.ItemID, lootItem->count);
+            uint32 const lootCount = lootItem->GetCountFor(this);
+            if (!lootCount)     // a quest drop the quests no longer need
+                continue;
+
+            InventoryResult msg = CanStoreNewItem(bag, slot, dest, lootItem->item.ItemID, lootCount);
             if (msg != EQUIP_ERR_OK && slot != NULL_SLOT)
-                msg = CanStoreNewItem(bag, NULL_SLOT, dest, lootItem->item.ItemID, lootItem->count);
+                msg = CanStoreNewItem(bag, NULL_SLOT, dest, lootItem->item.ItemID, lootCount);
             if (msg != EQUIP_ERR_OK && bag != NULL_BAG)
-                msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, lootItem->item.ItemID, lootItem->count);
+                msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, lootItem->item.ItemID, lootCount);
             if (msg != EQUIP_ERR_OK)
             {
                 SendEquipError(msg, NULL, NULL, lootItem->item.ItemID);
@@ -33584,7 +33639,7 @@ bool Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore cons
             }
 
             Item* pItem = StoreNewItem(dest, lootItem->item.ItemID, true, lootItem->item.RandomPropertiesID, GuidSet(), lootItem->item.ItemBonus.BonusListIDs, lootItem->item.ItemBonus.Context);
-            SendNewItem(pItem, lootItem->count, false, false, broadcast);
+            SendNewItem(pItem, lootCount, false, false, broadcast);
         }
     }
     if (max_slot > 0)
@@ -33666,15 +33721,26 @@ void Player::StoreLootItem(uint8 lootSlot, Loot* loot)
     }
 
     volatile uint32 ItemID = item->item.ItemID;
-    volatile uint32 count = item->count;
+    // a quest drop: no more than the player's quests still need
+    uint32 const lootCount = item->GetCountFor(this);
+    volatile uint32 count = lootCount;
     volatile uint32 objEntry = loot->objEntry;
     volatile ObjectGuid objGuid = loot->objGuid;
+
+    // a quest drop the player's quests no longer need (another corpse of the same AoE loot or an
+    // older loot window completed them): the slot is closed for him as if looted, nothing stored
+    if (!lootCount && qitem)
+    {
+        loot->CloseQuestItemFor(this, *qitem);
+        SendNotifyLootItemRemoved(lootSlot, loot);
+        return;
+    }
 
     // TC_LOG_DEBUG("loot", "Player::StoreLootItem ItemID %u count %u objEntry %u", ItemID, count, objEntry);
     SpecialLootLogs(loot->LootSourceGuid, ItemID);
 
     ItemPosCountVec dest;
-    InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item->item.ItemID, item->count, NULL, bool(qitem));
+    InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item->item.ItemID, lootCount, NULL, bool(qitem));
     if (msg != EQUIP_ERR_OK)
     {
         SendEquipError(msg, NULL, NULL, item->item.ItemID);
@@ -33738,21 +33804,21 @@ void Player::StoreLootItem(uint8 lootSlot, Loot* loot)
                     guild->AddGuildNews(GUILD_NEWS_ITEM_LOOTED, GetGUID(), 0, item->item.ItemID, newitem);
 
         if (loot->personal && newitem->GetQuality() >= uint32(ITEM_QUALITY_UNCOMMON))
-            SendDisplayToast(item->item.ItemID, ToastType::ITEM, loot->bonusLoot, item->count, (DisplayToastMethod)newitem->GetDisplayToastMethod(), 0, newitem);
+            SendDisplayToast(item->item.ItemID, ToastType::ITEM, loot->bonusLoot, lootCount, (DisplayToastMethod)newitem->GetDisplayToastMethod(), 0, newitem);
         else if (newitem->GetQuality() >= uint32(ITEM_QUALITY_LEGENDARY))
-            SendDisplayToast(item->item.ItemID, ToastType::ITEM, loot->bonusLoot, item->count, (DisplayToastMethod)newitem->GetDisplayToastMethod(), 0, newitem);
+            SendDisplayToast(item->item.ItemID, ToastType::ITEM, loot->bonusLoot, lootCount, (DisplayToastMethod)newitem->GetDisplayToastMethod(), 0, newitem);
 
         if (proto->GetQuality() == ITEM_QUALITY_LEGENDARY && proto->GetExpansion() == EXPANSION_LEGION)
             m_killPoints = 0.0f;
     }
 
-    SendNewItem(newitem, uint32(item->count), false, false, true, loot->bonusLoot);
-    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_ITEM, item->item.ItemID, item->count);
-    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_TYPE, loot->loot_type, item->count);
-    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_EPIC_ITEM, item->item.ItemID, item->count);
+    SendNewItem(newitem, lootCount, false, false, true, loot->bonusLoot);
+    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_ITEM, item->item.ItemID, lootCount);
+    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_TYPE, loot->loot_type, lootCount);
+    UpdateAchievementCriteria(CRITERIA_TYPE_LOOT_EPIC_ITEM, item->item.ItemID, lootCount);
 
     //AddTrackingQuestIfNeeded(loot->LootSourceGuid);
-	sScriptMgr->OnLootItem(this, newitem, item->count);
+	sScriptMgr->OnLootItem(this, newitem, lootCount);
 }
 
 uint8 Player::CalculateTalentsPoints() const

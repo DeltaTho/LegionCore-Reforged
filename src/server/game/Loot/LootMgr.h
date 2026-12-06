@@ -228,6 +228,10 @@ struct TC_GAME_API LootItem
     // Basic checks for player/item compatibility - if false no chance to see the item in the loot
     bool AllowedForPlayer(Player const* player) const;
 
+    // How many of this item the player gets: a quest-item drop for an item objective no more than his
+    // quests still need, 0 once they need no more; any other item its full count
+    uint32 GetCountFor(Player const* player) const;
+
     void AddAllowedLooter(Player const* player);
     const GuidSet & GetAllowedLooters() const { return allowedGUIDs; }
 };
@@ -397,6 +401,9 @@ struct TC_GAME_API Loot
 
     void NotifyItemRemoved(uint8 lootIndex);
     void NotifyQuestItemRemoved(uint8 questIndex);
+    // quest drops the player's quests no longer need: closed for him alone, nothing given
+    void CloseQuestItemFor(Player const* player, QuestItem& qitem);
+    void CloseUnneededQuestItemsFor(Player const* player);
     void NotifyMoneyRemoved(uint64);
     void AddLooter(ObjectGuid GUID);
     void RemoveLooter(ObjectGuid GUID);
