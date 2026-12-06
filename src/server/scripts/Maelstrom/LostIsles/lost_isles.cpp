@@ -108,6 +108,7 @@ enum isle_npc
     NPC_FRIGHTENED_MINER                         = 35813, // Frightened Miner
     NPC_FOREMAN_DAMPWICK                         = 35769, // Foreman Dampwick
     NPC_ORE_CART                                 = 35814, // Miner Troubles Ore Cart 35814
+    NPC_FREEZYA                                  = 35897, // Weed Whacker plant
     NPC_QUEST_MINE_TROUBLES_CREDIT               = 35816,
     NPC_CLUSTER_CLUCK_KILL_CREDIT                = 38117, // Cluster Cluck Kill Credit
     NPC_RAPTOR                                   = 38187,
@@ -1106,6 +1107,59 @@ public:
     SpellScript* GetSpellScript() const override
     {
         return new spell_weed_whacker_SpellScript();
+    }
+};
+
+// 68213 Weed Whacker, the tick of the 68212 aura (every 0.5 s): "Inflict 200 damage to all deadly plants within 2 yards"
+// - Freezya (35897) scales to the player's level and keeps that level's full armour (base armour = mitigation / 2.6),
+//   so the physical 200 comes down to ~144 (1 - 1/3.6) against a plant with 152 health at level 10 and 233 at 13:
+//   the damage is doubled before armour (~289), one tick per plant up to level 14;
+// - the 2 yards (plus the plant's 0.75-1.5 combat reach) are less than the 5.6 yards a player covers per tick at the
+//   aura's +60% run speed: plants within 5 yards of the player are added, so walking by or through one always hits it.
+class spell_weed_whacker_tick : public SpellScriptLoader
+{
+public:
+    spell_weed_whacker_tick() : SpellScriptLoader("spell_weed_whacker_tick") { }
+
+    class spell_weed_whacker_tick_SpellScript : public SpellScript
+    {
+        PrepareSpellScript(spell_weed_whacker_tick_SpellScript);
+
+        void AddNearbyPlants(std::list<WorldObject*>& targets)
+        {
+            Unit* caster = GetCaster();
+            if (!caster)
+                return;
+
+            std::list<Creature*> plants;
+            caster->GetCreatureListWithEntryInGrid(plants, NPC_FREEZYA, 10.0f);
+            for (Creature* plant : plants)
+            {
+                if (!plant->IsAlive() || caster->GetExactDist(plant) > 5.0f || !caster->IsValidAttackTarget(plant)
+                    || !caster->IsWithinLOSInMap(plant))
+                    continue;
+
+                if (std::find(targets.begin(), targets.end(), plant) == targets.end())
+                    targets.push_back(plant);
+            }
+        }
+
+        void DoubleDamage(SpellEffIndex /*effIndex*/)
+        {
+            SetHitDamage(GetHitDamage() * 2);
+        }
+
+        void Register() override
+        {
+            OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_weed_whacker_tick_SpellScript::AddNearbyPlants, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+            OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_weed_whacker_tick_SpellScript::AddNearbyPlants, EFFECT_1, TARGET_UNIT_SRC_AREA_ENEMY);
+            OnEffectHitTarget += SpellEffectFn(spell_weed_whacker_tick_SpellScript::DoubleDamage, EFFECT_1, SPELL_EFFECT_SCHOOL_DAMAGE);
+        }
+    };
+
+    SpellScript* GetSpellScript() const override
+    {
+        return new spell_weed_whacker_tick_SpellScript();
     }
 };
 
@@ -5948,6 +6002,7 @@ void AddSC_lost_isle()
     new npc_orc_scout();
     new npc_strangle_vine();
     new spell_weed_whacker();
+    new spell_weed_whacker_tick();
     new npc_bastia();
     new npc_gyrochoppa();
     new spell_mmut_phase_controller();
