@@ -448,8 +448,16 @@ class spell_hun_kill_command : public SpellScriptLoader
                             if (Creature* petCreature = pet->ToCreature())
                                 petCreature->AI()->AttackStart(target);
 
-                            if (!pet->IsWithinMeleeRange(target))
-                                pet->CastSpell(target, 118171, false);
+                            // [B8] temporary diagnostic
+                            {
+                                bool const inMelee = pet->IsWithinMeleeRange(target);
+                                int32 leapResult = -1;
+                                if (!inMelee)
+                                    leapResult = int32(pet->CastSpell(target, 118171, false));
+                                TC_LOG_ERROR("misc", "[B8] Kill Command: pet %s (entry %u) %.2f yd from %s, in melee %u, 118171 %s (result %d)",
+                                    pet->GetGUID().ToString().c_str(), pet->GetEntry(), pet->GetExactDist(target), target->GetGUID().ToString().c_str(),
+                                    uint32(inMelee), inMelee ? "not cast" : "cast", leapResult);
+                            }
 
                             if (caster->HasAura(197248)) // Master of Beasts
                                 if (Unit* hati = caster->GetHati())

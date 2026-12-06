@@ -530,7 +530,12 @@ void PetAI::DoAttack(Unit* target, bool chase)
             // A charge in progress (Kill Command's leap) is not cut short: an owner's shot calls this again for an assisting pet,
             // and the Clear() threw the charge away for a run. The pet chases its victim when it arrives (MovementInform).
             if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == POINT_MOTION_TYPE)
+            {
+                // [B8] temporary diagnostic
+                TC_LOG_ERROR("misc", "[B8] PetAI::DoAttack: %s (entry %u) attack on %s kept the charge in progress (no Clear)",
+                    me->GetGUID().ToString().c_str(), me->GetEntry(), target->GetGUID().ToString().c_str());
                 return;
+            }
             me->GetMotionMaster()->Clear();
             me->GetMotionMaster()->MoveChase(target, me->GetAttackDist() - 0.5f);
         }
@@ -572,6 +577,11 @@ void PetAI::MovementInform(uint32 moveType, uint32 data)
             me->GetMotionMaster()->MoveIdle();
             // a pet that charged its target (Kill Command's leap) goes on chasing it, as one sent by the attack command does
             bool const charged = data == EVENT_CHARGE || data == EVENT_CHARGE_PREPATH;
+            // [B8] temporary diagnostic
+            if (charged)
+                TC_LOG_ERROR("misc", "[B8] PetAI::MovementInform: %s (entry %u) arrived from charge %u, victim %s, re-chase %s",
+                    me->GetGUID().ToString().c_str(), me->GetEntry(), data,
+                    me->getVictim() ? me->getVictim()->GetGUID().ToString().c_str() : "none", me->getVictim() ? "yes" : "no");
             if (me->GetCharmInfo() && (me->GetCharmInfo()->IsCommandAttack() || charged) && me->getVictim())
                 me->GetMotionMaster()->MoveChase(me->getVictim(), me->GetAttackDist() - 0.5f);
             if (me->GetCharmerOrOwner() && me->GetCharmInfo() && me->GetCharmInfo()->IsFollowing())

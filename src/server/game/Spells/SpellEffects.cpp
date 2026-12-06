@@ -6849,6 +6849,15 @@ void Spell::EffectCharge(SpellEffIndex effIndex)
             spellEffectExtraData->SpellVisualId = m_spellInfo->GetEffect(effIndex, m_diffMode)->MiscValueB;
         }
 
+        // [B8] temporary diagnostic
+        {
+            G3D::Vector3 const end = m_preGeneratedPath ? m_preGeneratedPath->GetActualEndPosition() : G3D::Vector3(unitTarget->GetPositionX(), unitTarget->GetPositionY(), unitTarget->GetPositionZ());
+            TC_LOG_ERROR("misc", "[B8] EffectCharge: spell %u caster %s (entry %u) target %s dist %.2f path type %u points %u dest %.2f %.2f %.2f speed %.2f",
+                m_spellInfo->Id, m_caster->GetGUID().ToString().c_str(), m_caster->GetEntry(), unitTarget->GetGUID().ToString().c_str(),
+                m_caster->GetExactDist(unitTarget), m_preGeneratedPath ? uint32(m_preGeneratedPath->GetPathType()) : 0u,
+                m_preGeneratedPath ? uint32(m_preGeneratedPath->GetPath().size()) : 0u, end.x, end.y, end.z, speed);
+        }
+
         // Spell is not using explicit target - no generated path
         if (!m_preGeneratedPath || m_preGeneratedPath->GetPathType() == PATHFIND_BLANK)
         {

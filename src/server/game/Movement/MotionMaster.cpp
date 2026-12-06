@@ -457,7 +457,12 @@ void MotionMaster::MoveCharge(PathGenerator const& path, float speed /*= SPEED_C
 {
     // The inner MoveCharge is a no-op in this case: launching the spline anyway would move the unit without an owning generator
     if (ChargeIsBlocked())
+    {
+        // [B8] temporary diagnostic
+        TC_LOG_ERROR("misc", "[B8] MoveCharge: %s (entry %u) charge blocked by controlled movement type %u",
+            _owner->GetGUID().ToString().c_str(), _owner->GetEntry(), uint32(GetMotionSlotType(MOTION_SLOT_CONTROLLED)));
         return;
+    }
 
     G3D::Vector3 dest = path.GetActualEndPosition();
 
@@ -471,21 +476,14 @@ void MotionMaster::MoveCharge(PathGenerator const& path, float speed /*= SPEED_C
         init.SetFacing(target);
     if (spellEffectExtraData)
         init.SetSpellEffectExtraData(*spellEffectExtraData);
-    if (init.Launch())
-        return;
-
-    // The path was refused (Movement::MoveSplineInitArgs::Validate): the pre-path generator, which launches no movement of its own,
-    // would hold the controlled slot over the unit's old spline (a pet then walked on to its chase spot instead of charging).
-    // Charge straight to the end of the path instead.
-    Movement::PointsArray const& points = path.GetPath();
-    TC_LOG_ERROR("misc", "MotionMaster::MoveCharge: %s refused a charge path of %u points (start %.2f yd from the unit), charging straight",
-        _owner->GetGUID().ToString().c_str(), uint32(points.size()), points.empty() ? 0.0f : _owner->GetExactDist(points[0].x, points[0].y, points[0].z));
-
-    ObjectGuid const faceTargetGuid = target ? target->GetGUID() : ObjectGuid::Empty;
-    if (_owner->GetTypeId() == TYPEID_PLAYER)
-        Mutate(new PointMovementGenerator<Player>(EVENT_CHARGE, dest.x, dest.y, dest.z, false, speed, faceTargetGuid, spellEffectExtraData), MOTION_SLOT_CONTROLLED);
-    else
-        Mutate(new PointMovementGenerator<Creature>(EVENT_CHARGE, dest.x, dest.y, dest.z, false, speed, faceTargetGuid, spellEffectExtraData), MOTION_SLOT_CONTROLLED);
+    if (!init.Launch())
+    {
+        // [B8] temporary diagnostic
+        Movement::PointsArray const& points = path.GetPath();
+        TC_LOG_ERROR("misc", "[B8] MoveCharge: %s (entry %u) charge path of %u points refused by the spline (start %.2f yd from the unit)",
+            _owner->GetGUID().ToString().c_str(), _owner->GetEntry(), uint32(points.size()),
+            points.empty() ? 0.0f : _owner->GetExactDist(points[0].x, points[0].y, points[0].z));
+    }
 }
 
 void MotionMaster::MoveKnockbackFrom(float srcX, float srcY, float speedXY, float speedZ, Movement::SpellEffectExtraData const* spellEffectExtraData /*= nullptr*/)
