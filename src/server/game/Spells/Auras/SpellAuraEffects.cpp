@@ -2350,6 +2350,14 @@ void AuraEffect::CleanupTriggeredSpells(Unit* target)
         if (uint32(m_spellInfo->GetDuration(m_diffMode)) == m_spellInfo->GetEffect(GetEffIndex(), m_diffMode)->ApplyAuraPeriod)
             return;
 
+        // The same case with a period just short of the duration (71091 It's A Town-In-A-Box: 6 s, one tick at 5.5 s
+        // that casts the Parachute 70988): the aura ticks once and ends, so what the tick cast is its outcome, not a
+        // state it maintains. Taking it off here cost the player his parachute half a second after it opened.
+        int32 const duration = m_spellInfo->GetDuration(m_diffMode);
+        int32 const period = int32(m_spellInfo->GetEffect(GetEffIndex(), m_diffMode)->ApplyAuraPeriod);
+        if (period > 0 && duration > period && duration < 2 * period)
+            return;
+
         if (tProto->GetAuraOptions(m_diffMode)->CumulativeAura)
             if (GetTotalTicks() < static_cast<int32>(tProto->GetAuraOptions(m_diffMode)->CumulativeAura))
                 return;
