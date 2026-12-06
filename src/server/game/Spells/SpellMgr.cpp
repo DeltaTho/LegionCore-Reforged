@@ -3713,6 +3713,13 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->GetMisc()->MiscData.Attributes[0] |= SPELL_ATTR0_IMPOSSIBLE_DODGE_PARRY_BLOCK;
     });
 
+    // Kill Command (the pet's leap to the target, also cast by Flanking Strike and Dire Frenzy): it deals no damage, so a miss,
+    // dodge or parry only cancelled the leap (the Charge moves only on a hit). Like the warriors' Charge (100, 126664), always hits.
+    ApplySpellFix({118171}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->GetMisc()->MiscData.Attributes[3] |= SPELL_ATTR3_IGNORE_HIT_RESULT;
+    });
+
     ApplySpellFix({154932, 156743, 188189}, [](SpellInfo* spellInfo)
     {
         spellInfo->GetMisc()->MiscData.Attributes[0] |= SPELL_ATTR0_DEBUFF;
