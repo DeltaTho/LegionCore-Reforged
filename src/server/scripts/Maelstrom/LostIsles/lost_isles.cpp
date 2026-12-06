@@ -1075,8 +1075,9 @@ public:
             if (!caster || caster->GetTypeId() != TYPEID_PLAYER)
                 return;
 
-            if (caster->GetTypeId() == TYPEID_PLAYER &&
-                caster->ToPlayer()->GetQuestStatus(QUEST_WEED_WHACKER) != QUEST_STATUS_INCOMPLETE)
+            // Usable (on and off) until the quest is turned in: the 100th plant completes it, and the player may still be in the vale.
+            QuestStatus const status = caster->ToPlayer()->GetQuestStatus(QUEST_WEED_WHACKER);
+            if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
                 return;
 
             if (caster->HasAura(SPELL_WEED_WHACKER))
