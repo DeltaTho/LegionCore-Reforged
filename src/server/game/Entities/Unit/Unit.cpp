@@ -24672,6 +24672,15 @@ void Unit::_ExitVehicle(Position const* exitPosition)
         player->SetFallInformation(0, pos.GetPositionZ());
         player->ResummonPetTemporaryUnSummonedIfAny();
         player->SummonLastSummonedBattlePet();
+
+        // The pet bar is sent while the client is still bringing its vehicle bar down and the main bar back (the resummoned
+        // pet's from its load, a kept pet's never: the exit only clears the vehicle bar), and the client does not show it
+        // until a /reload asks for it again (WorldSession::HandleRequestPetInfo). Send it once more when the change is over.
+        player->AddDelayedEvent(1000, [player]() -> void
+        {
+            if (player->IsInWorld() && player->GetPet() && !player->GetVehicle() && player->GetCharmGUID().IsEmpty())
+                player->PetSpellInitialize();
+        });
     }
 
     AddUnitState(UNIT_STATE_MOVE);
