@@ -2122,11 +2122,14 @@ public:
     {
         npc_sling_rocketAI(Creature* creature) : npc_escortAI(creature) {}
 
-        bool PlayerOn;
-        void Reset() override
-        {
-             PlayerOn       = false;
-        }
+        // 14244 Up, Up & Away!: the rider's seat (vehicle 524, seat 6026) is a passenger seat without
+        // VEHICLE_SEAT_FLAG_CAN_CONTROL, so boarding never charms the rocket to him and he keeps his own character as
+        // mover. This AI used to call player->SetClientControl(me, 0) after boarding, as the rides with a control seat
+        // in this file do (gyrochoppa 5706, cyclone 5746: there Unit::RemoveCharmedBy gives the control back at the
+        // exit). Here nothing did: the client's active mover and viewpoint stayed on the rocket, and after the landing
+        // the player could not move until a relog. The rocket takes nothing from its rider now, so every way off it
+        // (landing, logout, death, the rocket despawning) leaves him in control.
+        void Reset() override { }
 
         void OnCharmed(bool /*apply*/) override
         {
@@ -2138,7 +2141,6 @@ public:
             if (!apply || who->GetTypeId() != TYPEID_PLAYER)
                 return;
 
-             PlayerOn = true;
              Start(false, true, who->GetGUID());
              who->ToPlayer()->PlayDistanceSound(2304, who->ToPlayer());
              me->CastSpell(me, SPELL_VISUAL_ROCKET_BLAST, true);
@@ -2161,18 +2163,6 @@ public:
                     break;
                 default:
                     break;
-            }
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            npc_escortAI::UpdateAI(diff);
-            
-            if (PlayerOn)
-            {
-                if (Player* player = GetPlayerForEscort())
-                    player->SetClientControl(me, 0);
-                PlayerOn = false;
             }
         }
     };
