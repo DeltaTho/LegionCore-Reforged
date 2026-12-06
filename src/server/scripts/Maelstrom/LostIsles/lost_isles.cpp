@@ -1243,6 +1243,60 @@ public:
              Start(false, true, who->GetGUID());
         }
 
+        // The ride keeps going through the SI:7 (B20, 14240 To the Cliffs; also 39152 on 25100 Let's Ride).
+        // Retail Bastia is attackable (TDB 12.1 and 4.4.2 unit_flags 0; seat 6146 hides only the rider, 0x00100000),
+        // so the SI:7 may strike it, but a scripted ride does not stop. npc_escortAI holds the next waypoint while the
+        // creature has a victim, and its AttackStart chases (turns to) the attacker and its evade walks back to where the
+        // fight began; Start() also strips the template's UNIT_FLAG_IMMUNE_TO_NPC. While a player rides, Bastia drops its
+        // combat state, starts no attack of its own and skips the evade, so the path goes on.
+        bool CarriesPlayer() const
+        {
+            if (Vehicle* kit = me->GetVehicleKit())
+                for (auto const& seat : kit->Seats)
+                    if (seat.second.Passenger.Guid.IsPlayer())
+                        return true;
+            return false;
+        }
+
+        void LeaveCombat()
+        {
+            if (me->getVictim())
+                me->AttackStop();
+            if (me->isInCombat())
+                me->ClearInCombat();
+        }
+
+        void MoveInLineOfSight(Unit* who) override
+        {
+            if (CarriesPlayer())
+                return;
+            npc_escortAI::MoveInLineOfSight(who);
+        }
+
+        void AttackStart(Unit* who) override
+        {
+            if (CarriesPlayer())
+                return;
+            npc_escortAI::AttackStart(who);
+        }
+
+        void EnterEvadeMode() override
+        {
+            if (CarriesPlayer())
+            {
+                LeaveCombat();
+                return;
+            }
+            npc_escortAI::EnterEvadeMode();
+        }
+
+        void UpdateEscortAI(uint32 const diff) override
+        {
+            if (CarriesPlayer())
+                return;
+            npc_escortAI::UpdateEscortAI(diff);
+        }
+
         void WaypointReached(uint32 i) override
         {
             switch(i)
@@ -1263,6 +1317,9 @@ public:
 
         void UpdateAI(uint32 diff) override
         {
+            if ((me->isInCombat() || me->getVictim()) && CarriesPlayer())
+                LeaveCombat();
+
             npc_escortAI::UpdateAI(diff);
             
             if (PlayerOn)
