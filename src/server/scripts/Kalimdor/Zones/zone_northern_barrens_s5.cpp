@@ -99,6 +99,11 @@ struct npc_nb_caravan_kodo : public SmartAI
 ## 7.3.5 DB2 (SPELL_EFFECT_DAMAGE_FROM_MAX_HEALTH_PCT, 484), MoP 6cb90684 (damage first, then the knock-off).
 ## Ours: the 10 yd reach (as MoP), the raider entries per ride, the 8/5 knock-back.
 ##
+## Mounted raiders only: 96806 hits TARGET_UNIT_PASSENGER_0 of the unit Face Smash picks, i.e. the rider sitting on a
+## mount (retail's wolves were vehicles), so on retail a raider on foot, or one already knocked off, could not be smashed.
+## Legion's raiders ride an aura mount (6654) or a template mount (52386: 17719), so the script asks for a mount display.
+## A raider on foot (52338, or one knocked off) takes Shoot instead.
+##
 ## The DB2 aims effect 0 at TARGET_UNIT_NEARBY_ENTRY with range 0 (Self Only), which Spell::SearchNearbyTarget can never
 ## satisfy (dist < 0); SpellMgr.cpp retargets effect 0 of this one spell to the caster (no change to other spells or to
 ## vehicles). The caster is the player: 96792 has SPELL_ATTR6_CAST_BY_CHARMER and the player charms the kodo from seat 0.
@@ -158,6 +163,8 @@ class spell_nb_face_smash : public SpellScript
             for (Creature* raider : candidates)
             {
                 if (!raider->IsAlive() || raider->HasAura(SPELL_RAIDER_HIDDEN) || !attacker->IsValidAttackTarget(raider))
+                    continue;
+                if (!raider->GetMountID())   // only a raider still in the saddle (see the note above)
                     continue;
                 float dist = attacker->GetDistance(raider);
                 if (dist > FACE_SMASH_REACH || dist >= bestDist)
