@@ -15,7 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Durotar: Felblood demon form, Thonk's telescopes (the Lazy Peons are in zone_durotar.cpp) */
+/* Durotar: Felblood demon form, Thonk's telescopes, the Thunder Ridge lizard haul (the Lazy Peons are in zone_durotar.cpp) */
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -606,6 +606,120 @@ private:
 };
 
 /*######
+## Thunder Down Under (25236): a laborer on the shore hauls the tethered Drowned Thunder Lizard out
+######*/
+
+enum ThunderDownUnder
+{
+    NPC_DROWNED_THUNDER_LIZARD          = 39464,
+    NPC_HULKING_ORCISH_LABORER          = 39465,
+    SPELL_LIFT_DROWNED_LIZARD_EFFECT    = 73951,   // channelled dummy aura (25 s, 70 yd, tracks the target): the rope
+    DATA_LIZARD_HAULED                  = 1        // SmartAI 39464: data 1 = 1 -> phase 2 (no more discharges)
+};
+
+// Ours (as MoP 5.4.8 6e442691): the nearest dry ground to each of the 19 lizard spawns of the Thunder Ridge lake (ground.py over
+// the 5.4.8 maps: the first point at least 3 yd onto land at the water's level, 17.9; the lizards lie 11-31 yd under it, 12-40 yd
+// from these points). Legion's 19 spawns are the same positions as MoP's.
+Position const ThunderRidgeShore[] =
+{
+    { 713.0f, -4018.0f, 19.20f }, { 829.1f, -4008.2f, 22.29f }, { 758.0f, -4045.2f, 23.11f }, { 902.9f, -4140.2f, 19.05f },
+    { 988.2f, -4177.1f, 19.48f }, { 916.3f, -4256.7f, 20.63f }, { 948.9f, -3999.6f, 21.02f }, { 985.3f, -4105.6f, 19.22f },
+    { 918.5f, -4117.9f, 22.51f }, { 913.6f, -4201.4f, 19.75f }, { 997.9f, -4046.0f, 22.59f }, { 983.5f, -4281.3f, 21.14f },
+    { 886.0f, -3993.8f, 21.73f }, { 768.9f, -4085.6f, 21.90f }, { 842.9f, -4084.0f, 22.54f }, { 816.9f, -4011.9f, 22.63f },
+    { 840.0f, -4077.2f, 21.13f }, { 865.0f, -4063.5f, 21.88f }, { 918.3f, -4071.6f, 22.19f }
+};
+
+// 73945 - Attach Tether (the player's click on a Drowned Thunder Lizard: npc_spellclick_spells, caster = clicker)
+// Sourced: a 1 s cast attaches the rope (Wowhead 25236 2011-08-09 [+8]), a Hulking Orcish Laborer hauls the carcass out and it is
+// gone (npc 39465 [+11]; quest text "I've got grunts that can lift them out"; 2011-11-30 "tether them up to surface"); the
+// rope 73951 reaches 70 yd and lasts 25 s (DB2 7.3.5), so it is thrown from a distance. The spell's summon (effect 0,
+// DEST_NEARBY_ENTRY: the lizard itself, by its source-13 condition) would put the laborer inside the carcass on the lake floor;
+// it is replaced: the laborer stands on the nearest shore point facing the lizard and casts the rope on it, the carcass floats up
+// towards him and is gone 7 s after the hit (back after its 120 s respawn, with its click). The lizard stops discharging (SmartAI
+// data 1 -> phase 2). The credit is effect 1 (KILL_CREDIT2 on the caster, unchanged), so it depends on none of this.
+// Ours (as MoP): the shore points, the haul's line (straight, to 5 yd short of the laborer, at the lizard's flight speed), the 7 s
+// and the laborer's 9 s.
+class spell_durotar_attach_tether : public SpellScript
+{
+    PrepareSpellScript(spell_durotar_attach_tether);
+
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* caster = GetCaster()->ToPlayer();
+        if (!caster)
+            return;
+
+        // The clicked lizard: Unit::HandleSpellClick casts at it, and Spell::InitExplicitTargets keeps it as the original target
+        // (refreshed by GUID in Spell::UpdatePointers) although the spell has no unit target. One another player hauled in the
+        // same second has lost its click flag: both are credited, one laborer. Without it, the nearest clickable lizard in 8 yd
+        Creature* lizard = nullptr;
+        if (Unit* clicked = GetOriginalTarget())
+            if (clicked->GetEntry() == NPC_DROWNED_THUNDER_LIZARD && clicked->ToCreature())
+            {
+                if (!clicked->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
+                    return;
+                lizard = clicked->ToCreature();
+            }
+        if (!lizard)
+        {
+            std::list<Creature*> lizards;
+            caster->GetCreatureListWithEntryInGrid(lizards, NPC_DROWNED_THUNDER_LIZARD, 8.0f);
+            for (Creature* candidate : lizards)
+                if (candidate->IsAlive() && candidate->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK)
+                    && (!lizard || caster->GetExactDist(candidate) < caster->GetExactDist(lizard)))
+                    lizard = candidate;
+        }
+        if (!lizard || !lizard->IsAlive())
+            return;
+
+        Position const* shore = &ThunderRidgeShore[0];
+        for (Position const& pos : ThunderRidgeShore)
+            if (lizard->GetExactDist(&pos) < lizard->GetExactDist(shore))
+                shore = &pos;
+
+        // No second click while it is hauled; the npcflags come back from the template at its respawn (Creature::setDeathState)
+        lizard->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        lizard->InterruptNonMeleeSpells(false);
+        if (lizard->IsAIEnabled)
+            lizard->AI()->SetData(DATA_LIZARD_HAULED, 1);
+
+        // The rope is cast triggered (no cast bar to break; TRIGGERED_FULL_MASK carries TRIGGERED_IGNORE_LOS, so a bank between
+        // the shore and a lizard deep under the water does not leave a man standing on the beach). Passive, so a passing beast
+        // does not draw him into a fight that would cut the channel
+        Position laborerPos = *shore;
+        laborerPos.SetOrientation(shore->GetAngle(lizard));
+        if (Creature* laborer = caster->SummonCreature(NPC_HULKING_ORCISH_LABORER, laborerPos, TEMPSUMMON_TIMED_DESPAWN, 9000))
+        {
+            laborer->SetReactState(REACT_PASSIVE);
+            laborer->SetFacingToObject(lizard);
+            laborer->CastSpell(lizard, SPELL_LIFT_DROWNED_LIZARD_EFFECT, true);
+        }
+
+        // Up the rope: to 5 yd short of the laborer, in a straight line. Gravity off (it is a carcass) with a flight movement of
+        // its own, or Creature::UpdateMovementFlags (every update) would put gravity back on; the spline takes the flying flag
+        // at launch (MoveSplineInit: MOVEMENTFLAG_DISABLE_GRAVITY). Back on the lake floor at its respawn, the same update
+        // finds it on the ground and gives gravity back
+        float dist = lizard->GetExactDist(shore);
+        float f = dist > 5.0f ? (dist - 5.0f) / dist : 0.0f;
+        lizard->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+        lizard->SetCanFly(true);
+        lizard->SetDisableGravity(true);
+        lizard->GetMotionMaster()->Clear();
+        lizard->GetMotionMaster()->MovePoint(0, lizard->GetPositionX() + (shore->GetPositionX() - lizard->GetPositionX()) * f,
+            lizard->GetPositionY() + (shore->GetPositionY() - lizard->GetPositionY()) * f,
+            lizard->GetPositionZ() + (shore->GetPositionZ() - lizard->GetPositionZ()) * f, false);
+        lizard->DespawnOrUnsummon(7000);
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_durotar_attach_tether::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+/*######
 ## Watershed Patrol (25188): credit for people already helped
 ######*/
 
@@ -654,6 +768,7 @@ void AddSC_durotar_events()
     RegisterAuraScript(spell_durotar_felblood_aura);
     RegisterSpellScript(spell_durotar_felblood);
     RegisterSpellScript(spell_durotar_thonks_spyglass);
+    RegisterSpellScript(spell_durotar_attach_tether);
     RegisterCreatureAI(npc_durotar_watershed_telescope);
     new player_durotar_watershed_telescope();
     new player_durotar_watershed_patrol();
