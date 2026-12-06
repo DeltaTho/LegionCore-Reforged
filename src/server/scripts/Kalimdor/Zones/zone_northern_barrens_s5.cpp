@@ -13,7 +13,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Northern Barrens, caravans: Face Smash (96792) on the Head Caravan Kodo 34577 (13975) and the Master Caravan Kodo 52314 (29111) */
+/* Northern Barrens, caravans: Face Smash (96792) on the Head Caravan Kodo 34577 (13975) and the Master Caravan Kodo 52314 (29111);
+   the lead caravan kodos 34430 (13949), 34577 (13975), 52209 (29109) and 52314 (29111) keep walking while their rider fights */
 
 #include "ScriptMgr.h"
 #include "SpellScript.h"
@@ -25,7 +26,69 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "CellImpl.h"
+#include "SmartAI.h"
+#include "Vehicle.h"
 #include <list>
+
+/*######
+## npc_nb_caravan_kodo: the lead kodo of the four caravan rides (34430, 34577, 52209, 52314)
+##
+## What the player should see: the caravan keeps rolling while the raiders attack and while the player shoots back; the
+## lead kodo neither halts nor turns back, so the pack kodo and the carts behind it stay in line. Sources: Rocco's 13975
+## text ("Don't stop for nothing, <name>"), Wowhead 13975 ("caravan gets safely to Xroads").
+## Ours: the mechanism. SmartAI holds the next waypoint while the creature is in combat (SmartAI::UpdatePath) and on the
+## evade walks an escort back to where the fight began (ReturnToLastOOCPos). A kodo with a player aboard got into combat
+## every time a raider struck it, and every time its rider attacked (Unit::SetInCombatState passes combat on to the
+## player's charmed vehicle through m_Controlled). While a player rides, this AI drops the kodo's own combat state before
+## the SmartAI update, takes no attack of its own and skips the evade; the smart_scripts rows of the entry keep running.
+## The kodos already take no damage (SET_INVINCIBILITY_HP_LEVEL 100 %), so nothing is lost by ignoring the fight.
+######*/
+
+struct npc_nb_caravan_kodo : public SmartAI
+{
+    explicit npc_nb_caravan_kodo(Creature* creature) : SmartAI(creature) { }
+
+    bool CarriesPlayer() const
+    {
+        if (Vehicle* kit = me->GetVehicleKit())
+            for (auto const& seat : kit->Seats)
+                if (seat.second.Passenger.Guid.IsPlayer())
+                    return true;
+        return false;
+    }
+
+    void LeaveCombat()
+    {
+        if (me->getVictim())
+            me->AttackStop();
+        if (me->isInCombat())
+            me->ClearInCombat();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if ((me->isInCombat() || me->getVictim()) && CarriesPlayer())
+            LeaveCombat();
+        SmartAI::UpdateAI(diff);
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (CarriesPlayer())
+            return;
+        SmartAI::AttackStart(who);
+    }
+
+    void EnterEvadeMode() override
+    {
+        if (CarriesPlayer())
+        {
+            LeaveCombat();
+            return;
+        }
+        SmartAI::EnterEvadeMode();
+    }
+};
 
 /*######
 ## 96792 Face Smash: the kodo's second button on rides 2 and 4
@@ -153,4 +216,5 @@ class spell_nb_face_smash : public SpellScript
 void AddSC_northern_barrens_s5()
 {
     RegisterSpellScript(spell_nb_face_smash);
+    RegisterCreatureAI(npc_nb_caravan_kodo);
 }
