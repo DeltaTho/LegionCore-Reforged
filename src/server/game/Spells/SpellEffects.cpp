@@ -2938,10 +2938,14 @@ void Spell::DoCreateItem(uint32 /*effIndex*/, uint32 itemtype, std::vector<uint3
         if (msg == EQUIP_ERR_INV_FULL || msg == EQUIP_ERR_ITEM_MAX_COUNT)
         {
             num_to_add -= no_space;
-            // nothing fits: say so instead of failing silently
+            // nothing fits
             if (!num_to_add)
             {
-                player->SendEquipError(msg, nullptr, nullptr, newitemid);
+                // full bags: say so instead of failing silently. The unique limit stays silent, as in TrinityCore:
+                // 3286 Bind also creates a Hearthstone 6948 (for a player who lost his), and every change of inn with
+                // the stone in the bags showed "You can't carry any more of those items."
+                if (msg == EQUIP_ERR_INV_FULL)
+                    player->SendEquipError(msg, nullptr, nullptr, newitemid);
                 return;
             }
         }
