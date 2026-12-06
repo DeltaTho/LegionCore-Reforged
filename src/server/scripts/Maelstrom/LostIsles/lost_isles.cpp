@@ -559,6 +559,14 @@ public:
         // Unit::SetInCombatState for an escorted creature) and walks back to it after the evade.
         void MoveInLineOfSight(Unit* /*who*/) override { }
 
+        // The cart chain 68122 is an endless channel: while it runs he cannot swing (UnitAI::DoMeleeAttackIfReady skips a
+        // casting unit). He lets go of the cart to fight; EnterEvadeMode hooks it up again (CombatStop ends it anyway).
+        void AttackStart(Unit* who) override
+        {
+            me->InterruptSpell(CURRENT_CHANNELED_SPELL);
+            npc_escortAI::AttackStart(who);
+        }
+
         void SetGUID(ObjectGuid const& guid, int32 id) override
         {
             plrGUID = guid;

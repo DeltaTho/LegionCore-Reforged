@@ -6778,6 +6778,14 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->GetMisc()->MiscData.Attributes[5] |= SPELL_ATTR5_USABLE_WHILE_MOVING;
     });
 
+    // Ore Cart Chain (Lost Isles, 14021 Miner Troubles): the Frightened Miner 35813 walks the Kaja'mite Cavern dragging his
+    // ore cart on this endless channel (DB2: Attributes1 CHANNELED_1, duration -1, no interrupt flags). Without this the
+    // channel roots him (Unit::IsMovementPreventedByCasting) from his first waypoint on and the escort never moves.
+    ApplySpellFix({68122}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->GetMisc()->MiscData.Attributes[5] |= SPELL_ATTR5_USABLE_WHILE_MOVING;
+    });
+
     // Cauterize
     ApplySpellFix({86949}, [](SpellInfo* spellInfo)
     {
