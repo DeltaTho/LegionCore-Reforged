@@ -527,6 +527,10 @@ void PetAI::DoAttack(Unit* target, bool chase)
             me->GetCharmInfo()->SetIsFollowing(false);
             me->GetCharmInfo()->SetIsReturning(false);
             me->GetCharmInfo()->SetIsCommandFollow(false);
+            // A charge in progress (Kill Command's leap) is not cut short: an owner's shot calls this again for an assisting pet,
+            // and the Clear() threw the charge away for a run. The pet chases its victim when it arrives (MovementInform).
+            if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == POINT_MOTION_TYPE)
+                return;
             me->GetMotionMaster()->Clear();
             me->GetMotionMaster()->MoveChase(target, me->GetAttackDist() - 0.5f);
         }

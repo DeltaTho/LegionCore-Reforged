@@ -471,7 +471,21 @@ void MotionMaster::MoveCharge(PathGenerator const& path, float speed /*= SPEED_C
         init.SetFacing(target);
     if (spellEffectExtraData)
         init.SetSpellEffectExtraData(*spellEffectExtraData);
-    init.Launch();
+    if (init.Launch())
+        return;
+
+    // The path was refused (Movement::MoveSplineInitArgs::Validate): the pre-path generator, which launches no movement of its own,
+    // would hold the controlled slot over the unit's old spline (a pet then walked on to its chase spot instead of charging).
+    // Charge straight to the end of the path instead.
+    Movement::PointsArray const& points = path.GetPath();
+    TC_LOG_ERROR("misc", "MotionMaster::MoveCharge: %s refused a charge path of %u points (start %.2f yd from the unit), charging straight",
+        _owner->GetGUID().ToString().c_str(), uint32(points.size()), points.empty() ? 0.0f : _owner->GetExactDist(points[0].x, points[0].y, points[0].z));
+
+    ObjectGuid const faceTargetGuid = target ? target->GetGUID() : ObjectGuid::Empty;
+    if (_owner->GetTypeId() == TYPEID_PLAYER)
+        Mutate(new PointMovementGenerator<Player>(EVENT_CHARGE, dest.x, dest.y, dest.z, false, speed, faceTargetGuid, spellEffectExtraData), MOTION_SLOT_CONTROLLED);
+    else
+        Mutate(new PointMovementGenerator<Creature>(EVENT_CHARGE, dest.x, dest.y, dest.z, false, speed, faceTargetGuid, spellEffectExtraData), MOTION_SLOT_CONTROLLED);
 }
 
 void MotionMaster::MoveKnockbackFrom(float srcX, float srcY, float speedXY, float speedZ, Movement::SpellEffectExtraData const* spellEffectExtraData /*= nullptr*/)
