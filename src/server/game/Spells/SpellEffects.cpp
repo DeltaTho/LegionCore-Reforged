@@ -6858,14 +6858,18 @@ void Spell::EffectCharge(SpellEffIndex effIndex)
                 m_preGeneratedPath ? uint32(m_preGeneratedPath->GetPath().size()) : 0u, end.x, end.y, end.z, speed);
         }
 
+        // A pointer only when the charge has extra data: std::to_address of an empty Optional pointed at its unconstructed value, whose
+        // garbage curve ids made MoveSplineInitArgs::Validate refuse the charge spline (the unit did not charge).
+        Movement::SpellEffectExtraData const* extraData = spellEffectExtraData ? &*spellEffectExtraData : nullptr;
+
         // Spell is not using explicit target - no generated path
         if (!m_preGeneratedPath || m_preGeneratedPath->GetPathType() == PATHFIND_BLANK)
         {
             Position pos = unitTarget->GetFirstCollisionPosition(unitTarget->GetObjectSize(), unitTarget->GetRelativeAngle(m_caster));
-            m_caster->GetMotionMaster()->MoveCharge(pos.m_positionX, pos.m_positionY, pos.m_positionZ, speed, EVENT_CHARGE, false, unitTarget, std::to_address(spellEffectExtraData));
+            m_caster->GetMotionMaster()->MoveCharge(pos.m_positionX, pos.m_positionY, pos.m_positionZ, speed, EVENT_CHARGE, false, unitTarget, extraData);
         }
         else
-            m_caster->GetMotionMaster()->MoveCharge(*m_preGeneratedPath, speed, unitTarget, std::to_address(spellEffectExtraData));
+            m_caster->GetMotionMaster()->MoveCharge(*m_preGeneratedPath, speed, unitTarget, extraData);
     }
 
     if (effectHandleMode == SPELL_EFFECT_HANDLE_HIT_TARGET)
