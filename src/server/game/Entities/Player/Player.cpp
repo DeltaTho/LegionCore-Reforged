@@ -18741,7 +18741,7 @@ void Player::SendPreparedQuest(WorldObject* source, bool singleQuestShortcut /*=
 
     // The single-quest shortcut below opens the lone quest's page at once: it accepts an auto-accept quest, and a completed
     // quest (or a turn-in quest) whose objectives need no items goes straight to its reward page. When the menu comes back on
-    // its own after a reward (SendQuestGiverMenuAfterReward, singleQuestShortcut false) neither may happen without a click, so
+    // its own after an accept or reward (SendQuestGiverMenuAfterQuest, singleQuestShortcut false) neither may happen without a click, so
     // the quest is sent as a one-line quest list; picking it there works as before (HandleQuestGiverQueryQuest).
     // single element case
     if (singleQuestShortcut && questMenu.GetMenuItemCount() == 1)
@@ -18829,18 +18829,19 @@ static bool HasSmartGossipHello(WorldObject const* source, std::string const& ai
     return false;
 }
 
-// After "Complete Quest" the window goes back to the giver's dialogue when it still has anything to offer: quests this player
-// can take or hand in, or gossip options. That is the menu a fresh click on the giver would show, sent through the same script
-// and DB path as that click. With nothing to offer the window stays closed (QuestGiverQuestComplete, sent without its
-// LaunchGossip/LaunchQuest bits, already closed it). Only called from HandleQuestGiverChooseReward, and only when neither a
-// follow-up quest nor a reward script sent anything to the window, so scripted rewards and RewardQuest's other callers never
-// get here. The reopened menu never accepts a quest or jumps to a quest page by itself: SendPreparedGossip/SendPreparedQuest
-// run without the single-quest shortcut, so one remaining quest comes back as a one-line quest list.
-void Player::SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest const* rewardedQuest)
+// After "Accept" or "Complete Quest" the window goes back to the giver's dialogue when it still has anything to offer: quests
+// this player can take or hand in, or gossip options, so a giver with several quests hands them out one after another. That
+// is the menu a fresh click on the giver would show, sent through the same script and DB path as that click. With nothing to
+// offer the window stays closed (the accept handler sent SMSG_GOSSIP_COMPLETE; QuestGiverQuestComplete, sent without its
+// LaunchGossip/LaunchQuest bits, closed it after a reward). Called from HandleQuestGiverAcceptQuest (accepted) and
+// HandleQuestGiverChooseReward, each only when no script or follow-up quest sent anything to the window meanwhile. The
+// reopened menu never accepts a quest or jumps to a quest page by itself: SendPreparedGossip/SendPreparedQuest run without the
+// single-quest shortcut, so one remaining quest comes back as a one-line quest list.
+void Player::SendQuestGiverMenuAfterQuest(ObjectGuid questGiverGuid, Quest const* quest, bool accepted)
 {
-    // "Gossip on Quest Completion - Suppress Gossip": Blizzard flagged these turn-ins to end without the giver's dialogue,
-    // mostly because a scene or phase change follows.
-    if (rewardedQuest->FlagsEx & QUEST_FLAGS_EX_SUPPRESS_GOSSIP_COMPLETE)
+    // "Gossip on Quest Accept/Completion - Suppress Gossip": Blizzard flagged these to end without the giver's dialogue,
+    // mostly because a scene, escort or phase change follows.
+    if (quest->FlagsEx & (accepted ? QUEST_FLAGS_EX_SUPPRESS_GOSSIP_ACCEPT : QUEST_FLAGS_EX_SUPPRESS_GOSSIP_COMPLETE))
         return;
 
     // still there and usable: a reward hook may have despawned it or taken its flags
@@ -18874,7 +18875,7 @@ void Player::SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest cons
     if (!source)
         return;
 
-    // A reward spell may have phased the giver out or hidden it: no dialogue from a copy the client is about to remove. The
+    // A reward or accept spell may have phased the giver out or hidden it: no dialogue from a copy the client is about to remove. The
     // interact checks above test neither. (The phase update for the quest itself runs 100 ms later, see RewardQuest.)
     if (!InSamePhase(source) || !canSeeOrDetect(source))
         return;
@@ -18883,8 +18884,8 @@ void Player::SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest cons
     bool gossipNpc = creature && creature->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
     PrepareGossipMenu(source, menuId, true);
     bool offers = PreparedMenuOffersSomething()
-        // a quest flagged to relaunch the gossip on completion reopens it even when only the text is left
-        || (gossipNpc && rewardedQuest->HasFlag(QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE));
+        // a quest flagged to relaunch the gossip on accept/completion reopens it even when only the text is left
+        || (gossipNpc && quest->HasFlag(accepted ? QUEST_FLAGS_LAUNCH_GOSSIP_ACCEPT : QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE));
     PlayerTalkClass->ClearMenus();
     if (!offers && !scripted)
         return;
@@ -21919,7 +21920,7 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP, Object* questGiver, 
     //   whether one is sent (an OnQuestReward script returning true skips it), and a window kept for details that never come
     //   hangs on the spent reward page. Closed, the follow-up's details simply open it again.
     // The reward handler then sends the follow-up quest, or the giver's dialogue when it still offers something
-    // (Player::SendQuestGiverMenuAfterReward, which also honours QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE and
+    // (Player::SendQuestGiverMenuAfterQuest, which also honours QUEST_FLAGS_LAUNCH_GOSSIP_COMPLETE and
     // QUEST_FLAGS_EX_SUPPRESS_GOSSIP_COMPLETE), or nothing.
     if (questGiver && questGiver->IsCreature())
         if (auto giver = questGiver->ToCreature())

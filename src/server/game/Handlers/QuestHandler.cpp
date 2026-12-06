@@ -190,7 +190,11 @@ void WorldSession::HandleQuestGiverAcceptQuest(WorldPackets::Quest::QuestGiverAc
 
         if (_player->CanAddQuest(quest, true))
         {
+            uint32 windowPackets = _player->PlayerTalkClass->GetWindowPacketCount();
             _player->AddQuestAndCheckCompletion(quest, object);
+            // an accept hook (OnQuestAccept script, SmartAI ACCEPTED_QUEST, quest start script) that sent a window packet
+            // decides the window itself
+            bool hookUsedWindow = _player->PlayerTalkClass->GetWindowPacketCount() != windowPackets;
 
             if (quest->HasFlag(QUEST_FLAGS_PARTY_ACCEPT))
             {
@@ -216,38 +220,19 @@ void WorldSession::HandleQuestGiverAcceptQuest(WorldPackets::Quest::QuestGiverAc
 
             _player->PlayerTalkClass->SendCloseGossip();
 
-            if (quest->HasFlag(QUEST_FLAGS_LAUNCH_GOSSIP_ACCEPT))
-            {
-                auto launchGossip = [&](WorldObject* worldObject)
-                {
-                    _player->PlayerTalkClass->ClearMenus();
-                    // a scripted quest giver builds its own menu, as when it is opened by hand
-                    if (Creature* creature = worldObject->ToCreature())
-                        if (sScriptMgr->OnGossipHello(_player, creature))
-                            return;
-
-                    _player->PrepareGossipMenu(worldObject, _player->GetDefaultGossipMenuForSource(worldObject), true);
-
-                    // nothing left to offer but the quest just taken: its progress page would keep the quest window open
-                    QuestMenu const& questMenu = _player->PlayerTalkClass->GetQuestMenu();
-                    if (_player->PlayerTalkClass->GetGossipMenu().Empty() && questMenu.GetMenuItemCount() == 1 && questMenu.GetItem(0).QuestId == quest->GetQuestId())
-                        return;
-
-                    _player->SendPreparedGossip(worldObject);
-                };
-
-                if (Creature* creature = object->ToCreature())
-                    launchGossip(creature);
-                else if (GameObject* go = object->ToGameObject())
-                    launchGossip(go);
-            }
-
             if (quest->SourceSpellID)
                 _player->CastSpell(_player, quest->SourceSpellID, true);
 
             // A quest has been accepted, reset popup follow quest ID because the quest has either been taken or another took its place
             // so the player has to take the follow quest at its corresponding creature questgiver instead.
             _player->SetPopupQuestId(0);
+
+            // The giver's dialogue comes back when it still offers something (its other quests, a hand-in, gossip options), as
+            // on retail, where a giver with several quests hands them out one after another; QUEST_FLAGS_LAUNCH_GOSSIP_ACCEPT
+            // also brings back a bare gossip text and QUEST_FLAGS_EX_SUPPRESS_GOSSIP_ACCEPT keeps the window closed. Not for
+            // items or shared quests (the helper takes only creatures and quest objects).
+            if (!hookUsedWindow)
+                _player->SendQuestGiverMenuAfterQuest(packet.QuestGiverGUID, quest, true);
 
             return;
         }
@@ -544,7 +529,7 @@ void WorldSession::HandleQuestGiverChooseReward(WorldPackets::Quest::QuestGiverC
         // SmartAI REWARD_QUEST, quest end script, an area quest) opened or closed the window itself: that wins and nothing is
         // sent over it. Not for the quest-log hand-in (the giver is the player).
         if (giverGuid != _player->GetGUID() && _player->PlayerTalkClass->GetWindowPacketCount() == windowPackets)
-            _player->SendQuestGiverMenuAfterReward(giverGuid, quest);
+            _player->SendQuestGiverMenuAfterQuest(giverGuid, quest, false);
     }
     else 
         _player->PlayerTalkClass->SendQuestGiverOfferReward(quest, packet.QuestGiverGUID, true);

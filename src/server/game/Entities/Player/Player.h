@@ -1956,7 +1956,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void PrepareAreaQuest(uint32 area);
         void PrepareQuestMenu(ObjectGuid guid);
         void SendPreparedQuest(WorldObject* source, bool singleQuestShortcut = true);
-        void SendQuestGiverMenuAfterReward(ObjectGuid questGiverGuid, Quest const* rewardedQuest);
+        void SendQuestGiverMenuAfterQuest(ObjectGuid questGiverGuid, Quest const* quest, bool accepted);
         bool PreparedMenuOffersSomething();
         bool IsActiveQuest(uint32 quest_id) const;
         Quest const* GetNextQuest(ObjectGuid guid, Quest const* quest);
