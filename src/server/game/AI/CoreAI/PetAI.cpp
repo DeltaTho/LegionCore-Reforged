@@ -566,7 +566,9 @@ void PetAI::MovementInform(uint32 moveType, uint32 data)
         {
             me->GetMotionMaster()->Clear();
             me->GetMotionMaster()->MoveIdle();
-            if (me->GetCharmInfo() && me->GetCharmInfo()->IsCommandAttack() && me->getVictim())
+            // a pet that charged its target (Kill Command's leap) goes on chasing it, as one sent by the attack command does
+            bool const charged = data == EVENT_CHARGE || data == EVENT_CHARGE_PREPATH;
+            if (me->GetCharmInfo() && (me->GetCharmInfo()->IsCommandAttack() || charged) && me->getVictim())
                 me->GetMotionMaster()->MoveChase(me->getVictim(), me->GetAttackDist() - 0.5f);
             if (me->GetCharmerOrOwner() && me->GetCharmInfo() && me->GetCharmInfo()->IsFollowing())
                 me->GetMotionMaster()->MoveFollow(me->GetCharmerOrOwner(), me->GetFollowDistance(), me->GetFollowAngle());

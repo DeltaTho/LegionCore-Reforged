@@ -448,8 +448,12 @@ class spell_hun_kill_command : public SpellScriptLoader
                             if (Creature* petCreature = pet->ToCreature())
                                 petCreature->AI()->AttackStart(target);
 
+                            // The leap (118171) is part of Kill Command, not a cast of the pet's own: it is cast directly, without the
+                            // checks of a pet's own cast (spell in progress, cooldowns) that could refuse it. Roots, stuns, line of
+                            // sight and the path to the target still stop it.
+                            TriggerCastFlags const leapFlags = TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_CASTER_AURAS | TRIGGERED_IGNORE_LOS));
                             if (!pet->IsWithinMeleeRange(target))
-                                pet->CastSpell(target, 118171, false);
+                                pet->CastSpell(target, 118171, leapFlags);
 
                             if (caster->HasAura(197248)) // Master of Beasts
                                 if (Unit* hati = caster->GetHati())
@@ -460,7 +464,7 @@ class spell_hun_kill_command : public SpellScriptLoader
                                         hatiCreature->AI()->AttackStart(target);
 
                                     if (!hati->IsWithinMeleeRange(target))
-                                        hati->CastSpell(target, 118171, false);
+                                        hati->CastSpell(target, 118171, leapFlags);
                                 }
 
                             if (caster->HasAura(191384)) // Aspect of the Beast
