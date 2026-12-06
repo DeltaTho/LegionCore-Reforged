@@ -8014,13 +8014,18 @@ void Spell::EffectActivateSpec(SpellEffIndex /*effIndex*/)
             if (!pet)
                 return;
 
+            // the id comes straight from the client: only a hunter pet spec the player picks may be set. Those are the class-less
+            // Ferocity 74, Tenacity 81 and Cunning 79 (7.3.5 ChrSpecialization: ClassID 0, Flags 0). Their PET_OVERRIDE_SPEC copies
+            // (Adaptation 535-537) are never picked: Pet::CheckSpecialization swaps them in while the pet has the override aura.
+            // The check was inverted (only override specs passed), so activating a pet spec did nothing.
             ChrSpecializationEntry const* petSpec = sChrSpecializationStore.LookupEntry(m_miscData[0]);
-            if (!petSpec || !(petSpec->Flags & CHR_SPECIALIZATION_FLAG_PET_OVERRIDE_SPEC))
+            if (!petSpec || petSpec->ClassID != 0 || (petSpec->Flags & CHR_SPECIALIZATION_FLAG_PET_OVERRIDE_SPEC))
                 return;
 
             pet->UnlearnSpecializationSpell();
             pet->SetSpecialization(m_miscData[0]);
             pet->LearnSpecializationSpell();
+            pet->CheckSpecialization();
             player->SendTalentsInfoData(true);
             break;
         }
