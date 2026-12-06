@@ -518,6 +518,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid petGuid, uint32 s
                     charmInfo->SetIsAtStay(true);
                     charmInfo->SetIsFollowing(false);
                     charmInfo->SetIsReturning(false);
+                    charmInfo->SetIsCommandFollow(false);
                     charmInfo->SaveStayPosition();
                     break;
                 case COMMAND_FOLLOW:                        //spellid=1792  //FOLLOW
@@ -531,6 +532,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid petGuid, uint32 s
                     charmInfo->SetIsAtStay(false);
                     charmInfo->SetIsReturning(true);
                     charmInfo->SetIsFollowing(false);
+                    charmInfo->SetIsCommandFollow(true);   // a clicked Follow disengages: attacks are ignored until the pet is back
                     break;
                 case COMMAND_ATTACK:                        //spellid=1792  //ATTACK
                 {
@@ -571,6 +573,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid petGuid, uint32 s
                             charmInfo->SetIsAtStay(false);
                             charmInfo->SetIsFollowing(false);
                             charmInfo->SetIsReturning(false);
+                            charmInfo->SetIsCommandFollow(false);
 
                             pet->ToCreature()->AI()->AttackStart(TargetUnit);
 
@@ -589,6 +592,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid petGuid, uint32 s
                             charmInfo->SetIsAtStay(false);
                             charmInfo->SetIsFollowing(false);
                             charmInfo->SetIsReturning(false);
+                            charmInfo->SetIsCommandFollow(false);
 
                             pet->Attack(TargetUnit, true);
                             pet->SendPetAIReaction(petGuid);

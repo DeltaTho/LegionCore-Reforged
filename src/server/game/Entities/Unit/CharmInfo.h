@@ -88,6 +88,9 @@ struct TC_GAME_API CharmInfo
     bool IsFollowing();
     void SetIsReturning(bool val);
     bool IsReturning();
+    // the owner clicked Follow: the pet disengages and ignores attacks until it is back at the owner's side
+    void SetIsCommandFollow(bool val) { m_isCommandFollow = val; }
+    bool IsCommandFollow() const { return m_isCommandFollow; }
     void SaveStayPosition();
     void GetStayPosition(float &x, float &y, float &z);
 
@@ -104,6 +107,7 @@ private:
     bool m_isAtStay;
     bool m_isFollowing;
     bool m_isReturning;
+    bool m_isCommandFollow;
 };
 
 #endif // ChramInfo_h__

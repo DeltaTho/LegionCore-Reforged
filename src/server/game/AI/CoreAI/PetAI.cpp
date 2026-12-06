@@ -493,16 +493,17 @@ void PetAI::HandleReturnMovement()
     }
     else if (me->GetCharmerOrOwner()) // COMMAND_FOLLOW
     {
-        if (!me->GetCharmInfo()->IsFollowing() && !me->GetCharmInfo()->IsReturning() && me->GetDistance(me->GetCharmerOrOwner()) > sWorld->getRate(RATE_TARGET_POS_RECALCULATION_RANGE))
+        // A pet at its owner's side is Following and keeps the one follow movement, which tracks a moving owner by itself
+        // (FollowMovementGenerator predicts and catches up). Before, reaching the owner cleared Following, so the next
+        // step the owner took (1.5 yd) threw that movement away for a new one and marked the pet Returning, which lagged
+        // it behind and, until it caught up, made it refuse its owner's targets. A new follow is started only after a
+        // fight or when something else replaced the follow movement (fetch, knockback...).
+        if ((!me->GetCharmInfo()->IsFollowing() || !me->HasUnitState(UNIT_STATE_FOLLOW)) && !me->GetCharmInfo()->IsReturning())
         {
-            //TC_LOG_DEBUG("misc", "PetAI::HandleReturnMovement Pet %u", me->GetEntry());
-
-            //if (!me->GetCharmInfo()->IsCommandAttack())
-            {
-                me->GetCharmInfo()->SetIsReturning(true);
-                me->GetMotionMaster()->Clear();
-                me->GetMotionMaster()->MoveFollow(me->GetCharmerOrOwner(), me->GetFollowDistance(), me->GetFollowAngle());
-            }
+            me->GetCharmInfo()->SetIsFollowing(false);
+            me->GetCharmInfo()->SetIsReturning(true);
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveFollow(me->GetCharmerOrOwner(), me->GetFollowDistance(), me->GetFollowAngle());
         }
     }
 }
@@ -525,6 +526,7 @@ void PetAI::DoAttack(Unit* target, bool chase)
             me->GetCharmInfo()->SetIsAtStay(false);
             me->GetCharmInfo()->SetIsFollowing(false);
             me->GetCharmInfo()->SetIsReturning(false);
+            me->GetCharmInfo()->SetIsCommandFollow(false);
             me->GetMotionMaster()->Clear();
             me->GetMotionMaster()->MoveChase(target, me->GetAttackDist() - 0.5f);
         }
@@ -534,6 +536,7 @@ void PetAI::DoAttack(Unit* target, bool chase)
         me->GetCharmInfo()->SetIsAtStay(true);
         me->GetCharmInfo()->SetIsFollowing(false);
         me->GetCharmInfo()->SetIsReturning(false);
+        me->GetCharmInfo()->SetIsCommandFollow(false);
         me->Attack(target, !me->GetCasterPet());
     }
 }
@@ -576,11 +579,12 @@ void PetAI::MovementInform(uint32 moveType, uint32 data)
         // otherwise we're probably chasing a creature
         if (me->GetCharmerOrOwner() && me->GetCharmInfo() && data == me->GetCharmerOrOwner()->GetGUIDLow() && me->GetCharmInfo()->IsReturning())
         {
+            // back at the owner's side: following from now on (HandleReturnMovement leaves the movement alone)
             me->GetCharmInfo()->SetIsAtStay(false);
             me->GetCharmInfo()->SetIsReturning(false);
-            me->GetCharmInfo()->SetIsFollowing(false);
+            me->GetCharmInfo()->SetIsCommandFollow(false);
             me->GetCharmInfo()->SetIsCommandAttack(false);
-            //me->GetMotionMaster()->Clear();
+            me->GetCharmInfo()->SetIsFollowing(true);
         }
         break;
     }
@@ -598,13 +602,14 @@ bool PetAI::CanAttack(Unit* target)
     // Evaluates wether a pet can attack a specific
     // target based on CommandState, ReactState and other flags
 
-    // Returning - check first since pets returning ignore attacks
-    if (me->GetCharmInfo()->IsReturning())
-        return false;
-
     // Passive - check now so we don't have to worry about passive in later checks
     if (me->HasReactState(REACT_PASSIVE))
         return me->GetCharmInfo()->IsCommandAttack();
+
+    // Returning - only a pet the owner called back with Follow ignores attacks on its way (as TrinityCore). One that is
+    // just walking back after a fight, or catching up with a moving owner, still assists.
+    if (me->GetCharmInfo()->IsReturning())
+        return !me->GetCharmInfo()->IsCommandFollow();
 
     //  Pets commanded to attack should not stop their approach if attacked by another creature
     if (me->getVictim() && (me->getVictim() != target) && (!me->HasReactState(REACT_HELPER) && (!me->GetCharmerOrOwner() || !me->GetCharmerOrOwner()->getVictim())))
