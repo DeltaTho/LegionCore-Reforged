@@ -1,0 +1,11 @@
+-- Echo Isles, An Ancient Enemy (24814): the fight against Zar'jira lasts a little over three minutes from "I am ready,
+-- Vol'jin." to her death, as on retail 4.x (the user's reading of a Cataclysm video, 2026-12-06), instead of about four.
+-- Mechanism as in 2026_12_03_96 (ours): Zar'jira keeps her 7.3.5 health (level 5, HpMulti 20: 3754 HP); Vanira 38437, the
+-- only helper who deals real damage, swings for NpcDamageByClassExp3 level 85 (540.07) x dmg_multiplier per 2 s. At 0.095
+-- that is 51-77 a swing, about 32 dps before dodges, on 187.71 x 20 = 3754 HP: about 115 s of damage for the 98 % she
+-- takes before her last scene, 2.9-3.3 min from the gossip with the opening, the drain and the final scene (the drain
+-- lasts as long as the player takes to stamp the fires). Estimated, not timed in game. The script's 50 / 10 / 2 % stops
+-- keep every scene whatever the pace.
+-- Overwrites creature_template 38437 dmg_multiplier 0.07 (our own value of 2026_12_03_96; UWOW's was 2). 38437 has one
+-- spawn, on this hill, and fights nowhere else.
+UPDATE `creature_template` SET `dmg_multiplier` = 0.095 WHERE `entry` = 38437;

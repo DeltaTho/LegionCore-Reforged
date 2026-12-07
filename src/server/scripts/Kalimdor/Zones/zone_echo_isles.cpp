@@ -27,6 +27,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "TemporarySummon.h"
+#include <cmath>
 
 /*######
 ## 24814 An Ancient Enemy
@@ -55,6 +56,8 @@ enum AncientEnemyData
     NPC_MANIFESTATION_OF_SEA_WITCH  = 38302,
     NPC_SEA_WITCH_CHANNEL_BUNNY     = 38452,
     NPC_FIRE_OF_THE_SEAS            = 38542,
+    NPC_HEALING_STREAM_TOTEM        = 38428,
+    NPC_MANA_STREAM_TOTEM           = 39051,
 
     GOSSIP_MENU_VOLJIN_READY        = 11020,
     GOSSIP_MENU_VANIRA_TAKE_ME_BACK = 11107,
@@ -76,6 +79,8 @@ enum AncientEnemyData
     SPELL_PERMANENT_FEIGN_DEATH     = 114371,
     SPELL_HEALING_STREAM_TOTEM      = 71984,
     SPELL_MANA_STREAM_TOTEM         = 73393,
+    SPELL_HEALING_STREAM            = 71976, // the totem's own spell: 50 health every 2 s for 10 s, players within 60 yd
+    SPELL_MANA_STREAM               = 73394, // 50 mana every 2 s for 10 s, players within 60 yd
     // Zuni's Earth Shock 73255 (20 yd) is left out: from his spot, 23.6 yd from Zar'jira, it never lands (MoP W1)
     SPELL_LIGHTNING_BOLT            = 73254,
     SPELL_HEALING_WAVE              = 73253,
@@ -246,6 +251,7 @@ struct npc_echo_isles_ancient_enemy_helper : public ScriptedAI
         _attacking = false;
         _inEvent = false;
         _totemsDone = false;
+        _totemPulseTimer = 0;
         _targetGuid.Clear();
 
         SetFrozen(me, false, false);
@@ -294,6 +300,43 @@ struct npc_echo_isles_ancient_enemy_helper : public ScriptedAI
             _totemsDone = true;
             _events.ScheduleEvent(EVENT_HEALING_STREAM, 500);
             _events.ScheduleEvent(EVENT_MANA_STREAM, 1500);
+            _totemPulseTimer = 2500;
+        }
+    }
+
+    // Vanira's totems "heal / restore mana to group members ... every 2 seconds" (tooltips of 71984 / 73393), and they
+    // are what keeps a level 5 player standing. Totem::InitSummon casts creature_template.spell1, which both totems
+    // have empty (their spells are in creature_template_spell only), so here they cast nothing by themselves: each
+    // casts its own 10 s spell again every 10 s for as long as it stands. The spells take players only, within 60 yd
+    // (client attribute SPELL_ATTR3_ONLY_TARGET_PLAYERS): no pet, none of the three trolls.
+    // A totem has 5 health: one that fell is set again at the next pulse, never a second one beside a living one;
+    // while Vanira is frozen she can't, and the pulse after her thaw does it.
+    void PulseTotems()
+    {
+        for (uint32 entry : { uint32(NPC_HEALING_STREAM_TOTEM), uint32(NPC_MANA_STREAM_TOTEM) })
+        {
+            bool const healing = entry == NPC_HEALING_STREAM_TOTEM;
+
+            auto pulse = [&]() -> bool
+            {
+                bool found = false;
+                std::list<Creature*> totems;
+                me->GetCreatureListWithEntryInGrid(totems, entry, 30.0f);
+                for (Creature* totem : totems)
+                    if (TempSummon* summon = totem->ToTempSummon())
+                        if (totem->IsAlive() && summon->GetSummonerGUID() == me->GetGUID())
+                        {
+                            found = true;
+                            totem->CastSpell(totem, healing ? SPELL_HEALING_STREAM : SPELL_MANA_STREAM, true);
+                        }
+                return found;
+            };
+
+            if (pulse() || me->HasAura(SPELL_FREEZING_TOUCH))
+                continue;
+
+            DoCast(me, healing ? SPELL_HEALING_STREAM_TOTEM : SPELL_MANA_STREAM_TOTEM, true);
+            pulse();
         }
     }
 
@@ -358,6 +401,7 @@ struct npc_echo_isles_ancient_enemy_helper : public ScriptedAI
                 break;
             case ACTION_HELPER_STOP:
                 _attacking = false;
+                _totemPulseTimer = 0;
                 _events.Reset();
                 SetFrozen(me, false, false);
                 me->InterruptNonMeleeSpells(false);
@@ -383,6 +427,18 @@ struct npc_echo_isles_ancient_enemy_helper : public ScriptedAI
     {
         if (!_inEvent)
             return;
+
+        // on its own timer: Zar'jira's freezes reset the event map, the totems go on
+        if (_totemPulseTimer)
+        {
+            if (_totemPulseTimer <= diff)
+            {
+                PulseTotems();
+                _totemPulseTimer = 10000;
+            }
+            else
+                _totemPulseTimer -= diff;
+        }
 
         _events.Update(diff);
 
@@ -484,6 +540,7 @@ protected:
     bool _attacking = false;
     bool _inEvent = false;
     bool _totemsDone = false;
+    uint32 _totemPulseTimer = 0;
 };
 
 // 38437 Vanira: after the event her gossip takes the player back to Darkspear Hold (menu 11107)
@@ -612,11 +669,14 @@ struct npc_echo_isles_zarjira : public ScriptedAI
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
                 me->setFaction(FACTION_ZARJIRA_FIGHTING);
 
-                // her two Spitescale Sirens on the hill go for the closest player (MoP 38301 data 1 1)
+                // her two Spitescale Sirens on the hill go for the closest player (MoP 38301 data 1 1; ours, unsourced: the
+                // spawns are sniffed, sending them at the player is not). Only those two
+                // (5 and 6 yd from her, TDB 12.1.0 308736 / 308732): the list search measures in 2D, and at 40 yd it
+                // also took the Sirens of the cavern 30-50 yd below the hill, who came up with the naga around them.
                 std::list<Creature*> sirens;
-                me->GetCreatureListWithEntryInGrid(sirens, NPC_SPITESCALE_SIREN, 40.0f);
+                me->GetCreatureListWithEntryInGrid(sirens, NPC_SPITESCALE_SIREN, 15.0f);
                 for (Creature* siren : sirens)
-                    if (siren->IsAlive() && !siren->isInCombat() && siren->IsAIEnabled)
+                    if (siren->IsAlive() && !siren->isInCombat() && siren->IsAIEnabled && std::fabs(siren->GetPositionZ() - me->GetPositionZ()) < 8.0f)
                         if (Player* player = siren->SelectNearestPlayer(50.0f))
                             siren->AI()->AttackStart(player);
 
