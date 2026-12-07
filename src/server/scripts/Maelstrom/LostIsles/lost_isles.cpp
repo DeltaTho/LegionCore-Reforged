@@ -3687,6 +3687,10 @@ public:
         }
     };
 };
+// B33: a labor mine follower that no longer comes by itself (defined with the mine followers, C-L5b)
+static bool IsLostIslesMineFollowerLost(Player* player, Creature* follower);
+static void TendLostIslesMineFollower(Player* player, Creature* follower);
+
 // Kaja'Cola Gives You IDEAS! (TM): Dummy To Assistant Greely
 class spell_kcgyi_assistant_greely : public SpellScriptLoader
 {
@@ -3718,13 +3722,33 @@ public:
             if (!target)
                 return;
 
+            // B33: this runs every second (73607's tick). She is there only while she is alive and still comes along: a
+            // Greely left behind (no path to the player, stuck, far away) or dead used to count as present, so the one
+            // quest giver and ender of Morale Boost (25122) and Throw It On the Ground! (25123) stayed away until a relog.
+            // Such a one is sent away and a new one summoned at the player.
             std::list<Creature*> Minions;
             caster->GetAllMinionsByEntry(Minions, NPC_KCGYI_GREELY);
-            if (Minions.empty())
+            Creature* greely = nullptr;
+            for (Creature* minion : Minions)
             {
-                caster->CastSpell(caster, SPELL_KCGYI_SUMMON_GREELY, true);
-                GreetOnce(caster->ToPlayer());
+                if (minion->IsAlive() && !IsLostIslesMineFollowerLost(caster->ToPlayer(), minion))
+                {
+                    greely = minion;
+                    break;
+                }
             }
+
+            if (greely)
+            {
+                TendLostIslesMineFollower(caster->ToPlayer(), greely);
+                return;
+            }
+
+            for (Creature* minion : Minions)
+                minion->DespawnOrUnsummon();
+
+            caster->CastSpell(caster, SPELL_KCGYI_SUMMON_GREELY, true);
+            GreetOnce(caster->ToPlayer());
         }
 
         // F-B (walks WG M2, C-L5b review M1): "I'VE GOT AN IDEA!" (39199 group 0, BroadcastText 39259, a yell) comes once per
@@ -3738,6 +3762,7 @@ public:
             if (!player || player->GetQuestStatus(QUEST_MORALE_BOOST) != QUEST_STATUS_NONE)
                 return;
 
+            // the newest one: a lost Greely sent away in this same update is still in the list (B33)
             std::list<Creature*> greelys;
             player->GetAllMinionsByEntry(greelys, NPC_KCGYI_GREELY);
             if (greelys.empty())
@@ -3751,7 +3776,7 @@ public:
                     return;
             }
 
-            sCreatureTextMgr->SendChat(greelys.front(), 0, player->GetGUID());
+            sCreatureTextMgr->SendChat(greelys.back(), 0, player->GetGUID());
         }
 
         void Register() override
@@ -5758,6 +5783,15 @@ public:
 // MoP; TDB 12.1 sniffed only 73617 on them, as a sniff sees them only with the detection). Ours: the controller's checks (freed
 // objective or 25122 handed in, alive, not on a vehicle or a taxi), passive and immune to NPCs (no source says they fight;
 // MoP did the same), the area rows (the controllers' and Greely's 73607) that bring them back on entering the mine.
+// B33 (play-test 2026-12-06, "my followers got lost during Morale Boost ... had to re-log for Assistant Greely"): a
+// follower left behind comes back within a second or two, without a relog. The core's follow (TargetedMovementGenerator
+// ::SetTargetLocation) only waits and retries when it finds no path to the player (the shortcut is for real pets, not
+// guardians) and never catches up by itself, and "is my follower there" was "a living minion of that entry exists", so a
+// follower standing stuck somewhere in the mine blocked its own re-summon for good; Greely's test did not even ask for
+// alive. Now every 1 s tick (the controllers, Greely's 73607 -> 73631) takes a follower for lost when it is more than
+// 30 yd from the player, or more than 10 yd away and not coming (no path, or no follow movement left), sends it away and
+// summons a new one at the player with the same DB2 spells as before (Resummon 73608 / 73610 / 73612, Greely's 73603).
+// Sourced: the 1 s controllers and the Resummon spells (5 yd around the caster) are Blizzard's own. Ours: the distances.
 // ---------------------------------------------------------------------------------------------------------------------
 enum LostIslesMineFollowers
 {
@@ -5789,14 +5823,51 @@ static LostIslesMineFollowerInfo const* GetLostIslesMineFollower(uint32 controll
     return nullptr;
 }
 
-static Creature* FindLostIslesMineFollower(Unit* owner, LostIslesMineFollowerInfo const* info)
+enum LostIslesMineFollowerReach
+{
+    LI_MINE_FOLLOWER_LOST_DIST          = 30,   // yd: further than this he is fetched whatever he is doing
+    LI_MINE_FOLLOWER_STUCK_DIST         = 10,   // yd: further than this he must be on his way
+};
+
+// B33: true for a follower that will not come back by itself. Never while he or the player rides (the mine cart seats
+// them), and the "not coming" test waits while the player swims or is in the air (no path to him then is no fault).
+static bool IsLostIslesMineFollowerLost(Player* player, Creature* follower)
+{
+    if (!player || !follower || !follower->IsInWorld() || follower->GetMap() != player->GetMap())
+        return true;
+
+    if (follower->IsOnVehicle() || player->GetVehicle() || player->isInFlight())
+        return false;
+
+    float dist = follower->GetExactDist(player);
+    if (dist > float(LI_MINE_FOLLOWER_LOST_DIST))
+        return true;
+
+    if (dist <= float(LI_MINE_FOLLOWER_STUCK_DIST) || player->IsInWater() || player->IsFalling() || follower->getVictim())
+        return false;
+
+    return follower->CanNotReachTarget() || follower->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE;
+}
+
+// B33: a follower at hand that stands idle (its follow was cleared) follows again, as at its summon (Spell::EffectSummonType)
+static void TendLostIslesMineFollower(Player* player, Creature* follower)
+{
+    if (!player || !follower || follower->IsOnVehicle() || player->GetVehicle() || follower->getVictim())
+        return;
+
+    if (follower->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE)
+        follower->GetMotionMaster()->MoveFollow(player, follower->GetFollowDistance(), follower->GetFollowAngle());
+}
+
+// his living follower that still comes along (a lost one does not count: B33)
+static Creature* FindLostIslesMineFollower(Player* owner, LostIslesMineFollowerInfo const* info)
 {
     for (uint32 entry : { info->Entry, info->ResummonEntry })
     {
         std::list<Creature*> minions;
         owner->GetAllMinionsByEntry(minions, entry);
         for (Creature* minion : minions)
-            if (minion->IsAlive())
+            if (minion->IsAlive() && !IsLostIslesMineFollowerLost(owner, minion))
                 return minion;
     }
     return nullptr;
@@ -5821,10 +5892,12 @@ static void KeepLostIslesMineFollower(Player* player, LostIslesMineFollowerInfo 
     Creature* follower = FindLostIslesMineFollower(player, info);
     if (!follower)
     {
-        DismissLostIslesMineFollower(player, info); // dead ones
+        DismissLostIslesMineFollower(player, info); // dead ones, and lost ones (B33)
         player->CastSpell(player, info->Resummon, true);
         follower = FindLostIslesMineFollower(player, info);
     }
+    else
+        TendLostIslesMineFollower(player, follower);
 
     // a guardian starts aggressive (Guardian::InitStats): they walk among the mine's brutes
     if (follower && !follower->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC))
