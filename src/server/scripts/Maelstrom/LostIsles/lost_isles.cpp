@@ -2564,18 +2564,24 @@ class npc_vashjelan_siren : public CreatureScript
 
             events.Update(diff);
 
+            // Frostbolt has a 3 s cast: nothing else starts while it is being cast.
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+
             while (uint32 eventId = events.ExecuteEvent())
             {
                 switch (eventId)
                 {
                     case EVENT_GENERIC_1:
-                        me->CastSpell(me, SPELL_FROST_NOWA, true);
+                        me->CastSpell(me, SPELL_FROST_NOWA, false);
                         break;
                     case EVENT_GENERIC_2:
+                        // A normal cast: 3 s cast time, interruptible, costs mana. It was a triggered (instant) cast
+                        // every 3 s. The repeat is the 3.4-4.7 s the SmartAI casters of this spell use.
                         if (Unit *target = me->getVictim())
-                            me->CastSpell(target, SPELL_FROSTBALL, true);
-                        events.ScheduleEvent(EVENT_GENERIC_2, 3000);
-                        break;
+                            me->CastSpell(target, SPELL_FROSTBALL, false);
+                        events.ScheduleEvent(EVENT_GENERIC_2, urand(3400, 4700));
+                        return;
                     default:
                         break;
                 }
