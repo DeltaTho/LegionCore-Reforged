@@ -4670,7 +4670,7 @@ private:
 // not look good. I'm out of here!" and runs off with the hatchlings; the Faceless yells "Now, young <name>, you will die!",
 // comes down and attacks.
 // Sourced: the sequence and every line (Legion's sniffed creature_text of 38455 groups 0-5 and 38448 groups 0-3, broadcast
-// 38356-38381 / 38338-38359), the spells, Ace's route (Legion's path 38441, 20 points from Megs's hill to the island), the
+// 38356-38381 / 38338-38359), the spells, Ace's route (Legion's path 38441 from Megs's hill to the island; ours: its middle, see AceRoute), the
 // Faceless below the void zone (TDB 12.1.0). Ours (as MoP's loi_npc_crack): run speed, the 30 yd wait, the 10 yd / 15 yd
 // trigger, the timings, the calm mechanism (72002 has no effect in 7.3.5: a forced reaction to faction 960), the 150 yd /
 // 90 s give-up, the 60 s stuck teleport, the 15 min limit, the re-summons (Megs's hello, login near the route).
@@ -4707,6 +4707,11 @@ namespace LiSoe
     };
 
     // Legion's path 38441 (`waypoints`, 20 points): the walk of the old SmartAI Ace, Megs's hill -> the south island.
+    // Ours: its six points through the shallows between 468 and 277 (426.126 2008.61, 388.856 1995.63, 370.298 1983.66,
+    // 340.747 1969.85, 317.057 1955.07, 296.758 1955.52) passed 5.4 yd and 9.5 yd from two Strange Tentacles 33420 (spawns
+    // 241053 at 417.5 1999.8 and 241058 at 320.6 1968.4; faction 14, Shadow Bolt, sniffed spawns the naga truce does not
+    // cover), which attacked every player Ace led past them. The seven points marked below go south of both: 31 yd and
+    // 32 yd clear (aggro radius about 14 yd), over the same flat shallows (navmesh checked every yard, no gap).
     Position const AceRoute[] =
     {
         { 670.76f,  2016.55f, 45.2499f   },
@@ -4717,12 +4722,13 @@ namespace LiSoe
         { 547.512f, 1998.12f,  5.69211f  },
         { 505.936f, 2010.57f,  2.39915f  },
         { 468.498f, 2011.23f, -0.252713f },
-        { 426.126f, 2008.61f, -0.311841f },
-        { 388.856f, 1995.63f, -0.445212f },
-        { 370.298f, 1983.66f,  1.3267f   },
-        { 340.747f, 1969.85f, -0.0280483f},
-        { 317.057f, 1955.07f, -0.508474f },
-        { 296.758f, 1955.52f,  1.50675f  },
+        { 446.0f,   1980.0f,  -0.4f      },    // ours, clear of the Strange Tentacles (7 points)
+        { 420.0f,   1966.0f,  -0.4f      },
+        { 394.0f,   1973.0f,  -0.4f      },
+        { 364.0f,   1969.0f,  -0.4f      },
+        { 347.0f,   1945.0f,  -0.4f      },
+        { 328.0f,   1934.0f,  -0.4f      },
+        { 302.0f,   1939.0f,  -0.4f      },
         { 276.705f, 1948.27f,  1.11036f  },
         { 241.438f, 1945.89f, -0.601602f },
         { 215.118f, 1946.0f,   0.247102f },
