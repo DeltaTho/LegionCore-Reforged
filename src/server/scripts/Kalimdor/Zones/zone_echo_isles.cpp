@@ -178,6 +178,19 @@ static bool IsAncientEnemyPlayerPresent(Creature const* center, float range)
     return false;
 }
 
+// The Manifestations, the Fires of the Seas and the channel bunny have no spawns: every one near the cove was summoned by
+// a run of the event. Found by entry, so one that its summoner no longer tracks goes as well.
+static void DespawnAncientEnemySummons(Creature const* center, uint32 entry)
+{
+    if (!center->IsInWorld())
+        return;
+
+    std::list<Creature*> summons;
+    center->GetCreatureListWithEntryInGrid(summons, entry, 150.0f);
+    for (Creature* summon : summons)
+        summon->DespawnOrUnsummon();
+}
+
 // Zar'jira's freeze (MoP: ADD_AURA 73004 + cast 93199, Vanira also knocked back by 66033)
 static void SetFrozen(Creature* creature, bool apply, bool knockback)
 {
@@ -517,7 +530,7 @@ struct npc_echo_isles_zarjira : public ScriptedAI
     void Reset() override
     {
         _events.Reset();
-        _summons.DespawnAll();
+        DespawnSpirits();
         _phase = ZARJIRA_IDLE;
         _pendingReport = 0;
         _spiritsSummoned = false;
@@ -537,6 +550,13 @@ struct npc_echo_isles_zarjira : public ScriptedAI
     }
 
     bool InEvent() const { return _phase != ZARJIRA_IDLE; }
+
+    // every spirit of this and of earlier runs, whether her list still holds it or not
+    void DespawnSpirits()
+    {
+        _summons.DespawnAll();
+        DespawnAncientEnemySummons(me, NPC_MANIFESTATION_OF_SEA_WITCH);
+    }
 
     void EnterEvadeMode() override
     {
@@ -581,6 +601,7 @@ struct npc_echo_isles_zarjira : public ScriptedAI
         switch (action)
         {
             case ACTION_ZARJIRA_EVENT_START:
+                DespawnSpirits(); // a run starts with none
                 _events.CancelEvent(EVENT_TAUNT);
                 _phase = ZARJIRA_OPENING;
                 me->setRegeneratingHealth(false);
@@ -629,7 +650,7 @@ struct npc_echo_isles_zarjira : public ScriptedAI
                 _phase = ZARJIRA_MAY_DIE;
                 break;
             case ACTION_ZARJIRA_DESPAWN_SPIRITS:
-                _summons.DespawnAll();
+                DespawnSpirits();
                 break;
             default:
                 break;
@@ -693,7 +714,7 @@ struct npc_echo_isles_zarjira : public ScriptedAI
     void JustDied(Unit* /*killer*/) override
     {
         _events.Reset();
-        _summons.DespawnAll();
+        DespawnSpirits();
 
         // Legion's own death row (38306 id 3), kept: kill credit to every player within 50 yd (only quest holders count)
         std::list<Player*> players;
@@ -725,6 +746,13 @@ struct npc_echo_isles_zarjira : public ScriptedAI
                     break;
                 case EVENT_SUMMON_SPIRITS:
                 {
+                    // no spirit rises over the dead: nobody could take care of it (ours)
+                    if (!IsAncientEnemyPlayerPresent(me, 80.0f))
+                    {
+                        _events.ScheduleEvent(EVENT_SUMMON_SPIRITS, 5000);
+                        break;
+                    }
+
                     switch (urand(0, 2))
                     {
                         case 0:
@@ -806,6 +834,19 @@ struct npc_echo_isles_manifestation_of_the_sea_witch : public ScriptedAI
         me->SetReactState(REACT_AGGRESSIVE);
         if (Player* player = me->SelectNearestPlayer(50.0f))
             AttackStart(player);
+    }
+
+    // nobody on the quest left alive near it (its player died or left): the spirit goes instead of standing where it rose
+    // until the event resets (ours)
+    void EnterEvadeMode() override
+    {
+        if (!IsAncientEnemyPlayerPresent(me, 80.0f))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        ScriptedAI::EnterEvadeMode();
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -939,6 +980,9 @@ struct npc_echo_isles_voljin_ancient_enemy : public ScriptedAI
         me->SetReactState(REACT_PASSIVE);
         me->SetWalk(true);
         SetCombatMovement(false);
+
+        // Vol'jin back on the hill means no run is on: nothing a run summoned stays
+        DespawnEventSummons();
 
         // MoP 3822502: whoever is missing on the hill comes back with Vol'jin
         _events.ScheduleEvent(EVENT_RESPAWN_OTHERS, 2000);
@@ -1132,6 +1176,14 @@ struct npc_echo_isles_voljin_ancient_enemy : public ScriptedAI
         _firesLeft = 0;
     }
 
+    // whatever a run summoned, by entry: also what Zar'jira's or Vol'jin's own lists no longer hold
+    void DespawnEventSummons()
+    {
+        DespawnAncientEnemySummons(me, NPC_MANIFESTATION_OF_SEA_WITCH);
+        DespawnAncientEnemySummons(me, NPC_FIRE_OF_THE_SEAS);
+        DespawnAncientEnemySummons(me, NPC_SEA_WITCH_CHANNEL_BUNNY);
+    }
+
     // 50 %: Vanira and Zuni frozen, Vol'jin drained into the bunny, three fires feed her
     void StartDrain()
     {
@@ -1194,6 +1246,7 @@ struct npc_echo_isles_voljin_ancient_enemy : public ScriptedAI
         DespawnFires();
         DespawnBunny();
         Command(GetZarjira(), ACTION_ZARJIRA_DESPAWN_SPIRITS);
+        DespawnEventSummons();
 
         for (Creature* creature : { GetZarjira(), GetVanira(), GetZuni() })
             if (creature && creature->IsAlive())
@@ -1304,6 +1357,8 @@ struct npc_echo_isles_voljin_ancient_enemy : public ScriptedAI
                         ResetEvent();
                         return;
                     }
+                    else
+                        Command(zarjira, ACTION_ZARJIRA_DESPAWN_SPIRITS); // her spirits do not wait for the reset (ours)
                     _events.ScheduleEvent(EVENT_PRESENCE_CHECK, 10000);
                     break;
                 }
