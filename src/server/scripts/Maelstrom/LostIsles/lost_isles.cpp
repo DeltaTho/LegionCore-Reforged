@@ -4472,7 +4472,7 @@ private:
 // the Mechashark X-Steam will mysteriously fall apart." and the 15 s "Leaving Dire Strait Warning" on him and the shark;
 // back inside it is lifted; still outside after 15 s he is put out and jumps onto the beach by the controllers (71685,
 // spell_target_position = the middle controller) and the shark goes. When the shark is destroyed he lands on the same
-// beach. Below half health the driver is told once "Use the Mechashark's REPAIR!" (broadcast 40146 of 74899), again after
+// beach, and so he does when he leaves the shark himself (B11, 2026-12-06: see PassengerBoarded). Below half health the driver is told once "Use the Mechashark's REPAIR!" (broadcast 40146 of 74899), again after
 // a repair above 75 %.
 // Sourced: the messages, the spells, the area. Ours (as MoP's loi_npc_mechashark): the 1 s check, the exit by script
 // (71690 would force the jump on a seated passenger), the 0.5 s between the exit and the jump, the 75 % re-arm.
@@ -4494,9 +4494,13 @@ namespace LiMechashark
     // information, runtime-movement).
     static void JumpToDireStraitBeach(Player* player)
     {
-        player->AddDelayedEvent(500, [player]() -> void
+        // A driver whom a teleport took out of the shark (hearthstone, a summon) is elsewhere by then: he is left there.
+        Position const from = player->GetPosition();
+        player->AddDelayedEvent(500, [player, from]() -> void
         {
             if (!player->IsInWorld() || !player->IsAlive() || player->GetVehicle())
+                return;
+            if (player->IsBeingTeleported() || player->GetExactDist(&from) > 50.0f)
                 return;
             player->SetFallInformation(0, player->GetPositionZ());
             player->CastSpell(player, SPELL_INVOLUNTARY_EXIT_EFFECT, true);
@@ -4530,7 +4534,19 @@ struct npc_li_mechashark : public VehicleAI
             // a voluntary exit (the shark alive) forgets the driver, so a later death of the empty shark throws nobody;
             // the death unseat comes from RemoveAllAurasOnDeath after Unit::setDeathState has set JUST_DIED, and keeps him
             if (me->IsAlive() && passenger->GetGUID() == _driverGuid)
+            {
                 _driverGuid.Clear();
+
+                // Leaving by the exit button (or any other way out that is not the fall-apart or the death, which jump
+                // on their own): the core's exit puts him where the shark is, out in the strait, and the shark, his
+                // control-vehicle summon (SummonProperties 827), is gone 200 ms later. He jumps back onto the beach by
+                // the controllers like after the other two. Inferred from the 7.3.5 spells: the shark has a force-cast
+                // for the jump on its master (71690 -> 71685) and a 0.1 s "Don't Jump" mark for him (71735), which only
+                // a jump on every exit needs; comment 2012-01-01 "exit the shark, I pop out ... Do I teleport?".
+                if (!_ejecting)
+                    if (Player* player = passenger->ToPlayer())
+                        LiMechashark::JumpToDireStraitBeach(player);
+            }
         }
     }
 
