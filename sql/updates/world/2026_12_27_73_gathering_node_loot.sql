@@ -16,6 +16,10 @@
 -- Checked fact: none of the 60 loot ids below has a row today -
 --   SELECT COUNT(*) FROM gameobject_loot_template WHERE Entry IN (<the ids below>);              -- 0
 -- so each DELETE removes nothing on first apply and only makes the file repeatable. No existing row is touched.
+-- Counts: TDB gives the pre-Legion herbs 1-3 on their old loot ids, the pre-6.0 value. Here the main herb of the 17
+-- classic, Outland and Northrend nodes below is 1-8 instead (ours, not TDB): archived Wowhead object pages from 7.3.5
+-- live (April-June 2018: Earthroot, Peacebloom, Mageroyal, Felweed, Goldclover) show stack 1-8, and Legion's own rows
+-- (Earthroot 1619, Fool's Cap 221547) already give 1-8. Retail scaled the count with skill; no source gives the curve.
 -- Each block: loot id, then the Legion node templates that use it (entry, name, spawns in world_legion).
 
 
@@ -23,26 +27,26 @@
 -- 1414: 1617 Silverleaf (387 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 1414;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(1414, 765, 0, 0, 100, 0, 1, 0, 1, 3, 'Silverleaf - Silverleaf'),
+(1414, 765, 0, 0, 100, 0, 1, 0, 1, 8, 'Silverleaf - Silverleaf'),
 (1414, 5056, 0, 0, 40, 1, 1, 0, 1, 1, 'Silverleaf - Root Sample');
 -- 1415: 1618 Peacebloom (291 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 1415;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(1415, 2447, 0, 0, 100, 0, 1, 0, 1, 3, 'Peacebloom - Peacebloom');
+(1415, 2447, 0, 0, 100, 0, 1, 0, 1, 8, 'Peacebloom - Peacebloom');
 -- 1417: 1620 Mageroyal (251 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 1417;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(1417, 785, 0, 0, 100, 0, 1, 0, 1, 3, 'Mageroyal - Mageroyal'),
+(1417, 785, 0, 0, 100, 0, 1, 0, 1, 8, 'Mageroyal - Mageroyal'),
 (1417, 2452, 0, 0, 20, 0, 1, 0, 1, 2, 'Mageroyal - Swiftthistle');
 -- 1418: 1621 Briarthorn (224 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 1418;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(1418, 2450, 0, 0, 100, 0, 1, 0, 1, 3, 'Briarthorn - Briarthorn'),
+(1418, 2450, 0, 0, 100, 0, 1, 0, 1, 8, 'Briarthorn - Briarthorn'),
 (1418, 2452, 0, 0, 40, 0, 1, 0, 1, 2, 'Briarthorn - Swiftthistle');
 -- 1419: 1622 Bruiseweed (191 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 1419;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(1419, 2453, 0, 0, 100, 0, 1, 0, 1, 3, 'Bruiseweed - Bruiseweed');
+(1419, 2453, 0, 0, 100, 0, 1, 0, 1, 8, 'Bruiseweed - Bruiseweed');
 
 -- ---- Classic herbs on the 7.x loot ids (51479-51497) ----
 -- 51479: 2045 Stranglekelp (258 spawns)
@@ -122,7 +126,7 @@ INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`
 -- 18009: 181166 Bloodthistle (47 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 18009;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(18009, 22710, 0, 0, 100, 0, 1, 0, 1, 3, 'Bloodthistle - Bloodthistle');
+(18009, 22710, 0, 0, 100, 0, 1, 0, 1, 8, 'Bloodthistle - Bloodthistle');
 -- 18114: 181276 Flame Cap (29 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 18114;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
@@ -140,34 +144,34 @@ INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51500;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
 (51500, 22575, 0, 0, 15, 0, 1, 0, 1, 2, 'Felweed - Mote of Life'),
-(51500, 22785, 0, 0, 100, 0, 1, 0, 1, 3, 'Felweed - Felweed'),
+(51500, 22785, 0, 0, 100, 0, 1, 0, 1, 8, 'Felweed - Felweed'),
 (51500, 22794, 0, 0, 2, 0, 1, 0, 1, 1, 'Felweed - Fel Lotus'),
 (51500, 24401, 0, 0, 10, 0, 1, 0, 1, 3, 'Felweed - Unidentified Plant Parts');
 -- 51501: 181277 Terocone (107 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51501;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
 (51501, 22575, 0, 0, 15, 0, 1, 0, 1, 3, 'Terocone - Mote of Life'),
-(51501, 22789, 0, 0, 100, 0, 1, 0, 1, 3, 'Terocone - Terocone'),
+(51501, 22789, 0, 0, 100, 0, 1, 0, 1, 8, 'Terocone - Terocone'),
 (51501, 22794, 0, 0, 3, 0, 1, 0, 1, 1, 'Terocone - Fel Lotus'),
 (51501, 35229, 0, 0, 25, 1, 1, 0, 1, 1, 'Terocone - Nether Residue');
 -- 51502: 181275 Ragveil (50 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51502;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
 (51502, 22575, 0, 0, 15, 0, 1, 0, 1, 3, 'Ragveil - Mote of Life'),
-(51502, 22787, 0, 0, 100, 0, 1, 0, 1, 3, 'Ragveil - Ragveil'),
+(51502, 22787, 0, 0, 100, 0, 1, 0, 1, 8, 'Ragveil - Ragveil'),
 (51502, 22794, 0, 0, 2, 0, 1, 0, 1, 1, 'Ragveil - Fel Lotus'),
 (51502, 24401, 0, 0, 10, 0, 1, 0, 1, 3, 'Ragveil - Unidentified Plant Parts');
 -- 51503: 181278 Ancient Lichen (47 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51503;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51503, 22790, 0, 0, 100, 0, 1, 0, 1, 3, 'Ancient Lichen - Ancient Lichen'),
+(51503, 22790, 0, 0, 100, 0, 1, 0, 1, 8, 'Ancient Lichen - Ancient Lichen'),
 (51503, 22794, 0, 0, 2, 0, 1, 0, 1, 1, 'Ancient Lichen - Fel Lotus'),
 (51503, 35229, 0, 0, 25, 1, 1, 0, 1, 1, 'Ancient Lichen - Nether Residue');
 -- 51505: 181279 Netherbloom (68 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51505;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
 (51505, 22576, 0, 0, 15, 0, 1, 0, 1, 3, 'Netherbloom - Mote of Mana'),
-(51505, 22791, 0, 0, 100, 0, 1, 0, 1, 3, 'Netherbloom - Netherbloom'),
+(51505, 22791, 0, 0, 100, 0, 1, 0, 1, 8, 'Netherbloom - Netherbloom'),
 (51505, 22794, 0, 0, 3, 0, 1, 0, 1, 1, 'Netherbloom - Fel Lotus'),
 (51505, 35229, 0, 0, 25, 1, 1, 0, 1, 1, 'Netherbloom - Nether Residue');
 -- 51506: 181280 Nightmare Vine (52 spawns)
@@ -193,40 +197,40 @@ INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`
 -- 51507: 189973 Goldclover (199 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51507;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51507, 36901, 0, 0, 100, 0, 1, 0, 1, 3, 'Goldclover - Goldclover'),
+(51507, 36901, 0, 0, 100, 0, 1, 0, 1, 8, 'Goldclover - Goldclover'),
 (51507, 36908, 0, 0, 5, 0, 1, 0, 1, 1, 'Goldclover - Frost Lotus'),
 (51507, 37704, 0, 0, 20, 0, 1, 0, 1, 3, 'Goldclover - Crystallized Life'),
 (51507, 37921, 0, 0, 35, 0, 1, 0, 1, 3, 'Goldclover - Deadnettle');
 -- 51508: 190170 Talandra's Rose (71 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51508;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51508, 36907, 0, 0, 100, 0, 1, 0, 1, 3, 'Talandra''s Rose - Talandra''s Rose'),
+(51508, 36907, 0, 0, 100, 0, 1, 0, 1, 8, 'Talandra''s Rose - Talandra''s Rose'),
 (51508, 36908, 0, 0, 5, 0, 1, 0, 1, 1, 'Talandra''s Rose - Frost Lotus'),
 (51508, 37704, 0, 0, 20, 0, 1, 0, 1, 3, 'Talandra''s Rose - Crystallized Life'),
 (51508, 37921, 0, 0, 35, 0, 1, 0, 1, 3, 'Talandra''s Rose - Deadnettle');
 -- 51509: 190169 Tiger Lily (134 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51509;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51509, 36904, 0, 0, 100, 0, 1, 0, 1, 3, 'Tiger Lily - Tiger Lily'),
+(51509, 36904, 0, 0, 100, 0, 1, 0, 1, 8, 'Tiger Lily - Tiger Lily'),
 (51509, 36908, 0, 0, 5, 0, 1, 0, 1, 1, 'Tiger Lily - Frost Lotus'),
 (51509, 37704, 0, 0, 20, 0, 1, 0, 1, 3, 'Tiger Lily - Crystallized Life'),
 (51509, 37921, 0, 0, 35, 0, 1, 0, 1, 3, 'Tiger Lily - Deadnettle');
 -- 51511: 191019 Adder's Tongue (78 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51511;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51511, 36903, 0, 0, 100, 0, 1, 0, 1, 3, 'Adder''s Tongue - Adder''s Tongue'),
+(51511, 36903, 0, 0, 100, 0, 1, 0, 1, 8, 'Adder''s Tongue - Adder''s Tongue'),
 (51511, 36908, 0, 0, 5, 0, 1, 0, 1, 1, 'Adder''s Tongue - Frost Lotus'),
 (51511, 37704, 0, 0, 25, 0, 1, 0, 1, 3, 'Adder''s Tongue - Crystallized Life');
 -- 51512: 190172 Icethorn (142 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51512;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51512, 36906, 0, 0, 100, 0, 1, 0, 1, 3, 'Icethorn - Icethorn'),
+(51512, 36906, 0, 0, 100, 0, 1, 0, 1, 8, 'Icethorn - Icethorn'),
 (51512, 36908, 0, 0, 5, 0, 1, 0, 1, 3, 'Icethorn - Frost Lotus'),
 (51512, 37704, 0, 0, 25, 0, 1, 0, 1, 3, 'Icethorn - Crystallized Life');
 -- 51513: 190171 Lichbloom (173 spawns)
 DELETE FROM `gameobject_loot_template` WHERE `Entry` = 51513;
 INSERT INTO `gameobject_loot_template` (`Entry`, `Item`, `Currency`, `Reference`, `Chance`, `QuestRequired`, `LootMode`, `GroupId`, `MinCount`, `MaxCount`, `Comment`) VALUES
-(51513, 36905, 0, 0, 100, 0, 1, 0, 1, 3, 'Lichbloom - Lichbloom'),
+(51513, 36905, 0, 0, 100, 0, 1, 0, 1, 8, 'Lichbloom - Lichbloom'),
 (51513, 36908, 0, 0, 5, 0, 1, 0, 1, 1, 'Lichbloom - Frost Lotus'),
 (51513, 37704, 0, 0, 25, 0, 1, 0, 1, 3, 'Lichbloom - Crystallized Life');
 
