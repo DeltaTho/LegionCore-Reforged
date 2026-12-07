@@ -3228,7 +3228,8 @@ void Spell::EffectEnergize(SpellEffIndex effIndex)
         }
         case 188070: // Healing Surge
         {
-            if(unitTarget->GetPower(POWER_MAELSTROM) >= 20)
+            // Maelstrom is spent only with Healing Surge (Rank 2) 190899, the passive that makes the cast instant
+            if (unitTarget->HasAura(190899) && unitTarget->GetPower(POWER_MAELSTROM) >= 20)
                 damage = m_spellInfo->Effects[EFFECT_2]->CalcValue(unitTarget) * -1;
             break;
         }

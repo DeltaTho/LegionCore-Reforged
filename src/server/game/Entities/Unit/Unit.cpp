@@ -16665,7 +16665,7 @@ void Unit::ModSpellCastTime(SpellInfo const* spellProto, int32 & castTime, Spell
                     castTime = 0;
             break;
         case CLASS_SHAMAN:
-            if (spellProto->Id == 188070)
+            if (spellProto->Id == 188070 && HasAura(190899)) // Healing Surge (Rank 2): Enhancement passive, level 66
                 if (GetPower(POWER_MAELSTROM) >= 20)
                     castTime = 0;
             break;
