@@ -6012,6 +6012,12 @@ public:
 // TDB 12.1's Mine Cart spot), the follower seating, the re-ride on gossip, the end-of-line jump spot, 41505's blast.
 // Area check: every point and every yard between them lies in 4924 / 4951 (ADT area grid), inside AreaGroup 2533 of the
 // followers' summons, so nobody is unsummoned on the way.
+// The cart that is seen: 39329's only display 36769 is the invisible stalker (CreatureModelData 2790, 5.4.8 and 7.3.5
+// alike), so the vehicle itself is never drawn. The cart is 88223 "Wild Mine Cart Ride: Mine Cart Visual": an infinite
+// dummy aura on self whose SpellVisual 18677 (kit 17829, model attach 6907, effect name 7994) hangs the mine cart model
+// (FileDataID 322357, the model of the quest giver's display 31411) on its holder, 0.75 yd behind and 1.5 yd below
+// attachment 34 (chest). Ours: the rider wears it while seated (no sniff says who does; the offsets put the cart floor
+// under a rider sitting in seat 7625, 0.5 yd in front of and above the vehicle's origin, with the back seats inside it).
 // ---------------------------------------------------------------------------------------------------------------------
 enum LostIslesMineCart
 {
@@ -6020,6 +6026,7 @@ enum LostIslesMineCart
     LI_CART_NPC_RIDDEN_CREDIT           = 39335,
     LI_CART_SPELL_SUMMON                = 73746, // Wild Mine Cart Ride: Summon Mine Cart
     LI_CART_SPELL_RIDING                = 73747, // Riding Mine Cart (the summon's ride; its caster-side dummy shows it went through)
+    LI_CART_SPELL_VISUAL                = 88223, // Wild Mine Cart Ride: Mine Cart Visual (the cart model, on the rider)
     LI_CART_SPELL_EXPLOSION             = 93569, // Mechanism Explosion
     LI_CART_SPELL_SMOKE                 = 71094, // It's A Town-In-A-Box: Dalaran ForgeArms SmokeFX
     LI_CART_POINT_END                   = 12,
@@ -6069,6 +6076,9 @@ private:
                 if (summon->GetSummonerGUID() == player->GetGUID())
                     summon->DespawnOrUnsummon();
 
+        // the cart model of a ride that ended without its cart telling (a crash) goes too
+        player->RemoveAurasDueToSpell(LI_CART_SPELL_VISUAL);
+
         // the ride spell is refused to a mounted or shapeshifted player
         player->RemoveAurasByType(SPELL_AURA_MOUNTED);
         player->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
@@ -6111,6 +6121,12 @@ public:
         {
             if (Player* player = who->ToPlayer())
             {
+                // the vehicle's display is the invisible stalker: the rider wears the cart model while he sits in it
+                if (apply)
+                    player->CastSpell(player, LI_CART_SPELL_VISUAL, true);
+                else
+                    player->RemoveAurasDueToSpell(LI_CART_SPELL_VISUAL);
+
                 if (apply)
                 {
                     if (!HasEscortState(STATE_ESCORT_ESCORTING))
