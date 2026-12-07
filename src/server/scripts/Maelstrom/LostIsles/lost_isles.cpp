@@ -2326,8 +2326,10 @@ class npc_wild_clucker_egg : public CreatureScript
     struct npc_wild_clucker_eggAI : public Scripted_NoMovementAI
     {
         npc_wild_clucker_eggAI(Creature* creature) : Scripted_NoMovementAI(creature)
-        { 
-            me->SetLevel(6);
+        {
+            // No SetLevel here: the egg is a guardian (summon properties 61) and keeps its owner's level. A level set
+            // in this constructor is raised again by Spell::SummonGuardian once the egg is visible, and the client
+            // plays the level-up effect for a player's own summon whose level goes up.
         }
 
         void Reset() override
