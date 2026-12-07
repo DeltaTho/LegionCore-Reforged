@@ -1553,7 +1553,16 @@ bool Pet::addSpell(uint32 spellId, ActiveStates active /*= ACT_DECIDE*/, PetSpel
         return false; //No info in spell for guard pet
     }
 
-    if (newspell.active == ACT_ENABLED)
+    // A spell learned without a saved state (first summon, tame, level-up) takes the state its button got: the action bar
+    // puts an autocastable spell on autocast and shows it so, while the default above left a pet's spell off, so the pet
+    // cast nothing by itself until its next load (CleanupActionBar) or until the owner toggled the button off and on.
+    bool autocastOnBar = false;
+    if (active == ACT_DECIDE && newspell.active == ACT_DISABLED)
+        for (uint8 i = 0; i < MAX_UNIT_ACTION_BAR_INDEX && !autocastOnBar; ++i)
+            if (UnitActionBarEntry const* ab = m_charmInfo->GetActionBarEntry(i))
+                autocastOnBar = ab->GetAction() == spellId && ab->GetType() == ACT_ENABLED;
+
+    if (newspell.active == ACT_ENABLED || autocastOnBar)
         ToggleAutocast(spellInfo, true);
 
     if(GetCasterPet() && spellInfo->GetMaxRange(false) > GetAttackDist() && spellInfo->IsAutocastable() && (spellInfo->AttributesCu[0] & SPELL_ATTR0_CU_DIRECT_DAMAGE) && !spellInfo->IsTargetingAreaCast())
