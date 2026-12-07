@@ -402,6 +402,8 @@ private:
 ##   handed in, she runs out to the hill at the statue and is gone on arrival (within 10 yd) or after 40 s: after both quests as
 ##   the sources say, and (ours) also when the player leaves the cave or abandons with only one done. Otherwise (nothing done:
 ##   abandoned, area left; logout; death) she is gone at once (ours).
+## - She dies (ours; no source describes it): her corpse lies for 5 s and no longer counts as the player's Zuni, so the aura's next
+##   10 s tick brings her back, without the greeting. Left alone, a dead summon stays for the corpse decay time (60 s) first.
 ## Not used: 73132 Zuni Guardian Aura (a dummy area aura nothing reads; two spell_area rows name it as an aura nobody has, to keep
 ## spell_area's primary key unique).
 ######*/
@@ -446,6 +448,7 @@ uint32 const ZUNI_QUIP_CHANCE       = 40;
 uint32 const ZUNI_QUIP_COOLDOWN     = 8 * IN_MILLISECONDS;
 uint32 const ZUNI_GREET_DELAY       = 1343;
 uint32 const ZUNI_RUN_OFF_TIMEOUT   = 40 * IN_MILLISECONDS;
+uint32 const ZUNI_CORPSE_TIME       = 5 * IN_MILLISECONDS;
 float const ZUNI_HILL_ARRIVAL       = 10.0f;
 size_t const ZUNI_ROLLED_KILLS      = 8;
 
@@ -681,6 +684,13 @@ struct npc_echo_isles_zuni_cave : public ScriptedAI
     {
         if (EchoIslesZuniCave::IsSpitescaleNaga(victim))
             TryQuip(victim->GetGUID());
+    }
+
+    // Marked as despawning at once: FindCaveZuni passes her over and the aura's next tick summons her again
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+        me->DespawnOrUnsummon(EchoIslesZuniCave::ZUNI_CORPSE_TIME);
     }
 
     void MovementInform(uint32 type, uint32 id) override
