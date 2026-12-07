@@ -3486,6 +3486,9 @@ enum OldFriendsFlight
     TEXT_OF_TOWN_IN_A_BOX                        = 4,     // BT 38970
     TEXT_OF_BACK_SEAT                            = 5,     // BT 38973
     TEXT_OF_TOAST                                = 6,     // BT 38992
+    WP_OF_SET_DOWN                               = 25,    // the Warchief's Lookout
+    OF_STALL_CHECK_MS                            = 3000,  // no waypoint movement for this long: issue the waypoint again (ours)
+    OF_STALLS_MAX                                = 4,     // that many times with no waypoint reached: set the rider down (ours)
 };
 
 class npc_flying_bomber : public CreatureScript
@@ -3504,10 +3507,14 @@ public:
 
         bool PlayerOn;
         bool ClimbToBackSeat = false;
+        uint32 StallTimer = 0;
+        uint32 Stalls = 0;
         void Reset() override
         {
              PlayerOn       = false;
              ClimbToBackSeat = false;
+             StallTimer     = 0;
+             Stalls         = 0;
         }
 
         void OnCharmed(bool /*apply*/) override
@@ -3546,6 +3553,8 @@ public:
             if (!v)
                 return;
 
+            Stalls = 0;
+
             if (i == WP_OF_BACK_SEAT)
             {
                 // "Get in the back seat...": the ladder goes, and the player climbs into the back seat on the next update
@@ -3581,23 +3590,84 @@ public:
                 case 23:
                     sCreatureTextMgr->SendChat(sassy->ToCreature(), TEXT_OF_TOAST, player->GetGUID());
                     break;
-                case 25 :
-                    SetEscortPaused(true);
-                    player->ExitVehicle();
-                    break;
             }
+
+            // The set-down does not depend on Sassy being in her seat
+            if (i == WP_OF_SET_DOWN)
+            {
+                SetEscortPaused(true);
+                player->ExitVehicle();
+            }
+        }
+
+        // The ride cannot go on: off the bomber and onto the ground beside Bamm Megabomb at the Warchief's Lookout, where the
+        // flight ends (as a relog on the bomber does, player_lost_isles_l2a_rides). 25023 has no objective, so he can hand in.
+        void SetRiderDown()
+        {
+            SetEscortPaused(true);
+
+            Player* player = GetPlayerForEscort();
+            if (!player || player->GetVehicleBase() != me)
+                return;
+
+            TC_LOG_ERROR("scripts", "npc_flying_bomber: the bomber of %s stopped before waypoint %u and could not go on, setting them down at the Lookout",
+                player->GetName(), GetCurentWP());
+
+            // Gravity held over the exit's jump, the teleport 300 ms later (as the 14243 abandon above)
+            HoldInAir(player);
+            player->ExitVehicle();
+            player->AddDelayedEvent(300, [player]() -> void
+            {
+                if (player->IsInWorld() && !player->GetVehicle() && player->GetMapId() == 648 && !player->IsBeingTeleported()
+                    && !player->GetSession()->PlayerLogout())
+                {
+                    player->SetFallInformation(0, L2aLookoutPos.GetPositionZ());
+                    player->NearTeleportTo(L2aLookoutPos);
+                }
+                ScheduleGravityRestore(player);
+            });
         }
 
         void UpdateAI(uint32 diff) override
         {
-            npc_escortAI::UpdateAI(diff);
-
+            // Before the escort's update, not after it. Both seats are control seats (VEHICLE_SEAT_FLAG_CAN_CONTROL), so each
+            // boarding charms the bomber and hands it to the client; SetClientControl(me, false) takes it back, but it also
+            // re-initializes the bomber's motion master (Unit::SetMovedUnit -> MotionMaster::Initialize), which deletes the
+            // escort's MovePoint. On the first boarding the escort has not moved yet (its 2.5 s start delay). After the climb
+            // into the back seat the waypoint is issued again on this very update: done after it, the take-back deleted that
+            // MovePoint, the bomber flew out its last spline to waypoint 20 with no movement generator to report the arrival,
+            // and hung there for good with the rider in a seat that has no exit, a stopped bomber he could steer.
             if (PlayerOn)
             {
                 if (Player* player = GetPlayerForEscort())
                     player->SetClientControl(me, 0);
                 PlayerOn = false;
             }
+
+            npc_escortAI::UpdateAI(diff);
+
+            // Safety net (ours): escorting, not at the set-down, not fighting or returning, and not moving to a waypoint. The
+            // waypoints have no wait time, so that lasts one update at most (2.5 s before the first); longer means the
+            // movement was lost. Issue the current waypoint again; if that keeps failing, set the rider down.
+            if (HasEscortState(STATE_ESCORT_ESCORTING) && !HasEscortState(STATE_ESCORT_PAUSED) && !HasEscortState(STATE_ESCORT_RETURNING)
+                && !me->getVictim() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE)
+            {
+                StallTimer += diff;
+                if (StallTimer >= OF_STALL_CHECK_MS)
+                {
+                    StallTimer = 0;
+                    if (++Stalls > OF_STALLS_MAX)
+                        SetRiderDown();
+                    else
+                    {
+                        if (Player* player = GetPlayerForEscort())
+                            player->SetClientControl(me, 0);
+                        SetWPStarTimer(1);
+                    }
+                }
+            }
+            else
+                StallTimer = 0;
 
             if (ClimbToBackSeat)
             {
