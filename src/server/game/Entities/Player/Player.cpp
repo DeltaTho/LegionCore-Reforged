@@ -832,6 +832,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::Charac
 
     // original spells
     LearnDefaultSkills();
+    InitUnlearnedProfessionSkillFields();
 
     LearnCustomSpells();
 
@@ -8329,8 +8330,8 @@ void Player::SetSkill(uint16 id, uint16 step /*= 0*/, uint16 newVal /*= 0*/, uin
         {
             //remove enchantments needing this skill
             UpdateSkillEnchantments(id, currVal, 0);
-            // clear skill fields
-            SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_ID_OFFSET + field, offset, 0);
+            // clear skill fields; a profession keeps its line id at rank 0 (see InitUnlearnedProfessionSkillFields)
+            SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_ID_OFFSET + field, offset, IsProfessionSkill(id) ? id : 0);
             SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_STEP_OFFSET + field, offset, 0);
             SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_RANK_OFFSET + field, offset, 0);
             SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_MAX_RANK_OFFSET + field, offset, 0);
@@ -8360,12 +8361,24 @@ void Player::SetSkill(uint16 id, uint16 step /*= 0*/, uint16 newVal /*= 0*/, uin
     else if (newVal)                                        //add
     {
         currVal = 0;
+
+        // an unlearned profession already holds a slot with its line id at rank 0: take that one, else a free slot
+        uint32 ownSlot = PLAYER_MAX_SKILLS;
+        for (uint32 i = 0; i < PLAYER_MAX_SKILLS; ++i)
+        {
+            if (GetUInt16Value(PLAYER_FIELD_SKILL + SKILL_ID_OFFSET + i / 2, i & 1) == id)
+            {
+                ownSlot = i;
+                break;
+            }
+        }
+
         for (uint32 i = 0; i < PLAYER_MAX_SKILLS; ++i)
         {
             uint16 field = i / 2;
             uint8 offset = i & 1; // i % 2
 
-            if (!GetUInt16Value(PLAYER_FIELD_SKILL + field, offset))
+            if (ownSlot < PLAYER_MAX_SKILLS ? i == ownSlot : !GetUInt16Value(PLAYER_FIELD_SKILL + field, offset))
             {
                 SkillLineEntry const* skillEntry = sSkillLineStore.LookupEntry(id);
                 if (!skillEntry)
@@ -8431,6 +8444,43 @@ void Player::SetSkill(uint16 id, uint16 step /*= 0*/, uint16 newVal /*= 0*/, uin
                 return;
             }
         }
+    }
+}
+
+// The 7.x client reads the rank bar of a profession trainer window (GetTrainerTradeskillRankValues) from the skill slot of
+// the trainer's skill line. Without a slot for that line it pushes uninitialised values ("16482 + 1008 / 0") instead of
+// hiding the bar, so every profession the character has not learned gets a slot with its line id and rank 0.
+// Such a slot has no mSkillStatus entry: HasSkill and the skill value getters still report the profession as unknown.
+void Player::InitUnlearnedProfessionSkillFields()
+{
+    for (SkillLineEntry const* skillLine : sSkillLineStore)
+    {
+        uint32 id = skillLine->ID;
+        if (!IsProfessionSkill(id) || !sDB2Manager.GetSkillRaceClassInfo(id, getRace(), getClass()))
+            continue;
+
+        uint32 freeSlot = PLAYER_MAX_SKILLS;
+        bool present = false;
+        for (uint32 i = 0; i < PLAYER_MAX_SKILLS; ++i)
+        {
+            uint16 lineId = GetUInt16Value(PLAYER_FIELD_SKILL + SKILL_ID_OFFSET + i / 2, i & 1);
+            if (lineId == id)
+            {
+                present = true;
+                break;
+            }
+
+            if (!lineId && freeSlot == PLAYER_MAX_SKILLS)
+                freeSlot = i;
+        }
+
+        if (present)
+            continue;
+
+        if (freeSlot == PLAYER_MAX_SKILLS)
+            return;
+
+        SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_ID_OFFSET + freeSlot / 2, freeSlot & 1, id);
     }
 }
 
@@ -33948,6 +33998,8 @@ void Player::_LoadSkills(PreparedQueryResult result)
         SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_TEMP_BONUS_OFFSET + field, offset, 0);
         SetUInt16Value(PLAYER_FIELD_SKILL + SKILL_PERM_BONUS_OFFSET + field, offset, 0);
     }
+
+    InitUnlearnedProfessionSkillFields();
 
     // special settings
     if (getClass() == CLASS_DEATH_KNIGHT)

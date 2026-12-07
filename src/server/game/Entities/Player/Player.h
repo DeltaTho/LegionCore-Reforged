@@ -3440,6 +3440,7 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         void _LoadRandomBGStatus(PreparedQueryResult result);
         void _LoadGroup(PreparedQueryResult result);
         void _LoadSkills(PreparedQueryResult result);
+        void InitUnlearnedProfessionSkillFields();
         void _LoadSpells(PreparedQueryResult result);
         void _LoadSpellRewards();
         bool _LoadHomeBind(PreparedQueryResult result);
