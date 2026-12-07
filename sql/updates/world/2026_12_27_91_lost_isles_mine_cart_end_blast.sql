@@ -1,0 +1,13 @@
+-- The Lost Isles, Wild Mine Cart Ride (25184): the blast at the end of the line no longer kills the rider and its caster
+-- is not seen.
+-- The cart script summons Cauldron Trigger 41505 for 10 s to show 93569 "Mechanism Explosion" (SPELL_EFFECT_DUMMY on self,
+-- SpellVisual 19613) and 71094 (a dummy aura, SpellVisual 15049): neither spell does damage. The summon did: Legion's
+-- 41505 was an ordinary creature (flags_extra 0, unit_flags 0), level 85, faction 114 (hostile to players), melee
+-- 1007-1355, so it attacked the level 10-12 rider beside it; and as a non-trigger it drew one of its two displays at
+-- random, 169 (the infernal placeholder of bunnies) or 11686 (invisible).
+-- TDB 12.1 (sniffed): flags_extra 128 (trigger), unit_flags 33554432 (not selectable), displays 169 + 11686.
+-- With the trigger bit the core gives it the invisible display 11686 (ChooseDisplayId -> GetFirstInvisibleModel; 169 for
+-- game masters only), NOT_SELECTABLE and NullCreatureAI (no template spell), so it neither shows nor fights; the spell
+-- visuals of its casts still play.
+-- Reach: 41505 has no spawn and no SmartAI; its only other mention is an unused enum in boss_maloriak.cpp.
+UPDATE `creature_template` SET `flags_extra` = `flags_extra` | 128, `unit_flags` = `unit_flags` | 33554432 WHERE `entry` = 41505;
