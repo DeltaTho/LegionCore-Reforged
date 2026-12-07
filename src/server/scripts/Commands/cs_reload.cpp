@@ -794,9 +794,11 @@ public:
 
     static bool HandleReloadNpcTrainerCommand(ChatHandler* handler, const char* /*args*/)
     {
-        TC_LOG_INFO("misc", "Re-Loading `npc_trainer` Table!");
+        TC_LOG_INFO("misc", "Re-Loading `npc_trainer`, `trainer`, `trainer_spell` and `creature_trainer` Tables!");
         sObjectMgr->LoadTrainerSpell();
-        handler->SendGlobalGMSysMessage("DB table `npc_trainer` reloaded.");
+        sObjectMgr->LoadTrainers();
+        sObjectMgr->LoadCreatureTrainers();
+        handler->SendGlobalGMSysMessage("DB tables `npc_trainer`, `trainer`, `trainer_spell` and `creature_trainer` reloaded.");
         return true;
     }
 

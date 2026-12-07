@@ -28,6 +28,8 @@
 #include "ObjectDefines.h"
 #include "VehicleDefines.h"
 #include <limits>
+#include <set>
+#include <tuple>
 #include <shared_mutex>
 #include <utility>
 #include "ConditionMgr.h"
@@ -677,6 +679,8 @@ class TC_GAME_API ObjectMgr
         void LoadVendors();
         void LoadTrainerSpell();
         void AddSpellToTrainer(uint32 entry, uint32 spell, uint32 spellCost, uint32 reqSkill, uint32 reqSkillValue, uint32 reqLevel);
+        void LoadTrainers();                                // `trainer`, `trainer_spell`; after spell data
+        void LoadCreatureTrainers();                        // `creature_trainer`; after creature templates, gossip menu options and LoadTrainers
 
         void LoadPhaseDefinitions();
         void LoadSpellPhaseInfo();
@@ -844,6 +848,19 @@ class TC_GAME_API ObjectMgr
         {
             return Trinity::Containers::MapGetValuePtr(_cacheTrainerSpellStore, entry);
         }
+
+        // A spell list of its own (`trainer`.Id), opened through a gossip option that `creature_trainer` maps to it.
+        TrainerSpellData const* GetTrainer(uint32 trainerId) const
+        {
+            return Trinity::Containers::MapGetValuePtr(_trainerStore, trainerId);
+        }
+
+        // The trainer id `creature_trainer` gives this creature's gossip option, 0 for none.
+        uint32 GetCreatureTrainerForGossipOption(uint32 creatureId, uint32 gossipMenuId, uint32 gossipOptionId) const;
+        // Whether `creature_trainer` gives the creature any gossip option with its own list.
+        bool HasCreatureTrainers(uint32 creatureId) const { return _creatureTrainerIdStore.count(creatureId) != 0; }
+        // Whether one of the creature's gossip options opens this trainer id.
+        bool IsCreatureTrainer(uint32 creatureId, uint32 trainerId) const;
 
         VendorItemData const* GetNpcVendorItemList(uint32 entry) const;
 
@@ -1028,6 +1045,11 @@ class TC_GAME_API ObjectMgr
 
         CacheVendorItemContainer _cacheVendorItemStore;
         CacheTrainerSpellContainer _cacheTrainerSpellStore;
+
+        bool FillTrainerSpell(CacheTrainerSpellContainer& store, char const* table, uint32 key, uint32 spell, uint32 spellCost, uint32 reqSkill, uint32 reqSkillValue, uint32 reqLevel);
+        CacheTrainerSpellContainer _trainerStore;                                               // by `trainer`.Id
+        std::map<std::tuple<uint32, uint32, uint32>, uint32> _creatureTrainerStore;             // creature, gossip menu, gossip option -> trainer id
+        std::unordered_map<uint32, std::set<uint32>> _creatureTrainerIdStore;                   // creature -> its trainer ids
 
         std::unordered_map<uint8, RaceUnlockRequirement> _raceUnlockRequirementStore;
         ExpansionRequirementContainer _classExpansionRequirementStore;

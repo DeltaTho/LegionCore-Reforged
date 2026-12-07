@@ -523,6 +523,7 @@ struct TrainerSpellData
     TrainerSpellMap spellList;
     uint32 trainerType;                                     // trainer type based at trainer spells, can be different from creature_template value.
                                                             // req. for correct show non-prof. trainers like weaponmaster, allowed values 0 and 2.
+    std::string greeting;                                   // `trainer`.Greeting; empty for a creature's npc_trainer list
     TrainerSpell const* Find(uint32 spell_id) const;
 };
 

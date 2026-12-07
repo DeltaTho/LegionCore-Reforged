@@ -29,6 +29,7 @@
 #include "Log.h"
 #include "MapManager.h"
 #include "ObjectMgr.h"
+#include "GossipData.h"
 #include <shared_mutex>
 #include "Packets/BattlePayPackets.h"
 #include "QuestData.h"
@@ -6714,12 +6715,20 @@ void ObjectMgr::AddSpellToTrainer(uint32 entry, uint32 spell, uint32 spellCost, 
         return;
     }
 
+    FillTrainerSpell(_cacheTrainerSpellStore, "npc_trainer", entry, spell, spellCost, reqSkill, reqSkillValue, reqLevel);
+}
+
+// One row of a trainer's spell list: of a creature's npc_trainer list (store keyed by creature entry) or of a `trainer`
+// list (store keyed by trainer id). Both kinds are built the same way, so that Player::GetTrainerSpellState treats them
+// alike. The list is created in the store only once a row is valid, as AddSpellToTrainer always did.
+bool ObjectMgr::FillTrainerSpell(CacheTrainerSpellContainer& store, char const* table, uint32 entry, uint32 spell, uint32 spellCost, uint32 reqSkill, uint32 reqSkillValue, uint32 reqLevel)
+{
     SpellInfo const* spellinfo = sSpellMgr->GetSpellInfo(spell);
     if (!spellinfo)
     {
-        TC_LOG_ERROR("sql.sql", "Table `npc_trainer` contains an entry (Entry: %u) for a non-existing spell (Spell: %u), ignoring", entry, spell);
+        TC_LOG_ERROR("sql.sql", "Table `%s` contains an entry (Entry: %u) for a non-existing spell (Spell: %u), ignoring", table, entry, spell);
         //WorldDatabase.PExecute("DELETE FROM `npc_trainer` WHERE entry = %u and spell = %u", entry, spell);
-        return;
+        return false;
     }
 
     if (uint32 learnSpell = sDB2Manager.GetLearnSpell(spell))
@@ -6737,12 +6746,12 @@ void ObjectMgr::AddSpellToTrainer(uint32 entry, uint32 spell, uint32 spellCost, 
 
     if (!SpellMgr::IsSpellValid(spellinfo))
     {
-        TC_LOG_ERROR("sql.sql", "Table `npc_trainer` contains an entry (Entry: %u) for a broken spell (Spell: %u), ignoring", entry, spell);
+        TC_LOG_ERROR("sql.sql", "Table `%s` contains an entry (Entry: %u) for a broken spell (Spell: %u), ignoring", table, entry, spell);
         //WorldDatabase.PExecute("DELETE FROM `npc_trainer` WHERE entry = %u and spell = %u", entry, spell);
-        return;
+        return false;
     }
 
-    TrainerSpellData& data = _cacheTrainerSpellStore[entry];
+    TrainerSpellData& data = store[entry];
 
     TrainerSpell& trainerSpell = data.spellList[spell];
     trainerSpell.spell         = spell;
@@ -6766,7 +6775,7 @@ void ObjectMgr::AddSpellToTrainer(uint32 entry, uint32 spell, uint32 spellCost, 
         if (spellinfo->Effects[i]->TargetA.GetTarget() != 0 && spellinfo->Effects[i]->TargetA.GetTarget() != TARGET_UNIT_TARGET_ALLY
             && spellinfo->Effects[i]->TargetA.GetTarget() != TARGET_UNIT_TARGET_ANY && spellinfo->Effects[i]->TargetA.GetTarget() != TARGET_UNIT_CASTER)
         {
-            TC_LOG_ERROR("sql.sql", "Table `npc_trainer` has spell %u for trainer entry %u with learn effect which has incorrect target type, ignoring learn effect!", spell, entry);
+            TC_LOG_ERROR("sql.sql", "Table `%s` has spell %u for trainer entry %u with learn effect which has incorrect target type, ignoring learn effect!", table, spell, entry);
             continue;
         }
 
@@ -6780,7 +6789,158 @@ void ObjectMgr::AddSpellToTrainer(uint32 entry, uint32 spell, uint32 spellCost, 
         }
     }
 
-    return;
+    return true;
+}
+
+void ObjectMgr::LoadTrainers()
+{
+    uint32 oldMSTime = getMSTime();
+
+    // For reload case
+    _trainerStore.clear();
+
+    //                                               0   1     2
+    QueryResult result = WorldDatabase.Query("SELECT Id, Type, Greeting FROM trainer");
+    if (!result)
+    {
+        TC_LOG_INFO("server.loading", ">> Loaded 0 trainers. DB table `trainer` is empty.");
+        return;
+    }
+
+    do
+    {
+        Field* fields = result->Fetch();
+
+        uint32 trainerId = fields[0].GetUInt32();
+        uint32 trainerType = fields[1].GetUInt8();
+        if (!trainerId)
+        {
+            TC_LOG_ERROR("sql.sql", "Table `trainer` contains Id 0, which means \"no trainer\", ignoring");
+            continue;
+        }
+
+        if (trainerType >= MAX_TRAINER_TYPE)
+        {
+            TC_LOG_ERROR("sql.sql", "Table `trainer` contains a trainer (Id: %u) with wrong Type %u, ignoring", trainerId, trainerType);
+            continue;
+        }
+
+        TrainerSpellData& data = _trainerStore[trainerId];
+        data.trainerType = trainerType;
+        data.greeting = fields[2].GetString();
+    }
+    while (result->NextRow());
+
+    uint32 spellCount = 0;
+
+    //                                   0          1        2          3             4             5
+    result = WorldDatabase.Query("SELECT TrainerId, SpellId, MoneyCost, ReqSkillLine, ReqSkillRank, ReqLevel FROM trainer_spell");
+    if (result)
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+
+            uint32 trainerId = fields[0].GetUInt32();
+            auto itr = _trainerStore.find(trainerId);
+            if (itr == _trainerStore.end())
+            {
+                TC_LOG_ERROR("sql.sql", "Table `trainer_spell` contains a spell (SpellId: %u) for a non-existing trainer (TrainerId: %u), ignoring", fields[1].GetUInt32(), trainerId);
+                continue;
+            }
+
+            if (FillTrainerSpell(_trainerStore, "trainer_spell", trainerId, fields[1].GetUInt32(), fields[2].GetUInt32(), fields[3].GetUInt16(), fields[4].GetUInt16(), fields[5].GetUInt8()))
+                ++spellCount;
+        }
+        while (result->NextRow());
+    }
+
+    for (auto const& trainer : _trainerStore)
+        if (trainer.second.spellList.empty())
+            TC_LOG_ERROR("sql.sql", "Table `trainer` contains a trainer (Id: %u) without spells in `trainer_spell`, its gossip options will not be shown", trainer.first);
+
+    TC_LOG_INFO("server.loading", ">> Loaded %u trainers with %u spells in %u ms", uint32(_trainerStore.size()), spellCount, GetMSTimeDiffToNow(oldMSTime));
+}
+
+void ObjectMgr::LoadCreatureTrainers()
+{
+    uint32 oldMSTime = getMSTime();
+
+    // For reload case
+    _creatureTrainerStore.clear();
+    _creatureTrainerIdStore.clear();
+
+    //                                               0           1          2       3
+    QueryResult result = WorldDatabase.Query("SELECT CreatureID, TrainerID, MenuID, OptionID FROM creature_trainer");
+    if (!result)
+    {
+        TC_LOG_INFO("server.loading", ">> Loaded 0 creature trainers. DB table `creature_trainer` is empty.");
+        return;
+    }
+
+    do
+    {
+        Field* fields = result->Fetch();
+
+        uint32 creatureId = fields[0].GetUInt32();
+        uint32 trainerId = fields[1].GetUInt32();
+        uint32 menuId = fields[2].GetUInt32();
+        uint32 optionId = fields[3].GetUInt32();
+
+        CreatureTemplate const* cInfo = GetCreatureTemplate(creatureId);
+        if (!cInfo)
+        {
+            TC_LOG_ERROR("sql.sql", "Table `creature_trainer` references a non-existing creature template (CreatureID: %u), ignoring", creatureId);
+            continue;
+        }
+
+        if (!(cInfo->npcflag & UNIT_NPC_FLAG_TRAINER))
+        {
+            TC_LOG_ERROR("sql.sql", "Table `creature_trainer` references a creature template (CreatureID: %u) without trainer flag, ignoring", creatureId);
+            continue;
+        }
+
+        if (!GetTrainer(trainerId))
+        {
+            TC_LOG_ERROR("sql.sql", "Table `creature_trainer` references a non-existing trainer (TrainerID: %u) for CreatureID %u MenuID %u OptionID %u, ignoring", trainerId, creatureId, menuId, optionId);
+            continue;
+        }
+
+        bool optionFound = false;
+        GossipMenuItemsMapBounds bounds = sGossipDataStore->GetGossipMenuItemsMapBounds(menuId);
+        for (auto itr = bounds.first; itr != bounds.second; ++itr)
+        {
+            if (itr->second.OptionIndex == optionId && itr->second.OptionNpc == GossipOptionNpc::Trainer)
+            {
+                optionFound = true;
+                break;
+            }
+        }
+
+        if (!optionFound)
+        {
+            TC_LOG_ERROR("sql.sql", "Table `creature_trainer` references a gossip option (MenuID %u, OptionID %u) for CreatureID %u that does not exist or is not a trainer option, ignoring", menuId, optionId, creatureId);
+            continue;
+        }
+
+        _creatureTrainerStore[std::make_tuple(creatureId, menuId, optionId)] = trainerId;
+        _creatureTrainerIdStore[creatureId].insert(trainerId);
+    }
+    while (result->NextRow());
+
+    TC_LOG_INFO("server.loading", ">> Loaded %u creature trainers in %u ms", uint32(_creatureTrainerStore.size()), GetMSTimeDiffToNow(oldMSTime));
+}
+
+uint32 ObjectMgr::GetCreatureTrainerForGossipOption(uint32 creatureId, uint32 gossipMenuId, uint32 gossipOptionId) const
+{
+    auto itr = _creatureTrainerStore.find(std::make_tuple(creatureId, gossipMenuId, gossipOptionId));
+    return itr != _creatureTrainerStore.end() ? itr->second : 0;
+}
+
+bool ObjectMgr::IsCreatureTrainer(uint32 creatureId, uint32 trainerId) const
+{
+    auto itr = _creatureTrainerIdStore.find(creatureId);
+    return itr != _creatureTrainerIdStore.end() && itr->second.count(trainerId) != 0;
 }
 
 void ObjectMgr::LoadTrainerSpell()

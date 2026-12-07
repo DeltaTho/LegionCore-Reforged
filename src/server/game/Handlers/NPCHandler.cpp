@@ -90,6 +90,15 @@ void WorldSession::SendShowMailBox(ObjectGuid guid)
 
 void WorldSession::HandleTrainerList(WorldPackets::NPC::Hello& packet)
 {
+    // a refresh of the window of a gossip option with its own list (creature_trainer) stays on that list
+    if (m_shownTrainerId && m_shownTrainerGUID == packet.Unit)
+        if (Creature* unit = GetPlayer()->GetNPCIfCanInteractWith(packet.Unit, UNIT_NPC_FLAG_TRAINER))
+            if (sObjectMgr->IsCreatureTrainer(unit->GetEntry(), m_shownTrainerId))
+            {
+                SendTrainerList(packet.Unit, m_shownTrainerId);
+                return;
+            }
+
     SendTrainerList(packet.Unit);
 }
 
@@ -100,6 +109,21 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid)
 }
 
 void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& strTitle)
+{
+    SendTrainerList(guid, strTitle, 0);
+}
+
+void WorldSession::SendTrainerList(ObjectGuid const& guid, uint32 trainerId)
+{
+    TrainerSpellData const* trainer = sObjectMgr->GetTrainer(trainerId);
+    if (trainer && !trainer->greeting.empty())
+        SendTrainerList(guid, trainer->greeting, trainerId);
+    else
+        SendTrainerList(guid, std::string(GetTrinityString(LANG_NPC_TAINER_HELLO)), trainerId);
+}
+
+// trainerId 0: the creature's own npc_trainer list, as before. Otherwise the `trainer` list of that id.
+void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& strTitle, uint32 trainerId)
 {
     TC_LOG_DEBUG("network", "WORLD: SendTrainerList");
 
@@ -125,7 +149,7 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& st
         return;
     }
 
-    TrainerSpellData const* trainer_spells = unit->GetTrainerSpells();
+    TrainerSpellData const* trainer_spells = trainerId ? sObjectMgr->GetTrainer(trainerId) : unit->GetTrainerSpells();
     if (!trainer_spells)
     {
         TC_LOG_DEBUG("network", "WORLD: SendTrainerList - Training spells not found for creature (GUID: %u Entry: %u)",
@@ -133,9 +157,15 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& st
         return;
     }
 
+    // HandleTrainerBuySpell sells only from the list this window shows
+    m_shownTrainerGUID = guid;
+    m_shownTrainerId = trainerId;
+
     WorldPackets::NPC::TrainerList packet;
     packet.TrainerGUID = guid;
     packet.TrainerType = trainer_spells->trainerType;
+    if (trainerId)
+        packet.TrainerID = trainerId;                       // the client returns it in CMSG_TRAINER_BUY_SPELL
     packet.Greeting = strTitle;
 
     // reputation discount
@@ -217,13 +247,30 @@ void WorldSession::HandleTrainerBuySpell(WorldPackets::NPC::TrainerBuySpell& pac
     if (player->HasUnitState(UNIT_STATE_DIED))
         player->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
-    if (!unit->isCanTrainingOf(player, true))
+    TrainerSpellData const* trainer_spells = nullptr;
+    if (m_shownTrainerId && m_shownTrainerGUID == packet.TrainerGUID)
     {
-        SendTrainerService(packet.TrainerGUID, packet.SpellID, 0);
-        return;
+        // The window shows the list of a gossip option (creature_trainer): only that list sells, the creature's
+        // npc_trainer list and its other options' lists do not.
+        if (packet.TrainerID != int32(m_shownTrainerId) || !sObjectMgr->IsCreatureTrainer(unit->GetEntry(), m_shownTrainerId))
+        {
+            SendTrainerService(packet.TrainerGUID, packet.SpellID, 0);
+            return;
+        }
+
+        trainer_spells = sObjectMgr->GetTrainer(m_shownTrainerId);
+    }
+    else
+    {
+        if (!unit->isCanTrainingOf(player, true))
+        {
+            SendTrainerService(packet.TrainerGUID, packet.SpellID, 0);
+            return;
+        }
+
+        trainer_spells = unit->GetTrainerSpells();
     }
 
-    TrainerSpellData const* trainer_spells = unit->GetTrainerSpells();
     if (!trainer_spells)
     {
         SendTrainerService(packet.TrainerGUID, packet.SpellID, 0);

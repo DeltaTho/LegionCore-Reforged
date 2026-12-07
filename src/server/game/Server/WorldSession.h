@@ -1164,6 +1164,9 @@ class TC_GAME_API WorldSession
 
         void SendTrainerList(ObjectGuid const& guid);
         void SendTrainerList(ObjectGuid const& guid, std::string const& strTitle);
+        // the list of a gossip option that creature_trainer maps to a `trainer` id
+        void SendTrainerList(ObjectGuid const& guid, uint32 trainerId);
+        void SendTrainerList(ObjectGuid const& guid, std::string const& strTitle, uint32 trainerId);
         void SendListInventory(ObjectGuid const& guid);
         void SendShowBank(ObjectGuid const& guid);
         bool CanOpenMailBox(ObjectGuid guid);
@@ -2182,6 +2185,9 @@ class TC_GAME_API WorldSession
         bool wardenModuleFailed;
 
         ObjectGuid m_currentBankerGUID;
+        // the trainer window last sent: its creature and its `trainer` id (0 = the creature's npc_trainer list)
+        ObjectGuid m_shownTrainerGUID;
+        uint32 m_shownTrainerId = 0;
 
         AuthFlags atAuthFlag = AT_AUTH_FLAG_NONE;
 

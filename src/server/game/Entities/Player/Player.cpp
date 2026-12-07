@@ -18342,9 +18342,22 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
                         canTalk = _garrison->canStartUpgrade();
                     break;
                 case GossipOptionNpc::Trainer:
+                    if (uint32 trainerId = sObjectMgr->GetCreatureTrainerForGossipOption(creature->GetEntry(), menuId, itr->second.OptionIndex))
+                    {
+                        // the option has its own spell list (creature_trainer): shown when that list has spells
+                        TrainerSpellData const* trainer = sObjectMgr->GetTrainer(trainerId);
+                        if (!trainer || trainer->spellList.empty())
+                            canTalk = false;
+                    }
+                    else if (sObjectMgr->HasCreatureTrainers(creature->GetEntry()))
+                    {
+                        // menus are shared between creatures: one that has lists per option teaches only through the
+                        // options mapped for it, the menu's other trainer options are not its own
+                        canTalk = false;
+                    }
                     // this seems to be needed to hide trainer options
                     // on creatures that have no npc_trainer records
-                    if (!creature->isCanTrainingOf(this, false))
+                    else if (!creature->isCanTrainingOf(this, false))
                         canTalk = false;
                     break;
                 case GossipOptionNpc::None:
@@ -18545,6 +18558,14 @@ void Player::OnGossipSelect(WorldObject* source, uint32 gossipListId, uint32 men
             GetSession()->SendStablePet(guid);
             break;
         case GossipOptionNpc::Trainer:
+            if (Creature* trainerNpc = source->ToCreature())
+            {
+                if (uint32 trainerId = sObjectMgr->GetCreatureTrainerForGossipOption(trainerNpc->GetEntry(), menuId, gossipListId))
+                {
+                    GetSession()->SendTrainerList(guid, trainerId);
+                    break;
+                }
+            }
             GetSession()->SendTrainerList(guid);
             break;
         case GossipOptionNpc::TalentMaster:
