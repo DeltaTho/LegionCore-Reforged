@@ -2551,6 +2551,24 @@ class npc_vashjelan_siren : public CreatureScript
             Hatchiling(creatureList, killer);
         }
 
+        // The Siren's spells do 27% of what the spell computes for her level (the user's tuning decision of 2026-12-06,
+        // for this creature only): a hit then takes the share of a same-level player's health that a 4.x Siren's bolt
+        // took, about a tenth for Frostbolt and a twentieth for Frost Nova, instead of about 37% and 18%.
+        // The value the plain cast would roll, level scaling included, is computed here, cut and passed as custom base
+        // points. Custom points are locked (no second roll or scaling) and CalcBaseValue takes 1 off an effect with
+        // DieSides, hence the + 1. The cast itself stays a normal one: cast time, interruptible, mana cost.
+        void CastScaled(Unit* target, uint32 spellId, Unit* levelTarget)
+        {
+            float damage = 0.0f;
+            if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+                damage = me->CalculateSpellDamage(levelTarget, spellInfo, EFFECT_0) * 0.27f + 1.0f;
+
+            if (damage > 1.0f)
+                me->CastCustomSpell(target, spellId, &damage, nullptr, nullptr, TRIGGERED_NONE);
+            else
+                me->CastSpell(target, spellId, false);
+        }
+
         void EnterCombat(Unit* /*victim*/) override
         {
             events.ScheduleEvent(EVENT_GENERIC_1, 3000);
@@ -2573,26 +2591,14 @@ class npc_vashjelan_siren : public CreatureScript
                 switch (eventId)
                 {
                     case EVENT_GENERIC_1:
-                        me->CastSpell(me, SPELL_FROST_NOWA, false);
+                        // cast on herself as before; the damage is taken at the level she has for her victim
+                        CastScaled(me, SPELL_FROST_NOWA, me->getVictim());
                         break;
                     case EVENT_GENERIC_2:
                         // A normal cast: 3 s cast time, interruptible, costs mana. It was a triggered (instant) cast
                         // every 3 s. The repeat is the 3.4-4.7 s the SmartAI casters of this spell use.
                         if (Unit *target = me->getVictim())
-                        {
-                            // The Siren's Frostbolt does 70% of the spell's damage (our own tuning, for this creature only):
-                            // the value the plain cast would roll, level scaling included, is computed here, cut and
-                            // passed as custom base points. Custom points are locked (no second roll or scaling) and
-                            // CalcBaseValue takes 1 off an effect with DieSides, hence the + 1.
-                            float damage = 0.0f;
-                            if (SpellInfo const* frostbolt = sSpellMgr->GetSpellInfo(SPELL_FROSTBALL))
-                                damage = me->CalculateSpellDamage(target, frostbolt, EFFECT_0) * 0.7f + 1.0f;
-
-                            if (damage > 1.0f)
-                                me->CastCustomSpell(target, SPELL_FROSTBALL, &damage, nullptr, nullptr, TRIGGERED_NONE);
-                            else
-                                me->CastSpell(target, SPELL_FROSTBALL, false);
-                        }
+                            CastScaled(target, SPELL_FROSTBALL, target);
                         events.ScheduleEvent(EVENT_GENERIC_2, urand(3400, 4700));
                         return;
                     default:
