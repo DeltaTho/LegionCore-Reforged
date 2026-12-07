@@ -2579,7 +2579,20 @@ class npc_vashjelan_siren : public CreatureScript
                         // A normal cast: 3 s cast time, interruptible, costs mana. It was a triggered (instant) cast
                         // every 3 s. The repeat is the 3.4-4.7 s the SmartAI casters of this spell use.
                         if (Unit *target = me->getVictim())
-                            me->CastSpell(target, SPELL_FROSTBALL, false);
+                        {
+                            // The Siren's Frostbolt does 70% of the spell's damage (our own tuning, for this creature only):
+                            // the value the plain cast would roll, level scaling included, is computed here, cut and
+                            // passed as custom base points. Custom points are locked (no second roll or scaling) and
+                            // CalcBaseValue takes 1 off an effect with DieSides, hence the + 1.
+                            float damage = 0.0f;
+                            if (SpellInfo const* frostbolt = sSpellMgr->GetSpellInfo(SPELL_FROSTBALL))
+                                damage = me->CalculateSpellDamage(target, frostbolt, EFFECT_0) * 0.7f + 1.0f;
+
+                            if (damage > 1.0f)
+                                me->CastCustomSpell(target, SPELL_FROSTBALL, &damage, nullptr, nullptr, TRIGGERED_NONE);
+                            else
+                                me->CastSpell(target, SPELL_FROSTBALL, false);
+                        }
                         events.ScheduleEvent(EVENT_GENERIC_2, urand(3400, 4700));
                         return;
                     default:
