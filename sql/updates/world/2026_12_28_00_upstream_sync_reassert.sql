@@ -72,7 +72,8 @@ INSERT INTO `creature_template_addon` (`entry`, `path_id`, `mount`, `bytes1`, `b
 (37203, 0, 0, 0, 0, 0, '70086 89476');
 DELETE FROM `spell_area` WHERE `spell` = 94568 AND `area` = 4737 AND `quest_start` IN (24503, 28414);
 
--- Lost Isles, Sassy Hardwrench 190227: ours (dossier L4 H-5) over upstream 2026_11_21_91
+-- Lost Isles, Sassy Hardwrench 190227: Legion's own spawn, kept at Warchief's Lookout and unseen on purpose (dossier L4 H-5;
+-- the Sassy at the volcano rides the static bomber), over upstream 2026_11_21_91
 DELETE FROM `creature` WHERE `guid` = 190227;
 INSERT INTO `creature` (`guid`, `id`, `map`, `zoneId`, `areaId`, `spawnMask`, `phaseMask`, `PhaseId`, `modelid`, `equipment_id`, `position_x`, `position_y`, `position_z`, `orientation`, `spawntimesecs`, `spawndist`, `currentwaypoint`, `curhealth`, `curmana`, `MovementType`, `npcflag`, `npcflag2`, `unit_flags`, `dynamicflags`, `AiID`, `MovementID`, `MeleeID`, `isActive`, `skipClone`, `personal_size`, `isTeemingSpawn`, `unit_flags3`) VALUES
 (190227, 38928, 648, 4720, 4912, 1, 1, '', 0, 0, 1647.2, 2721.63, 83.1475, 5.25718, 300, 0, 0, 102, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -99,3 +100,11 @@ UPDATE `creature_template` SET `AIName` = '' WHERE `entry` = 38438;
 -- that upstream 2026_11_30_02 adds
 DELETE FROM `gossip_menu_option` WHERE `MenuID` = 9576 AND `OptionID` = 1 AND `OptionNpc` = 12;
 DELETE FROM `gossip_menu_option_locale` WHERE `MenuID` = 9576 AND `OptionID` = 1;
+
+-- Kezan, Rolling with my Homies (14071): the Hot Rod 34840 runs C++ npc_hot_rod (our 2026_12_24_20, AIName ''); the
+-- SmartAI rows 9-11 that upstream 2026_11_26_90 / _96 add would never run
+DELETE FROM `smart_scripts` WHERE `entryorguid` = 34840 AND `source_type` = 0 AND `id` IN (9, 10, 11);
+
+-- Echo Isles: a ghost of any faction is sent to the Echo Isles graveyard (our 2026_12_03_84), not Horde only
+-- (upstream 2026_11_30_01); written here so the live database and a fresh install end the same
+UPDATE `game_graveyard_zone` SET `faction` = 0 WHERE `id` = 1700 AND `ghost_zone` = 6453;
