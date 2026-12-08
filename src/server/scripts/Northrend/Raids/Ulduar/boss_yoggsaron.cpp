@@ -1,20 +1,14 @@
-/*
- * Copyright (C) 2008 - 2009 Trinity <http://www.trinitycore.org/>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
- */
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///      Based on TrinityCore code       ///
+///   Copyright 2008-2009 TrinityCore    ///
+///   <http://www.trinitycore.org/>      ///
+///                                      ///
+////////////////////////////////////////////
  
  /* ScriptData
 SDName: Yogg-Saron
@@ -58,7 +52,7 @@ enum YoggSaron_Yells
     EMOTE_EMPOWERING                            = -1603344
 };
 
-#define GOSSIP_KEEPER_HELP                      "I need your help."
+#define GOSSIP_KEEPER_HELP 33418 // Lend us your aid, keeper. Together we will defeat Yogg-Saron.
 
 enum Keepers_Yells
 {
@@ -1747,7 +1741,7 @@ class keeper_image : public CreatureScript
                 if (!pCreature->HasAura(SPELL_KEEPER_ACTIVE))
                 {
                     pPlayer->PrepareQuestMenu(pCreature->GetGUID());
-                    pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_KEEPER_HELP, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
+                    pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_KEEPER_HELP, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
                     pPlayer->SEND_GOSSIP_MENU(pPlayer->GetGossipTextId(pCreature), pCreature->GetGUID());
                 }
             }
@@ -2149,7 +2143,7 @@ class spell_hodir_protective_gaze : public SpellScriptLoader
                     return;
 
                 target->CastSpell(target, 64175, true);
-                target->AddSpellCooldown(64174, 0, GameTime::GetGameTime() + urand(20,25));
+                target->AddSpellCooldown(64174, 0, getPreciseTime() + urand(20, 25));
 
                 uint32 health10 = target->CountPctFromMaxHealth(10);
 

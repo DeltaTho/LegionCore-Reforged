@@ -69,6 +69,7 @@
 #include "SpellMgr.h"
 #include "SpellPackets.h"
 #include "TemporarySummon.h"
+#include "Timewalking.h"
 #include "Totem.h"
 #include "Transport.h"
 #include "UpdateFieldFlags.h"
@@ -1035,7 +1036,7 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
         // Signal to pets that their owner was attacked
         Pet* pet = victim->ToPlayer()->GetPet();
 
-        if (pet && pet->IsAlive())
+        if (pet && pet->IsAlive() && victim != this)
             pet->AI()->OwnerDamagedBy(this);
     }
 
@@ -1207,6 +1208,12 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
     if (victim->IsPlayer())
         victim->ToPlayer()->UpdateAchievementCriteria(CRITERIA_TYPE_HIGHEST_HIT_RECEIVED, damage);
 
+    damage /= victim->GetHealthMultiplierForTarget(this);
+
+    // the blow is now on the scale of the real health: the health it is measured against must be too, or a lethal blow
+    // against a creature seen above its own level leaves it alive at 0 health
+    health = victim->GetHealth();
+
     // a player on a multi-seat mount is a vehicle too, but not a creature
     if (victim->IsCreature() && (!victim->IsControlledByPlayer() || victim->IsVehicle()))
     {
@@ -1258,7 +1265,8 @@ uint32 Unit::DealDamage(Unit* victim, uint32 damage, CleanDamage const* cleanDam
         if (victim->IsPlayer())
             victim->ToPlayer()->UpdateAchievementCriteria(CRITERIA_TYPE_TOTAL_DAMAGE_RECEIVED, damage);
 
-        victim->ModifyHealth(-static_cast<int32>(damage), this);
+        // the blow was brought to the real health above: giving the attacker would take it through that scale a second time
+        victim->ModifyHealth(-static_cast<int32>(damage));
 
         if (damagetype == DIRECT_DAMAGE || damagetype == SPELL_DIRECT_DAMAGE)
             victim->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_DIRECT_DAMAGE, spellProto ? spellProto->Id : 0, spellProto ? spellProto->Id : 0);
@@ -2689,9 +2697,8 @@ bool Unit::IsDamageReducedByArmor(SpellSchoolMask schoolMask, SpellInfo const* s
 
 uint32 Unit::CalcArmorReducedDamage(Unit* attacker, Unit* victim, uint32 const damage, SpellInfo const* spellInfo)
 {
+    // already the armor at the level the attacker sees a scaling creature at: scaling it again squared the level ratio
     float armor = float(victim->GetArmor(this));
-
-    armor *= victim->GetArmorMultiplierForTarget(attacker);
 
     // bypass enemy armor by SPELL_AURA_BYPASS_ARMOR_FOR_CASTER
     int32 armorBypassPct = 0;
@@ -8912,49 +8919,31 @@ bool Unit::HandleDummyAuraProc(Unit* victim, DamageInfo* dmgInfoProc, AuraEffect
                     else if (AuraEffect* auraEff = warlock->GetAuraEffect(108370, EFFECT_1))
                         capPct = auraEff->GetAmount();
 
-                    int32 hasabsorb = 0;
-                    basepoints0 = CalculatePct(damage, triggerAmount);
+                    float gain = CalculatePct(damage, triggerAmount);
 
                     Unit::AuraEffectList const& mAbsorbtionPercent = warlock->GetAuraEffectsByType(SPELL_AURA_MOD_ABSORB_AMOUNT);
                     for (Unit::AuraEffectList::const_iterator i = mAbsorbtionPercent.begin(); i != mAbsorbtionPercent.end(); ++i)
-                        AddPct(basepoints0, (*i)->GetAmount());
+                        AddPct(gain, (*i)->GetAmount());
+
+                    // a single shield per unit, whoever raised it: one per caster (the warlock, his pet, a Doomguard) added up past the cap
+                    auto raiseShield = [triggered_spell_id, capPct](Unit* target, float add)
+                    {
+                        target->AddDelayedEvent(10, [target, add, triggered_spell_id, capPct]() -> void
+                        {
+                            float current = 0.0f;
+                            for (AuraEffect const* eff : target->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB))
+                                if (eff->GetId() == triggered_spell_id)
+                                    current += eff->GetAmount();
+
+                            float const amount = std::min(current + add, float(target->CountPctFromMaxHealth(capPct)));
+                            target->RemoveAurasDueToSpell(triggered_spell_id);
+                            target->CastCustomSpell(target, triggered_spell_id, &amount, nullptr, nullptr, true);
+                        });
+                    };
 
                     if (pet)
-                    {
-                        if (AuraEffect* auraEff = pet->GetAuraEffect(triggered_spell_id, EFFECT_0))
-                            hasabsorb = auraEff->GetAmount();
-
-                        float maxAbsorb = pet->CountPctFromMaxHealth(capPct);
-                        float bp0 = basepoints0 + hasabsorb;
-
-                        if (bp0 > maxAbsorb)
-                            bp0 = maxAbsorb;
-
-                        float const cappedAbsorb = bp0;     // the capped value, not the raw one
-                        pet->AddDelayedEvent(10, [cappedAbsorb, triggered_spell_id, pet]() -> void
-                        {
-                            if (!pet)
-                                return;
-                            pet->CastCustomSpell(pet, triggered_spell_id, &cappedAbsorb, nullptr, nullptr, true);
-                        });
-                        hasabsorb = 0;
-                    }
-
-                    if (AuraEffect* auraEff = warlock->GetAuraEffect(triggered_spell_id, EFFECT_0))
-                        hasabsorb = auraEff->GetAmount();
-
-                    float maxAbsorb = warlock->CountPctFromMaxHealth(capPct);
-                    basepoints0 += hasabsorb;
-
-                    if (basepoints0 > maxAbsorb)
-                        basepoints0 = maxAbsorb;
-
-                    warlock->AddDelayedEvent(10, [basepoints0, triggered_spell_id, warlock]() -> void
-                    {
-                        if (!warlock)
-                            return;
-                        warlock->CastCustomSpell(warlock, triggered_spell_id, &basepoints0, nullptr, nullptr, true);
-                    });
+                        raiseShield(pet, gain);
+                    raiseShield(warlock, gain);
                     return true;
                 }
             }
@@ -14698,6 +14687,48 @@ bool Unit::NeedDismount()
     return true;
 }
 
+// Flight Master's License, Cold Weather Flying and Wisdom of the Four Winds are dummy spells: the client data asks
+// nothing to fly on these continents, the server has to
+static uint32 GetFlyingLicenseForMap(int32 mapId)
+{
+    switch (mapId)
+    {
+        case 0:
+        case 1:
+        case 646:
+            return 90267;
+        case 571:
+            return 54197;
+        case 870:
+            return 115913;
+        default:
+            return 0;
+    }
+}
+
+static bool LacksFlyingLicense(Unit const* unit, MountCapabilityEntry const* mountCapability)
+{
+    if (!(mountCapability->Flags & MOUNT_CAPABILITY_FLAG_FLYING) || !unit->IsPlayer())
+        return false;
+
+    uint32 license = GetFlyingLicenseForMap(mountCapability->ReqMapID);
+    return license && !const_cast<Unit*>(unit)->HasSpell(license);
+}
+
+// The speed auras of the mount capabilities (86458 ground, 86461 flying, ...): a unit keeps at most its current mount's
+static std::set<uint32> const& GetMountCapabilitySpeedAuras()
+{
+    static std::set<uint32> const speedAuras = []
+    {
+        std::set<uint32> ids;
+        for (MountCapabilityEntry const* capability : sMountCapabilityStore)
+            if (capability->ModSpellAuraID)
+                ids.insert(capability->ModSpellAuraID);
+        return ids;
+    }();
+    return speedAuras;
+}
+
 void Unit::UpdateMount()
 {
     MountCapabilityEntry const* newMount = nullptr;
@@ -14802,6 +14833,9 @@ void Unit::UpdateMount()
             if (mountCapability->ReqSpellKnownID && (!IsPlayer() || !ToPlayer()->HasSpell(mountCapability->ReqSpellKnownID)))
                 continue;
 
+            if (LacksFlyingLicense(this, mountCapability))
+                continue;
+
             newMount = mountCapability;
             break;
         }
@@ -14835,6 +14869,14 @@ void Unit::UpdateMount()
 
         _mount = newMount;
     }
+
+    // A speed aura of another capability is saved with the character and comes back at login, while the mount it
+    // belonged to is forgotten: a flying one there kept the flight (resent to the client at login and after every far
+    // teleport) on a ground mount, or with no mount at all. Only the current mount's stays
+    uint32 currentSpeedAura = _mount ? _mount->ModSpellAuraID : 0;
+    for (uint32 speedAura : GetMountCapabilitySpeedAuras())
+        if (speedAura != currentSpeedAura && HasAura(speedAura))
+            RemoveAurasDueToSpell(speedAura);
 }
 
 MountCapabilityEntry const* Unit::GetMountCapability(uint32 mountType) const
@@ -14919,6 +14961,9 @@ MountCapabilityEntry const* Unit::GetMountCapability(uint32 mountType) const
             continue;
 
         if (mountCapability->ReqSpellKnownID && !const_cast<Unit*>(this)->HasSpell(mountCapability->ReqSpellKnownID))
+            continue;
+
+        if (LacksFlyingLicense(this, mountCapability))
             continue;
 
         return mountCapability;
@@ -15010,6 +15055,17 @@ void Unit::SetInCombatState(Unit* enemy, bool PvP)
 
     UpdatePowerState();
     SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
+
+    // A pet that engages brings its owner into the fight, and the enemy keeps the owner on its threat list,
+    // so that it turns on the owner instead of leaving once the pet falls
+    if (enemy && IsCreature() && IsControlledByPlayer())
+        if (Unit* owner = GetCharmerOrOwner())
+            if (owner != enemy && owner->IsAlive())
+            {
+                owner->SetInCombatWith(enemy);
+                if (enemy->CanHaveThreatList() && enemy->IsValidAttackTarget(owner))
+                    enemy->AddThreat(owner, 0.0f);
+            }
 
     if (Creature* creature = ToCreature())
     {
@@ -19499,6 +19555,8 @@ bool Unit::InitTamedPet(Pet* pet, uint8 level, uint32 spell_id)
     // this enables pet details window (Shift+P)
     pet->InitPetCreateSpells();
     pet->SetFullHealth();
+    // Since Mists of Pandaria a tamed pet starts on Assist; the charm info would leave it on Passive
+    pet->SetReactState(REACT_HELPER);
 
     petStable.SetCurrentActivePetIndex(std::distance(petStable.ActivePets.begin(), freeActiveSlotItr));
     pet->FillPetInfo(&freeActiveSlotItr->emplace());
@@ -26554,8 +26612,9 @@ void Unit::GeneratePersonalLoot(Creature* creature, Player* anyLooter)
     uint32 lootid = creature->GetCreatureTemplate()->lootid;
 
     uint8 LootMethod = anyLooter->GetGroup() ? anyLooter->GetGroup()->GetLootMethod() : PERSONAL_LOOT;
-    bool isPersonalGroup = LootMethod == PERSONAL_LOOT;
     Map* map = creature->GetMap();
+    // a timewalking raid always hands out personal loot, whatever the leader chose, as at Blizzard
+    bool isPersonalGroup = LootMethod == PERSONAL_LOOT || map->GetLootDifficulty() == DIFFICULTY_TIMEWALKING_RAID;
     uint32 spellForRep = 0;
     uint32 spellForBonusLoot = 0;
     uint32 cooldownid = creature->GetEntry();
@@ -26588,6 +26647,14 @@ void Unit::GeneratePersonalLoot(Creature* creature, Player* anyLooter)
             lootid = goEntry;
             cooldowntype = TYPE_GO;
         }
+    }
+
+    if (map->GetLootDifficulty() == DIFFICULTY_TIMEWALKING_RAID && !goEntry)
+    {
+        // a council's members all give its loot, once per player: the first of them to die hands it out
+        uint32 const carrier = Timewalking::GetLootCarrier(creature->GetEntry());
+        lootid = Timewalking::GetRaidLootId(carrier, lootid);
+        cooldownid = carrier;
     }
 
     if (!lootid)

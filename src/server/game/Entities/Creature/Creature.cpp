@@ -287,13 +287,13 @@ int32 CreatureTemplate::GetRandomValidModelId() const
     if (Modelid[3])
         modelIDs[c++] = Modelid[3];
 
-    // 1126 (an infernal) is Blizzard's placeholder beside the real model of invisible bunnies, never picked there;
+    // 1126 and 20324 (infernals) are Blizzard's placeholders beside the real model of invisible bunnies, never picked there;
     // 22903 likewise (sniffed creature_template_model lists it with Probability 0 beside the real model)
     if (c > 1)
     {
         uint8 kept = 0;
         for (uint8 i = 0; i < c; ++i)
-            if (modelIDs[i] != 1126 && modelIDs[i] != 22903)
+            if (modelIDs[i] != 1126 && modelIDs[i] != 20324 && modelIDs[i] != 22903)
                 modelIDs[kept++] = modelIDs[i];
         if (kept)
             c = kept;
@@ -2961,7 +2961,7 @@ bool Creature::IsImmunedToSpell(SpellInfo const* spellInfo)
         return false;
 
     // Creature is immune to main mechanic of the spell
-    if (!isPet() && (GetCreatureTemplate()->MechanicImmuneMask & (1 << (spellInfo->Categories.Mechanic - 1))))
+    if (!isPet() && !spellInfo->HasAttribute(SPELL_ATTR0_UNAFFECTED_BY_INVULNERABILITY) && (GetCreatureTemplate()->MechanicImmuneMask & (1 << (spellInfo->Categories.Mechanic - 1))))
         return true;
 
     //if (spellInfo->HasAttribute(SPELL_ATTR5_CANT_IMMUNITY_SPELL))
@@ -2995,7 +2995,8 @@ bool Creature::IsImmunedToSpellEffect(SpellInfo const* spellInfo, uint32 index) 
     if ((spellInfo->EffectMask & (1 << index)) == 0)
         return false;
 
-    if (!isPet() && (GetCreatureTemplate()->MechanicImmuneMask & (1 << (spellInfo->GetEffect(index, GetSpawnMode())->Mechanic - 1))))
+    // encounter mechanics meant to stop a boss (Void Tear on Zuraal, Blowback on the Maiden of Vigilance) carry this attribute
+    if (!isPet() && !spellInfo->HasAttribute(SPELL_ATTR0_UNAFFECTED_BY_INVULNERABILITY) && (GetCreatureTemplate()->MechanicImmuneMask & (1 << (spellInfo->GetEffect(index, GetSpawnMode())->Mechanic - 1))))
         return true;
 
     //if (spellInfo->HasAttribute(SPELL_ATTR5_CANT_IMMUNITY_SPELL))
@@ -3234,6 +3235,9 @@ void Creature::SendAIReaction(AiReaction reactionType)
 
 void Creature::CallAssistance()
 {
+    if (GetCreatureTemplate()->flags_extra & CREATURE_FLAG_EXTRA_NO_CALL_ASSIST)
+        return;
+
     if (!IsAlreadyCallAssistance() && getVictim() && !isPet() && !isCharmed())
     {
         SetNoCallAssistance(true);
@@ -4088,11 +4092,13 @@ float Creature::GetHealthMultiplierForTarget(WorldObject const* target) const
     if (!HasScalableLevels() || IsPlayerMinion(this))
         return 1.0f;
 
-    uint8 levelForTarget = GetLevelForTarget(target);
-    if (getLevel() < levelForTarget)
+    // the client rescales the health it is sent by the ratio of the base health at the level it sees to the one at the
+    // creature's own level, upwards as well as downwards: a blow is divided by that same ratio
+    double const nativeHealth = double(GetMaxHealthByLevel(getLevel()));
+    if (nativeHealth <= 0.0)
         return 1.0f;
 
-    return double(GetMaxHealthByLevel(levelForTarget)) / double(GetCreateHealth());
+    return double(GetMaxHealthByLevel(GetLevelForTarget(target))) / nativeHealth;
 }
 
 float Creature::GetBaseDamageForLevel(uint8 level) const
@@ -4123,23 +4129,6 @@ float Creature::GetDamageMultiplierForTarget(WorldObject const* target) const
     uint8 levelForTarget = GetLevelForTarget(target);
 
     return GetBaseDamageForLevel(levelForTarget) / GetBaseDamageForLevel(getLevel());
-}
-
-float Creature::GetBaseArmorForLevel(uint8 level) const
-{
-    CreatureTemplate const* cInfo = GetCreatureTemplate();
-    CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(level, cInfo->unit_class);
-    return stats->GenerateArmor(cInfo);
-}
-
-float Creature::GetArmorMultiplierForTarget(WorldObject const* target) const
-{
-    if (!HasScalableLevels() || IsPlayerMinion(this))
-        return 1.0f;
-
-    uint8 levelForTarget = GetLevelForTarget(target);
-
-    return GetBaseArmorForLevel(levelForTarget) / GetBaseArmorForLevel(getLevel());
 }
 
 void Creature::ClearLootList()

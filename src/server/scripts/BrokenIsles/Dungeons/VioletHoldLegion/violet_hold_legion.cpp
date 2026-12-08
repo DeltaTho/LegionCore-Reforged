@@ -1,3 +1,11 @@
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+////////////////////////////////////////////
+
 /*
     Dungeon : Violet Hold Legion 100-110
 */
@@ -6,7 +14,7 @@
 #include "ScriptedCreature.h"
 #include "violet_hold_legion.h"
 
-#define GOSSIP_I_WANT_IN    "I'm not fighting, so send me in now!"
+#define GOSSIP_I_WANT_IN 33204 // I'm not fighting, so send me in now!
 #define SPAWN_TIME          20000
 
 enum Sinclari
@@ -40,7 +48,7 @@ public:
                     player->SEND_GOSSIP_MENU(28225, creature->GetGUID());
                     break;
                 case IN_PROGRESS: // Allow to teleport inside if event is in progress
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_I_WANT_IN, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+3);
+                    player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_I_WANT_IN, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+3);
                     player->SEND_GOSSIP_MENU(28225, creature->GetGUID());
                     break;
                 default:
@@ -954,8 +962,10 @@ struct npc_violet_hold_guard_leg : public ScriptedAI
             if (searchTimer <= diff)
             {
                 searchTimer = 1000;
+                // the nearest attackable unit can be a player's pet left neutral (game master mode, faction 35): only demons are hunted
                 if (Unit* demon = me->SelectNearestTarget(30.0f))
-                    AttackStart(demon);
+                    if (!demon->IsControlledByPlayer() && me->IsHostileTo(demon))
+                        AttackStart(demon);
             }
             else
                 searchTimer -= diff;

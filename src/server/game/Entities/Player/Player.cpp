@@ -109,6 +109,7 @@
 #include "SpellMgr.h"
 #include "SpellPackets.h"
 #include "TalentPackets.h"
+#include "Timewalking.h"
 #include "ToyPackets.h"
 #include "TradeData.h"
 #include "Transport.h"
@@ -669,7 +670,8 @@ bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::Charac
     Relocate(loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), loc.GetOrientation());
     SetHomebind(loc, 0);
 
-    if (ChrSpecializationEntry const* defaultSpec = sDB2Manager.GetDefaultChrSpecializationForClass(getClass()))
+    // the class is not set on the player yet: read from the creation request, getClass() gave no specialization at all
+    if (ChrSpecializationEntry const* defaultSpec = sDB2Manager.GetDefaultChrSpecializationForClass(createInfo->Class))
     {
         SetActiveTalentGroup(defaultSpec->OrderIndex);
         SetPrimarySpecialization(defaultSpec->ID);
@@ -954,6 +956,25 @@ bool Player::Create(ObjectGuid::LowType guidlow, WorldPackets::Character::Charac
         if (PlayerInfo const* allInfo = sObjectMgr->GetPlayerInfo(RACE_NONE, CLASS_NONE))
             for (auto const& itr : allInfo->item)
                 StoreNewItemInBestSlots(itr.item_id, itr.item_amount, true, itr.item_bonusListIDs);
+
+        // AlliedRaces.Unlocked: no recruitment, so an allied race starts with its race's mount and tabard
+        if (sWorld->getBoolConfig(CONFIG_ALLIED_RACES_UNLOCKED))
+        {
+            uint32 mount = 0;
+            uint32 tabard = 0;
+            switch (getRace())
+            {
+                case RACE_NIGHTBORNE:           mount = 156487; tabard = 157759; break;    // Nightborne Manasaber, Shal'dorei Tabard
+                case RACE_HIGHMOUNTAIN_TAUREN:  mount = 155662; tabard = 157757; break;    // Highmountain Thunderhoof, Highmountain Tabard
+                case RACE_VOID_ELF:             mount = 156486; tabard = 157758; break;    // Starcursed Voidstrider, Ren'dorei Tabard
+                case RACE_LIGHTFORGED_DRAENEI:  mount = 155656; tabard = 157756; break;    // Lightforged Felcrusher, Lightforged Tabard
+                default: break;
+            }
+            if (mount)
+                StoreNewItemInBestSlots(mount, 1);
+            if (tabard)
+                StoreNewItemInBestSlots(tabard, 1);
+        }
     }
 
     for (uint8 i = INVENTORY_SLOT_ITEM_START; i < GetInventoryEndSlot(); ++i)
@@ -5787,7 +5808,8 @@ void Player::_LoadSpellCooldowns(PreparedQueryResult result)
             if (db_time <= curTime)
                 continue;
 
-            AddSpellCooldown(spell_id, item_id, (double)db_time);
+            // the database keeps the end in Unix time, memory on the steady clock of getPreciseTime()
+            AddSpellCooldown(spell_id, item_id, getPreciseTime() + double(db_time - curTime));
 
             TC_LOG_DEBUG("sql.sql", "Player (GUID: %u) spell %u, item %u cooldown loaded (%u secs).", GetGUIDLow(), spell_id, item_id, uint32(db_time-curTime));
         }
@@ -5801,8 +5823,11 @@ void Player::_SaveSpellCooldowns(CharacterDatabaseTransaction& trans)
     stmt->setUInt64(0, GetGUIDLow());
     trans->Append(stmt);
 
-    time_t curTime = GameTime::GetGameTime();
-    time_t infTime = curTime + infinityCooldownDelayCheck;
+    // memory holds the ends on the steady clock of getPreciseTime(), the database in Unix time: compared to the Unix time,
+    // every cooldown looked over and was dropped instead of saved
+    double const curTime = getPreciseTime();
+    double const infTime = curTime + infinityCooldownDelayCheck;
+    time_t const unixTime = GameTime::GetGameTime();
 
     bool first_round = true;
     std::ostringstream ss;
@@ -5822,7 +5847,7 @@ void Player::_SaveSpellCooldowns(CharacterDatabaseTransaction& trans)
             // next new/changed record prefix
             else
                 ss << ',';
-            ss << '(' << GetGUIDLow() << ',' << itr->first << ',' << itr->second.itemid << ',' << uint64(itr->second.end) << ')';
+            ss << '(' << GetGUIDLow() << ',' << itr->first << ',' << itr->second.itemid << ',' << uint64(unixTime + std::ceil(itr->second.end - curTime)) << ')';
             ++itr;
         }
         else
@@ -6556,12 +6581,11 @@ TrainerSpellState Player::GetTrainerSpellState(TrainerSpell const* trainer_spell
         if (!IsSpellFitByClassAndRace(trainer_spell->learnedSpell[i]))
             return TRAINER_SPELL_RED;
 
-        if (uint32 prevSpell = sSpellMgr->GetPrevSpellInChain(trainer_spell->learnedSpell[i]))
-        {
-            // check prev.rank requirement
-            if (prevSpell && !const_cast<Player*>(this)->HasSpell(prevSpell))
-                return TRAINER_SPELL_RED;
-        }
+        // a skill requirement already gates the rank: Legion First Aid only needs First Aid (1), not the Draenor rank
+        if (!trainer_spell->reqSkill)
+            if (uint32 prevSpell = sSpellMgr->GetPrevSpellInChain(trainer_spell->learnedSpell[i]))
+                if (!const_cast<Player*>(this)->HasSpell(prevSpell))
+                    return TRAINER_SPELL_RED;
 
         for (auto const& requirePair : sSpellMgr->GetSpellsRequiredForSpellBounds(trainer_spell->learnedSpell[i]))
             if (!const_cast<Player*>(this)->HasSpell(requirePair.second)) // check additional spell requirement
@@ -6824,6 +6848,10 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             trans->Append(stmt);
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHARACTER_SCENARIO_SPAWNS_ALL);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHARACTER_SCENARIO_CRITERIA_ALL);
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
@@ -7609,7 +7637,37 @@ void Player::RepopAtGraveyard(bool outInstance /*= false*/)
                 ClosestGrave = outdoorPvP->GetClosestGraveyard(this);
         }
         else
-            ClosestGrave = sObjectMgr->GetClosestGraveYard(GetPositionX(), GetPositionY(), GetPositionZ(), GetMapId(), GetTeam());
+        {
+            // out of a dungeon (a boss fight going on, a logout while dead): the graveyard is the one at its way out. Looked for
+            // from inside, it was any graveyard linked to the dungeon's zone, Dalaran among them, far from the corpse
+            if (GetMap()->IsDungeon())
+            {
+                if (AreaTriggerStruct const* wayOut = sAreaTriggerDataStore->GetGoBackTrigger(GetMapId()))
+                    ClosestGrave = sObjectMgr->GetClosestGraveYard(wayOut->target_X, wayOut->target_Y, wayOut->target_Z, wayOut->target_mapId, GetTeam());
+                // Legion dungeons have no way out in the client data (no corpse map), only graveyards of their own: the ghost
+                // waits at the closest one until the fight is over, instead of a graveyard of the zone anywhere on the Broken Isles
+                else if (InstanceMap* inst = GetMap()->ToInstanceMap())
+                {
+                    if (WorldLocation const* inside = inst->GetClosestGraveYard(GetPositionX(), GetPositionY(), GetPositionZ()))
+                    {
+                        m_deathTimer = 0;
+                        SafeTeleport(inside->GetMapId(), inside->GetPositionX(), inside->GetPositionY(), inside->GetPositionZ() + 2.0f, inside->GetOrientation());
+                        if (isDead())
+                        {
+                            WorldPackets::Misc::DeathReleaseLoc packet;
+                            packet.MapID = inside->GetMapId();
+                            packet.Loc = Position(inside->GetPositionX(), inside->GetPositionY(), inside->GetPositionZ());
+                            SendDirectMessage(packet.Write());
+                        }
+                        RemoveFlag(PLAYER_FIELD_PLAYER_FLAGS, PLAYER_FLAGS_IS_OUT_OF_BOUNDS);
+                        return;
+                    }
+                }
+            }
+
+            if (!ClosestGrave)
+                ClosestGrave = sObjectMgr->GetClosestGraveYard(GetPositionX(), GetPositionY(), GetPositionZ(), GetMapId(), GetTeam());
+        }
     }
 
     // stop countdown until repop
@@ -8738,6 +8796,63 @@ void Player::RemoveActionButton(uint8 button)
         GetName(), GetGUID().ToString().c_str(), button);
 }
 
+// The 7.3.5 client puts a spell on the bar when it is learned with a message: the spells learned silently (a character
+// created at level 20, a specialization chosen for the first time) left an empty bar
+void Player::PlaceKnownSpellsOnActionBar(bool dropUnknownSpells)
+{
+    uint8 const mainBarSize = 12;
+
+    std::unordered_set<uint64> onBars;
+    for (auto const& itr : m_actionButtons)
+    {
+        if (itr.second.uState == ACTIONBUTTON_DELETED || itr.second.GetType() != ACTION_BUTTON_SPELL)
+            continue;
+
+        // the starting bar of a race and class is written for one specialization
+        if (dropUnknownSpells && itr.first < mainBarSize && !HasSpell(uint32(itr.second.GetAction())))
+            continue;
+
+        onBars.insert(itr.second.GetAction());
+    }
+
+    if (dropUnknownSpells)
+        for (uint8 button = 0; button < mainBarSize; ++button)
+            if (ActionButton const* ab = GetActionButton(button))
+                if (ab->GetType() == ACTION_BUTTON_SPELL && !HasSpell(uint32(ab->GetAction())))
+                    RemoveActionButton(button);
+
+    std::vector<SpellInfo const*> spells;
+    for (auto const& itr : m_spells)
+    {
+        if (itr.second.state == PLAYERSPELL_REMOVED || !itr.second.active || itr.second.disabled || onBars.count(itr.first))
+            continue;
+
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr.first);
+        if (!spellInfo || spellInfo->IsPassive())
+            continue;
+
+        // class abilities, and the racial ones (their skill lines share a category with the secondary professions)
+        bool classOrRace = false;
+        SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(itr.first);
+        for (auto sla = bounds.first; sla != bounds.second && !classOrRace; ++sla)
+            if (SkillLineEntry const* skill = sSkillLineStore.LookupEntry(sla->second->SkillLine))
+                classOrRace = skill->CategoryID == SKILL_CATEGORY_CLASS || (skill->CategoryID == SKILL_CATEGORY_SECONDARY && sla->second->RaceMask);
+
+        if (classOrRace)
+            spells.push_back(spellInfo);
+    }
+
+    std::sort(spells.begin(), spells.end(), [](SpellInfo const* a, SpellInfo const* b)
+    {
+        return a->SpellLevel != b->SpellLevel ? a->SpellLevel < b->SpellLevel : a->Id < b->Id;
+    });
+
+    auto next = spells.begin();
+    for (uint8 button = 0; button < mainBarSize && next != spells.end(); ++button)
+        if (!GetActionButton(button))
+            AddActionButton(button, (*next++)->Id, ACTION_BUTTON_SPELL);
+}
+
 ActionButton const* Player::GetActionButton(uint8 button)
 {
     ActionButtonList::iterator buttonItr = m_actionButtons.find(button);
@@ -9493,7 +9608,7 @@ bool Player::RewardHonor(Unit* victim, uint32 groupsize, int32 honor, bool pvpto
 
 bool Player::IsMaxPrestige() const
 {
-    return GetPrestigeLevel() == sDB2Manager.GetMaxPrestige();
+    return GetPrestigeLevel() >= sWorld->getIntConfig(CONFIG_MAX_PRESTIGE_LEVEL);
 }
 
 void Player::_LoadCurrency(PreparedQueryResult result)
@@ -9949,6 +10064,15 @@ void Player::ModifyCurrency(uint32 id, int32 count, bool sendInChat/* = false*/,
 
     if (id == 1508 || id == 1533)
     {
+        // the data holds the 7.3.5 amounts, six times the earlier ones; the rate scales the earlier ones
+        if (id == 1533 && count > 0 && !ignoreMultipliers)
+        {
+            float const rate = sWorld->getRate(RATE_WAKENING_ESSENCE);
+            if (rate <= 0.0f)
+                return;
+            count = std::max<int32>(1, int32(count * rate / 6.0f + 0.5f));
+        }
+
         // if patch 7.3+ is not enabled we convert Wakening Essence and Veiled Argunite to gold
         if (count > 0 && sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH) < PATCH_7_3)
         {
@@ -10361,6 +10485,7 @@ void Player::UpdateArea(uint32 newArea)
 	}
 
     PrepareAreaQuest(newArea);
+    sScriptMgr->OnPlayerUpdateArea(this, newArea);
 
     // previously this was in UpdateZone (but after UpdateArea) so nothing will break
     pvpInfo.inNoPvPArea = false;
@@ -11998,9 +12123,18 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
 
         bool personal = go->IsPersonal();
 
+        // A timewalking raid's boss chest gives every player one roll of its timewalking loot, like a boss
+        // of the same raid: a second roll is refused once the first loot is taken.
+        uint32 const timewalkingLootId = GetMap()->GetLootDifficulty() == DIFFICULTY_TIMEWALKING_RAID ? Timewalking::GetRaidChestLootId(go->GetEntry()) : 0;
+        if (timewalkingLootId && !go->AddTimewalkingLooter(GetGUID()) && !lootPesonal->personal)
+        {
+            SendLootRelease(guid);
+            return;
+        }
+
         if (go->getLootState() == GO_READY || personal)
         {
-            uint32 lootid = go->GetGOInfo()->GetLootId();
+            uint32 lootid = timewalkingLootId ? timewalkingLootId : go->GetGOInfo()->GetLootId();
 
             //TODO: fix this big hack
             if ((go->GetEntry() == BG_AV_OBJECTID_MINE_N || go->GetEntry() == BG_AV_OBJECTID_MINE_S))
@@ -12018,7 +12152,7 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
                 {
                     TC_LOG_DEBUG("loot", "Player::SendLoot DungeonEncounter %i dungeonEncounterID %i", go->GetGOInfo()->chest.DungeonEncounter, lootPesonal->dungeonEncounterID);
 
-                    if (!lootPesonal->dungeonEncounterID) // This loot generate in Unit::GeneratePersonalLoot
+                    if (timewalkingLootId ? !lootPesonal->personal : !lootPesonal->dungeonEncounterID) // This loot generate in Unit::GeneratePersonalLoot
                     {
                         lootPesonal->clear();
                         lootPesonal->personal = true;
@@ -12028,6 +12162,8 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type, bool AoeLoot, uint8 p
                             lootPesonal->chance = plData->chance;
                             lootPesonal->isBoss = true;
                         }
+                        else if (timewalkingLootId)
+                            lootPesonal->isBoss = true;                 // a boss's roll, at the default chance
                         lootPesonal->FillLoot(lootid, LootTemplates_Gameobject, this, true, false, go);
 
                         uint32 mingold = go->GetGOInfo()->MinGold;
@@ -15573,6 +15709,8 @@ Item* Player::StoreNewItem(ItemPosCountVec const& dest, uint32 itemID, bool upda
     if (!item)
         return nullptr;
 
+    item->UpgradeLegendary(true);
+
     if (item->GetTemplate()->IsLegendaryLoot())
         AllLegendarys.insert(item->GetEntry());
 
@@ -18472,8 +18610,10 @@ void Player::OnGossipSelect(WorldObject* source, uint32 gossipListId, uint32 men
     if (!menuItemData)
         return;
 
+    // on these menus BoxMoney holds the queue to join, not a price
+    bool const queueOption = (menuId == 15257 || menuId == 21043) && item->BoxMoney;
     int32 cost = int32(item->BoxMoney);
-    if (!HasEnoughMoney(int64(cost)))
+    if (!queueOption && !HasEnoughMoney(int64(cost)))
     {
         SendBuyError(BUY_ERR_NOT_ENOUGHT_MONEY);
         PlayerTalkClass->SendCloseGossip();
@@ -18526,7 +18666,8 @@ void Player::OnGossipSelect(WorldObject* source, uint32 gossipListId, uint32 men
                 std::set<uint32> ScenarioId;
                 ScenarioId.insert(cost);
                 sLFGMgr->JoinLfg(this, GetSpecializationRoleMaskForGroup(), ScenarioId);
-                break;
+                PlayerTalkClass->SendCloseGossip();
+                return;
             }
 
             // HACK GOSSIP_OPTION_OUTDOORPVP
@@ -19834,6 +19975,10 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
         {
             if (uint32 currencyId = quest->RewardCurrencyId[i])
             {
+                // the first random battleground win of the day awards Wakening Essences since 7.3.5
+                if (currencyId == 1533 && (quest_id == 41710 || quest_id == 41711) && sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH) < PATCH_7_3_5)
+                    continue;
+
                 if (uint32 countCurrency = quest->RewardCurrencyCount[i])
                 {
                     countCurrency *= sDB2Manager.GetCurrencyPrecision(currencyId);
@@ -20044,6 +20189,12 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     MarkGarrisonCampaignWeek(quest_id);
     MarkGarrisonInvasion(quest_id);
 
+    // A Hero's Weapon opens the third relic slot of the artifact in hand
+    if (quest_id == GetQuestForUnLockThirdSocket())
+        if (Item* artifact = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
+            if (artifact->GetTemplate()->GetArtifactID())
+                UnLockThirdSocketIfNeed(artifact);
+
     // Must come after the insert in m_RewardedQuests because of spell_area check
     RemoveActiveQuest(quest_id);
 
@@ -20145,10 +20296,26 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     SetCanDelayTeleport(false);
 }
 
+// A hidden server-side quest (tracking flag) handed in by a spell: no log, no reward, but what waits for it must hear of it,
+// as for a quest handed in (the third objective of A Choice of Allies is "quest 48603 completed")
 void Player::SetRewardedQuest(uint32 quest_id)
 {
-    m_RewardedQuests.insert(quest_id);
+    bool const isNew = m_RewardedQuests.insert(quest_id).second;
     m_RewardedQuestsSave[quest_id] = QUEST_DEFAULT_SAVE_TYPE;
+    if (!isNew)
+        return;
+
+    SetQuestCompletedBit(sDB2Manager.GetQuestUniqueBitFlag(quest_id), true);
+
+    if (Quest const* quest = sQuestDataStore->GetQuestTemplate(quest_id))
+        UpdateAchievementCriteria(CRITERIA_TYPE_COMPLETE_QUEST, quest_id, quest->QuestInfoID);
+
+    AddDelayedEvent(100, [this, quest_id]() -> void
+    {
+        PhaseUpdateData phaseUdateData;
+        phaseUdateData.AddQuestUpdate(quest_id);
+        GetPhaseMgr().NotifyConditionChanged(phaseUdateData);
+    });
 }
 
 // A quest that is complete as soon as it is taken: nothing to do but (at most) hand in the items it gives on accept
@@ -23008,7 +23175,10 @@ bool Player::LoadFromDB(ObjectGuid guid, CharacterDatabaseQueryHolder const& hol
     }
 
     // if the player is in an instance and it has been reset in the meantime teleport him to the entrance
-    if (instanceId && !sInstanceSaveMgr->GetInstanceSave(instanceId) && !map->IsBattlegroundOrArena() && !map->CanCreatedZone() && !map->IsGarrison())
+    // a quest scenario is rebuilt at the step saved for the player (Scenario::RestoreSavedStep): he stays where he logged
+    // out instead of being sent to a safe location, which for most scenario maps is outside the playable area
+    bool const questScenario = map->IsScenario() && !map->isChallenge();
+    if (instanceId && !questScenario && !sInstanceSaveMgr->GetInstanceSave(instanceId) && !map->IsBattlegroundOrArena() && !map->CanCreatedZone() && !map->IsGarrison())
     {
         AreaTriggerStruct const* at = sAreaTriggerDataStore->GetMapEntranceTrigger(mapId);
         if (at)
@@ -27508,6 +27678,8 @@ Pet* Player::SummonPet(uint32 entry, Optional<PetSaveMode> slot, float x, float 
     pet->SetFullHealth();
     pet->SetFullPower(GetPowerType());
     pet->SetUInt32Value(UNIT_FIELD_PET_NAME_TIMESTAMP, uint32(GameTime::GetGameTime())); // cast can't be helped in this case
+    // Since Mists of Pandaria a new pet starts on Assist; the charm info would leave it on Passive
+    pet->SetReactState(REACT_HELPER);
 
     // after SetPetNumber
     SetMinion(pet, true);
@@ -27599,7 +27771,12 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
         m_petStable->CurrentPetIndex.reset();
     else if (mode == PET_SAVE_AS_DELETED)
     {
-        m_petStable->ActivePets[*m_petStable->CurrentPetIndex].reset();
+        // The index of an unslotted pet carries a high bit and is not a slot
+        if (Optional<uint32> activeSlot = m_petStable->GetCurrentActivePetIndex())
+            m_petStable->ActivePets[*activeSlot].reset();
+        else if (Optional<uint32> unslottedIndex = m_petStable->GetCurrentUnslottedPetIndex())
+            if (*unslottedIndex < m_petStable->UnslottedPets.size())
+                m_petStable->UnslottedPets.erase(m_petStable->UnslottedPets.begin() + *unslottedIndex);
         m_petStable->CurrentPetIndex.reset();
     }
     // else if (stable slots) handled in opcode handlers due to required swaps
@@ -29318,7 +29495,7 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
     }
 
     // the list hides what the conditions refuse; a forged slot must not buy it anyway
-    if (!isGameMaster() && (!sConditionMgr->IsObjectMeetToConditions(this, creature, sConditionMgr->GetConditionsForNpcVendorEvent(creature->GetEntry(), item))
+    if (!isGameMaster() && (!sWorld->IsVendorItemOpen(item) || !sConditionMgr->IsObjectMeetToConditions(this, creature, sConditionMgr->GetConditionsForNpcVendorEvent(creature->GetEntry(), item))
         || !sConditionMgr->IsObjectMeetToConditions(this, creature, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_NPC_VENDOR, item))))
     {
         SendBuyError(BUY_ERR_CANT_FIND_ITEM, creature, item);
@@ -31128,8 +31305,9 @@ void Player::SendInitialPacketsAfterAddToMap(bool login)
 
 void Player::SendSpellHistoryData()
 {
-    time_t curTime = GameTime::GetGameTime();
-    time_t infTime = curTime + infinityCooldownDelayCheck;
+    // the ends are on the steady clock of getPreciseTime(): against the Unix time every cooldown was sent as over
+    double const curTime = getPreciseTime();
+    double const infTime = curTime + infinityCooldownDelayCheck;
 
     WorldPackets::Spells::SendSpellHistory history;
     history.Entries.reserve(m_spellCooldowns.size());
@@ -31141,7 +31319,7 @@ void Player::SendSpellHistoryData()
         if (!info)
             continue;
 
-        time_t cooldown = itr->second.end > curTime ? (itr->second.end - curTime) * static_cast<int64>(IN_MILLISECONDS) : 0;
+        int32 cooldown = itr->second.end > curTime ? int32(std::min<double>((itr->second.end - curTime) * IN_MILLISECONDS, double(std::numeric_limits<int32>::max()))) : 0;
 
         entryData.SpellID = itr->first;
         entryData.ItemID = itr->second.itemid;
@@ -33663,7 +33841,8 @@ bool Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore cons
 
         if (lootItem->currency)
         {
-            uint32 id = lootItem->item.ItemID;
+            // a loot table currency keeps its id in CurrencyID, ItemID left at 0: it was skipped and never given
+            uint32 id = lootItem->item.CurrencyID ? lootItem->item.CurrencyID : lootItem->item.ItemID;
             if (!sCurrencyTypesStore.LookupEntry(id))
                 continue;
 
@@ -35165,6 +35344,13 @@ void Player::ActivateTalentGroup(ChrSpecializationEntry const* spec)
     stmt->setUInt8(1, GetActiveTalentGroup());
     // Also without saved buttons: the previous specialization's ones would stay, and buttons placed over them would be updated instead of saved
     _LoadActions(CharacterDatabase.Query(stmt));
+
+    // a specialization played for the first time has no bar of its own
+    bool emptyMainBar = true;
+    for (uint8 button = 0; button < 12 && emptyMainBar; ++button)
+        emptyMainBar = !GetActionButton(button);
+    if (emptyMainBar)
+        PlaceKnownSpellsOnActionBar(false);
 
     SendActionButtons(1);
     InitialPowers();
@@ -37896,9 +38082,9 @@ void Player::UnLockThirdSocketIfNeed(Item* item)
     if (!unlock)
         return;
 
+    // The third relic slot opens with A Hero's Weapon, the last quest of the class hall campaign, from the
+    // Legion launch on: the 7.3.5 data (PlayerCondition 42709) only asks for level 110.
     uint32 bonusID = unlock->ItemBonusListID;
-    uint32 questID = GetQuestForUnLockThirdSocket();
-
 
     if (item->GetTotalPurchasedArtifactPowers() > 35 && !item->GetModifier(ITEM_MODIFIER_ARTIFACT_TIER) && sWorld->getBoolConfig(CONFIG_ARTIFACT_TIER_ENABLE))
     {
@@ -37943,10 +38129,12 @@ void Player::UnLockThirdSocketIfNeed(Item* item)
         if (bonusListID == bonusID)
             return;
 
-    unlock = sDB2Manager.GetArtifactUnlock(item->GetTemplate()->GetArtifactID());
-    if (unlock)
-        if (sConditionMgr->IsPlayerMeetingCondition(this, unlock->PlayerConditionID))
+    if (uint32 const questId = GetQuestForUnLockThirdSocket())
+        if (GetQuestRewardStatus(questId))
+        {
             item->AddBonuses(bonusID);
+            item->SetState(ITEM_CHANGED, this);
+        }
 }
 
 void Player::ChaeckSeamlessTeleport(uint32 newZoneOrArea, bool isArea)
@@ -39052,6 +39240,73 @@ float Player::GetRateLegendaryDrop(bool isBoss, bool isRareOrGo, bool isOplote, 
     return rate;
 }
 
+// The allied races' choice of an ally shows every race, as on the official servers: one the player has not
+// unlocked yet keeps its place, its button renamed, with what is still missing. The 7.3.5 client cannot grey a
+// choice button (its disabled state came with 8.0), and hiding the response left the window empty
+static bool IsChoiceShowingLockedResponses(int32 choiceId)
+{
+    return choiceId == 308 || choiceId == 322; // Horde, Alliance: "Which of the possible allies do you want to attract?"
+}
+
+// An ally already chosen leaves the window when the choice comes back for the second ally: its reward spell hands
+// in the race's hidden unlock quest, and picking it again did nothing
+static bool IsAllyAlreadyChosen(Player* player, int32 choiceId, PlayerChoiceResponse const& response)
+{
+    if (!IsChoiceShowingLockedResponses(choiceId) || !response.Reward || !response.Reward->SpellID)
+        return false;
+
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(response.Reward->SpellID);
+    if (!spellInfo)
+        return false;
+
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (SpellEffectInfo const* effect = spellInfo->GetEffect(i))
+            if (effect->Effect == SPELL_EFFECT_QUEST_COMPLETE && effect->MiscValue && player->GetQuestRewardStatus(effect->MiscValue))
+                return true;
+
+    return false;
+}
+
+// The achievements a locked response still asks for: its gate achievement (an account requirement such as 12447)
+// stands for others (You Are Now Prepared!, exalted with a faction), listed one by one when they are known
+static std::string DescribeMissingChoiceRequirements(Player* player, uint32 responseId, LocaleConstant locale)
+{
+    std::string list;
+    for (Condition const* condition : sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, responseId))
+    {
+        if (condition->ConditionType != CONDITION_ACHIEVEMENT || condition->NegativeCondition)
+            continue;
+
+        AchievementEntry const* gate = sAchievementStore.LookupEntry(condition->ConditionValue1);
+        if (!gate || player->HasAchieved(gate->ID))
+            continue;
+
+        std::vector<AchievementEntry const*> missing;
+        if (CriteriaTree const* tree = sAchievementMgr->GetCriteriaTree(gate->CriteriaTree))
+            for (CriteriaTree const* child : tree->Children)
+                if (child->Criteria && child->Criteria->Entry && child->Criteria->Entry->Type == CRITERIA_TYPE_COMPLETE_ACHIEVEMENT)
+                    if (AchievementEntry const* needed = sAchievementStore.LookupEntry(child->Criteria->Entry->Asset))
+                        if (!player->HasAchieved(needed->ID))
+                            missing.push_back(needed);
+
+        if (missing.empty())
+            missing.push_back(gate);
+
+        for (AchievementEntry const* needed : missing)
+        {
+            list += "\n- ";
+            list += needed->Title->Get(locale);
+        }
+    }
+    return list;
+}
+
+bool Player::IsLockedChoiceResponse(int32 choiceId, uint32 responseId)
+{
+    return IsChoiceShowingLockedResponses(choiceId) &&
+        !sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, responseId));
+}
+
 void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
 {
     auto playerChoice = sObjectMgr->GetPlayerChoice(choiceId);
@@ -39079,8 +39334,16 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
     {
         auto const& playerChoiceResponseTemplate = playerChoice->Responses[i];
 
-        if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, playerChoiceResponseTemplate.ResponseId)))
+        if (IsAllyAlreadyChosen(this, choiceId, playerChoiceResponseTemplate))
             continue;
+
+        bool locked = false;
+        if (!sConditionMgr->IsObjectMeetToConditions(this, sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_PLAYER_CHOICE_RESPONS, playerChoiceResponseTemplate.ResponseId)))
+        {
+            if (!IsChoiceShowingLockedResponses(choiceId))
+                continue;
+            locked = true;
+        }
 
         // a response is not hidden because its reward is already owned (no such rule on TrinityCore)
 //        if (playerChoiceResponseTemplate.Reward)
@@ -39114,6 +39377,14 @@ void Player::SendDisplayPlayerChoice(ObjectGuid sender, int32 choiceId)
                 ObjectMgr::GetLocaleString(playerChoiceResponseLocale->Description, locale, playerChoiceResponse.Description);
                 ObjectMgr::GetLocaleString(playerChoiceResponseLocale->Confirmation, locale, playerChoiceResponse.Confirmation);
             }
+        }
+
+        if (locked)
+        {
+            bool const french = GetSession()->GetSessionDbcLocale() == LOCALE_frFR;
+            playerChoiceResponse.Answer = french ? "Pr\xC3\xA9requis manquants" : "Missing requirements";
+            playerChoiceResponse.Description += french ? "\n\n|cffff2020Pr\xC3\xA9requis manquants :|r" : "\n\n|cffff2020Missing requirements:|r";
+            playerChoiceResponse.Description += DescribeMissingChoiceRequirements(this, playerChoiceResponseTemplate.ResponseId, GetSession()->GetSessionDbcLocale());
         }
 
         if (playerChoiceResponseTemplate.Reward)

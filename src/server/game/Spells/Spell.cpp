@@ -4252,7 +4252,8 @@ void Spell::cast(bool skipCheck)
 				if (playerPet->IsAlive() && playerPet->isControlled() && (m_targets.GetTargetMask() & TARGET_FLAG_UNIT))
 					if (m_targets.GetObjectTarget())
 						if (Unit* target_ = m_targets.GetObjectTarget()->ToUnit())
-							playerPet->AI()->OwnerAttacked(target_);
+							if (playerCaster->IsValidAttackTarget(target_)) // a spell on oneself or a friend is no call to attack
+								playerPet->AI()->OwnerAttacked(target_);
 
 			if (sWorld->getBoolConfig(CONFIG_PLAYER_CONTROL_GUARDIAN_PETS))
 			{
@@ -4260,6 +4261,7 @@ void Spell::cast(bool skipCheck)
 				{
 					if (m_targets.GetObjectTarget())
 						if (Unit* target = playerCaster->GetSelectedUnit())
+							if (playerCaster->IsValidAttackTarget(target))
 							for (Unit::ControlList::iterator itr = playerCaster->m_Controlled.begin(); itr != playerCaster->m_Controlled.end(); ++itr)
 								if (Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*playerCaster, *itr))
 									if (creature->IsAIEnabled && (((creature->isPet() || creature->m_isHati) && creature->HasReactState(REACT_HELPER)) ||
@@ -4285,6 +4287,7 @@ void Spell::cast(bool skipCheck)
 				{
 					if (playerCaster->HasAura(137639) && spellInfo->Id == 123986)
 						if (Unit* target = playerCaster->GetSelectedUnit())
+							if (playerCaster->IsValidAttackTarget(target))
 							for (Unit::ControlList::iterator itr = playerCaster->m_Controlled.begin(); itr != playerCaster->m_Controlled.end(); ++itr)
 								if (Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*playerCaster, *itr))
 									if (creature->IsAIEnabled && (creature->GetEntry() == 69791 || creature->GetEntry() == 69792))
@@ -4302,6 +4305,7 @@ void Spell::cast(bool skipCheck)
 				{
 					if (m_targets.GetObjectTarget())
 						if (Unit* target = playerCaster->GetSelectedUnit())
+							if (playerCaster->IsValidAttackTarget(target))
 							for (Unit::ControlList::iterator itr = playerCaster->m_Controlled.begin(); itr != playerCaster->m_Controlled.end(); ++itr)
 								if (Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*playerCaster, *itr))
 									if (creature->IsAIEnabled && (((creature->isPet() || creature->m_isHati) && creature->HasReactState(REACT_HELPER)) || creature->GetEntry() == 69791 || creature->GetEntry() == 69792))
@@ -4326,6 +4330,7 @@ void Spell::cast(bool skipCheck)
 				{
 					if (playerCaster->HasAura(137639) && spellInfo->Id == 123986)
 						if (Unit* target = playerCaster->GetSelectedUnit())
+							if (playerCaster->IsValidAttackTarget(target))
 							for (Unit::ControlList::iterator itr = playerCaster->m_Controlled.begin(); itr != playerCaster->m_Controlled.end(); ++itr)
 								if (Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*playerCaster, *itr))
 									if (creature->IsAIEnabled && (creature->GetEntry() == 69791 || creature->GetEntry() == 69792))
@@ -4342,6 +4347,7 @@ void Spell::cast(bool skipCheck)
 		{
 			if (playerCaster->HasAura(137639) && (spellInfo->Id == 116847 || spellInfo->Id == 101546 || spellInfo->Id == 152175 || spellInfo->Id == 123986))
 						if (Unit* target = playerCaster->GetSelectedUnit())
+							if (playerCaster->IsValidAttackTarget(target))
 							for (Unit::ControlList::iterator itr = playerCaster->m_Controlled.begin(); itr != playerCaster->m_Controlled.end(); ++itr)
 								if (Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*playerCaster, *itr))
 									if (creature->IsAIEnabled && (creature->GetEntry() == 69791 || creature->GetEntry() == 69792))

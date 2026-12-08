@@ -3831,6 +3831,10 @@ void Spell::EffectSummonType(SpellEffIndex effIndex)
             break;
     }
 
+    // Adopted Puppy Crate lets out all of its puppies, not one; its summon properties are shared with single summons
+    if (m_spellInfo->Id == 234639)
+        numSummons = (damage > 0) ? damage : 1;
+
     switch (entry)
     {
         case 55659:
@@ -5663,7 +5667,8 @@ void Spell::EffectScriptEffect(SpellEffIndex effIndex)
                     return;
                 case 52479: // Gift of the Harvester
                     if (unitTarget && m_originalCaster)
-                        m_originalCaster->CastSpell(unitTarget, urand(0, 1) ? damage : 52505, true);
+                        // The computed base points no longer name the ghoul summon: every miner became a ghost
+                        m_originalCaster->CastSpell(unitTarget, urand(0, 1) ? 52490 : 52505, true);
                     return;
                 case 53110: // Devour Humanoid
                     if (unitTarget)

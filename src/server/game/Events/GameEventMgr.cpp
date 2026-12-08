@@ -38,6 +38,8 @@ static uint32 timerConstant = 946684800; // 01/01/2000 00:00:00
 // yearly events keep the calendar day and hour of their start: a fixed step of 365 days slips a day every leap year
 static uint32 const YearlyOccurence = 365 * DAY / MINUTE;
 static std::set<uint16> YearlyEvents;
+// events that follow the dates of their holiday only (the Darkmoon Faire, rewritten at each startup)
+static std::set<uint16> DatedEvents;
 
 static time_t GetYearlyDate(tm const& origin, int year)
 {
@@ -66,6 +68,56 @@ static void AnchorYearlyEvent(GameEventData& data, time_t now)
     data.occurence = uint32((GetYearlyDate(origin, year + 1) - start) / MINUTE);
 }
 
+// A holiday whose date moves each year (Pilgrim's Bounty follows Thanksgiving) lists its dates in Holidays.db2:
+// while that list reaches the current year, the event starts on the listed date the calendar shows
+static bool AnchorHolidayDates(GameEventData& data, time_t now)
+{
+    HolidaysEntry const* holiday = sHolidaysStore.LookupEntry(data.holiday_id);
+    if (!holiday || holiday->Looping)
+        return false;
+
+    // year 31 alone means every year (Midsummer, Brewfest...): those keep their yearly anchoring;
+    // inside a list of years it is 2031
+    bool everyYear = true;
+    for (int32 packed : holiday->Date)
+        if (packed && ((packed >> 24) & 0x1F) != 0x1F)
+            everyYear = false;
+    if (everyYear)
+        return false;
+
+    std::vector<time_t> dates;
+    for (int32 packed : holiday->Date)
+    {
+        if (!packed)
+            continue;
+
+        tm date = {};
+        date.tm_min = packed & 0x3F;
+        date.tm_hour = (packed >> 6) & 0x1F;
+        date.tm_mday = ((packed >> 14) & 0x3F) + 1;
+        date.tm_mon = (packed >> 20) & 0xF;
+        date.tm_year = ((packed >> 24) & 0x1F) + 100;
+        date.tm_isdst = -1;
+        dates.push_back(mktime(&date));
+    }
+
+    // a hidden first phase (the Darkmoon Faire's two days of setup) comes before the event itself
+    if (!holiday->CalendarFlags[0] && holiday->Duration[1])
+        for (time_t& date : dates)
+            date += time_t(holiday->Duration[0]) * HOUR;
+
+    std::sort(dates.begin(), dates.end());
+    if (dates.empty() || dates.back() + time_t(YearlyOccurence) * MINUTE <= now)
+        return false;
+
+    auto next = std::upper_bound(dates.begin(), dates.end(), now);
+    time_t const start = next == dates.begin() ? *next : *std::prev(next);
+    auto following = std::upper_bound(dates.begin(), dates.end(), start);
+    data.start = start;
+    data.occurence = following != dates.end() ? uint32((*following - start) / MINUTE) : YearlyOccurence;
+    return true;
+}
+
 GameEventMgr::ActiveEvents const& GameEventMgr::GetActiveEventList() const
 {
     return m_ActiveEvents;
@@ -87,6 +139,10 @@ static uint32 GetEventRequiredPatch(uint16 entry)
 bool GameEventMgr::CheckOneGameEvent(uint16 entry) const
 {
     if (sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH) < GetEventRequiredPatch(entry))
+        return false;
+
+    // Mists of Pandaria timewalking came with 7.1.5
+    if (mGameEvent[entry].holiday_id == HOLIDAY_TIMEWALKING_PANDARIA && sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH) < PATCH_7_1_5)
         return false;
 
     // timewalking switched off: its weeks never start, so its queues, quests and vendors stay away
@@ -294,6 +350,7 @@ void GameEventMgr::LoadFromDB()
         }
 
         YearlyEvents.clear();
+        DatedEvents.clear();
 
         uint32 count = 0;
         do
@@ -356,10 +413,13 @@ void GameEventMgr::LoadFromDB()
                 pGameEvent.length = sWorld->getIntConfig(CONFIG_GNOMEREGAN_RUN_DAYS) * DAY / MINUTE;
             }
 
-            if (pGameEvent.occurence == YearlyOccurence && timewalkingSlot < 0 && pGameEvent.holiday_id != GreatGnomereganRun::HOLIDAY_ID)
+            if (pGameEvent.holiday_id == DarkmoonFaire::HOLIDAY_ID && AnchorHolidayDates(pGameEvent, GameTime::GetGameTime()))
+                DatedEvents.insert(event_id);
+            else if (pGameEvent.occurence == YearlyOccurence && timewalkingSlot < 0 && pGameEvent.holiday_id != GreatGnomereganRun::HOLIDAY_ID)
             {
                 YearlyEvents.insert(event_id);
-                AnchorYearlyEvent(pGameEvent, GameTime::GetGameTime());
+                if (!AnchorHolidayDates(pGameEvent, GameTime::GetGameTime()))
+                    AnchorYearlyEvent(pGameEvent, GameTime::GetGameTime());
             }
 
             ++count;
@@ -632,7 +692,7 @@ void GameEventMgr::LoadFromDB()
                     continue;
                 }
 
-                // the timewalking raids' weekly quests: the raids are not open
+                // a timewalking raid's weekly quest waits for its raid (Timewalking.Raids.Enable, Game.Patch)
                 if (!Timewalking::IsQuestOpen(quest))
                     continue;
 
@@ -1153,9 +1213,13 @@ uint32 GameEventMgr::Update()                               // return the next e
     std::set<uint16> activate, deactivate;
     for (size_t itr = 1; itr < mGameEvent.size(); ++itr)
     {
+        if (DatedEvents.count(uint16(itr)) && currenttime >= mGameEvent[itr].start + time_t(mGameEvent[itr].occurence) * MINUTE)
+            AnchorHolidayDates(mGameEvent[itr], currenttime);
+
         // a yearly event that came round moves on to its next calendar date
         if (YearlyEvents.count(uint16(itr)) && currenttime >= mGameEvent[itr].start + time_t(mGameEvent[itr].occurence) * MINUTE)
-            AnchorYearlyEvent(mGameEvent[itr], currenttime);
+            if (!AnchorHolidayDates(mGameEvent[itr], currenttime))
+                AnchorYearlyEvent(mGameEvent[itr], currenttime);
 
         // must do the activating first, and after that the deactivating
         // so first queue it

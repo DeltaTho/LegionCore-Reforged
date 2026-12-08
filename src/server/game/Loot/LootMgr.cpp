@@ -29,6 +29,7 @@
 #include "ChallengeMgr.h"
 #include "SpellAuraEffects.h"
 #include "DatabaseEnv.h"
+#include "Timewalking.h"
 
 static Rates const qualityToRate[] =
 {
@@ -868,6 +869,7 @@ void Loot::AddItem(LootStoreItem const & item, std::vector<uint32> const& bonusL
     if (item.type != LOOT_ITEM_TYPE_CURRENCY && (item.needs_quest || items.size() < MAX_NR_LOOT_ITEMS))
     {
         ItemTemplate const* pProto = sObjectMgr->GetItemTemplate(item.itemid);
+        uint32 timewarpedItemLevel = 0;
 
         if (!bonusListIDs.empty())
             generatedLoot.item.ItemBonus.BonusListIDs = bonusListIDs;
@@ -877,6 +879,14 @@ void Loot::AddItem(LootStoreItem const & item, std::vector<uint32> const& bonusL
             {
                 if (m_lootOwner)
                     generatedLoot.item.ItemBonus.BonusListIDs = sObjectMgr->GetItemBonusTree(generatedLoot.item.ItemID, 0, m_lootOwner->getLevel(), 0, 0, _needLevel);
+            }
+            // a timewalking raid's piece without Blizzard's own timewarped branch takes the raids' curve, as the
+            // Black Temple's do (bonus list 3625: level 110 and the raids' item level, "Timewarped")
+            else if (_DifficultyID == DIFFICULTY_TIMEWALKING_RAID && pProto && pProto->GetExpansion() < EXPANSION_LEGION
+                && (pProto->GetClass() == ITEM_CLASS_ARMOR || pProto->GetClass() == ITEM_CLASS_WEAPON)
+                && sDB2Manager.GetItemBonusTree(item.itemid, _itemContext, timewarpedItemLevel).empty())
+            {
+                generatedLoot.item.ItemBonus.BonusListIDs = { 3625 };
             }
             else if (!m_lootOwner)
             {
@@ -1040,10 +1050,8 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
     if (!_isTokenLoot && !_isItemLoot) // TreeMod for token calculate in spelleffect
         _itemContext = lootOwner->GetMap()->GetDifficultyLootItemContext(false, lootOwner->getLevel() == MAX_LEVEL, isBoss);
 
-    // Item level progression per tier: without the catch-up, loot uses the original values of
-    // the active patch instead of the 7.3.5 values frozen in the client DB2. The _needLevel field
-    // then forces the ilvl through a bonus delta (GetItemBonusForLevel).
-    if (!_isTokenLoot && !_isItemLoot && !sWorld->getBoolConfig(CONFIG_ITEMLEVEL_CATCHUP_ENABLE))
+    // the loot takes the item levels of the open tier rather than the 7.3.5 ones of the client data
+    if (!_isTokenLoot && !_isItemLoot)
         if (uint32 tierItemLevel = GetPatchItemLevelForDifficulty(lootOwner->GetMapId(), _DifficultyID, objEntry))
             _needLevel = tierItemLevel;
 
@@ -1068,11 +1076,7 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
                     if (_challenge->_complete)
                     {
                         _itemContext = sChallengeMgr->GetLootTreeMod(_levelBonus, _challengeLevel, _challenge);
-                        // Mythic+: explicit item level of the active tier, configured base
-                        // + keystone level bonus, instead of relying on the DB2 base.
-                        if (!sWorld->getBoolConfig(CONFIG_ITEMLEVEL_CATCHUP_ENABLE))
-                            _needLevel = std::min<int32>(sWorld->getIntConfig(CONFIG_ITEMLEVEL_MYTHICPLUS_BASE) + _levelBonus,
-                                                        sWorld->getIntConfig(CONFIG_ITEMLEVEL_MYTHICPLUS_CAP));
+                        _needLevel = ChallengeMgr::MYTHIC_PLUS_BASE_ITEM_LEVEL + _levelBonus;
                     }
             }
 
@@ -1084,11 +1088,7 @@ bool Loot::FillLoot(uint32 lootId, LootStore const& store, Player* lootOwner, bo
         {
             lootId = ReplaceLootID(lootId);
             _itemContext = sChallengeMgr->GetLootTreeMod(_levelBonus, _challengeLevel);
-            // Weekly chest: same idea as the Mythic+ above, but with its own cap, which goes
-            // above Heroic raid without reaching Mythic.
-            if (!sWorld->getBoolConfig(CONFIG_ITEMLEVEL_CATCHUP_ENABLE))
-                _needLevel = std::min<int32>(sWorld->getIntConfig(CONFIG_ITEMLEVEL_MYTHICPLUS_BASE) + _levelBonus,
-                                            sWorld->getIntConfig(CONFIG_ITEMLEVEL_MYTHICPLUS_WEEKLY_CAP));
+            _needLevel = ChallengeMgr::MYTHIC_PLUS_BASE_ITEM_LEVEL + _levelBonus;
         }
         else if (!lootOwner->HasItemCount(138019, 1, true))
         {
@@ -1977,7 +1977,8 @@ void Loot::BuildLootResponse(WorldPackets::Loot::LootResponse& packet, Player* v
 
             if (canLoot)
             {
-                lootCurrency.CurrencyID = item.item.ItemID;
+                // a loot table currency keeps its id in CurrencyID, ItemID left at 0: the window drew an empty slot
+                lootCurrency.CurrencyID = item.item.CurrencyID ? item.item.CurrencyID : item.item.ItemID;
                 lootCurrency.Quantity = item.count;
                 lootCurrency.LootListID = item.LootListID ? item.LootListID : ci->index+1;
                 lootCurrency.UIType = LOOT_ITEM_UI_NORMAL;
@@ -3607,7 +3608,7 @@ void LootTemplate::ProcessChallengeChest(Loot& loot, uint32 lootId, Challenge* _
 
     if (!const_cast<Player*>(lootOwner)->m_challengeKeyInfo.IsActive() && !sChallengeMgr->HasOploteLoot(lootOwner->GetGUID()))
     {
-        const_cast<Player*>(lootOwner)->m_challengeKeyInfo.Level = _challenge->GetChallengeLevel() - 1;
+        const_cast<Player*>(lootOwner)->m_challengeKeyInfo.Level = std::max<uint32>(_challenge->GetChallengeLevel() - 1, 2);  // no key below +2
         LootStoreItem item = LootStoreItem(138019, 0, 0, 0.0f, false, 0, 0, 1, 1);
         loot.AddItem(item);
     }
@@ -3817,6 +3818,9 @@ void LoadLootTemplates_Creature()
     for (LootIdSet::const_iterator itr = lootIdSetUsed.begin(); itr != lootIdSetUsed.end(); ++itr)
         lootIdSet.erase(*itr);
 
+    // the timewalking raids' loot is reached through the boss's entry
+    lootIdSet.erase(lootIdSet.lower_bound(Timewalking::RAID_LOOT_ENTRY_OFFSET), lootIdSet.end());
+
     // output error for any still listed (not referenced from appropriate table) ids
     LootTemplates_Creature.ReportUnusedIds(lootIdSet);
 
@@ -3904,6 +3908,9 @@ void LoadLootTemplates_Gameobject()
 
     for (LootIdSet::const_iterator itr = lootIdSetUsed.begin(); itr != lootIdSetUsed.end(); ++itr)
         lootIdSet.erase(*itr);
+
+    // the timewalking raids' chest loot is reached through the chest's entry
+    lootIdSet.erase(lootIdSet.lower_bound(Timewalking::RAID_LOOT_ENTRY_OFFSET), lootIdSet.end());
 
     // output error for any still listed (not referenced from appropriate table) ids
     LootTemplates_Gameobject.ReportUnusedIds(lootIdSet);

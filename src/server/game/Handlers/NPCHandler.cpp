@@ -41,6 +41,8 @@
 #include "MailPackets.h"
 #include "Garrison.h"
 #include "GarrisonPackets.h"
+#include <algorithm>
+#include <tuple>
 
 void WorldSession::HandleTabardVendorActivate(WorldPackets::NPC::Hello& packet)
 {
@@ -171,10 +173,19 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& st
     // reputation discount
     float fDiscountMod = _player->GetReputationPriceDiscount(unit);
 
-    packet.Spells.reserve(trainer_spells->spellList.size());
-    for (const auto & itr : trainer_spells->spellList)
+    // the spell list is unordered: the client shows the spells as sent, so they go by rank (skill, then level)
+    std::vector<TrainerSpell const*> sortedSpells;
+    sortedSpells.reserve(trainer_spells->spellList.size());
+    for (auto const& itr : trainer_spells->spellList)
+        sortedSpells.push_back(&itr.second);
+    std::sort(sortedSpells.begin(), sortedSpells.end(), [](TrainerSpell const* a, TrainerSpell const* b)
     {
-        TrainerSpell const* tSpell = &itr.second;
+        return std::tie(a->reqSkillValue, a->reqLevel, a->spell) < std::tie(b->reqSkillValue, b->reqLevel, b->spell);
+    });
+
+    packet.Spells.reserve(sortedSpells.size());
+    for (TrainerSpell const* tSpell : sortedSpells)
+    {
 
         bool valid = true;
         for (auto i : tSpell->learnedSpell)
@@ -213,10 +224,14 @@ void WorldSession::SendTrainerList(ObjectGuid const& guid, std::string const& st
             if (maxReq >= MAX_TRAINERSPELL_ABILITY_REQS)
                 break;
 
-            if (uint32 prevSpellId = sSpellMgr->GetPrevSpellInChain(i))
+            // same rule as Player::GetTrainerSpellState: no previous rank asked when a skill rank is
+            if (!tSpell->reqSkill)
             {
-                spell.ReqAbility[maxReq++] = prevSpellId;
-                continue;
+                if (uint32 prevSpellId = sSpellMgr->GetPrevSpellInChain(i))
+                {
+                    spell.ReqAbility[maxReq++] = prevSpellId;
+                    continue;
+                }
             }
 
             for (auto const& requirePair : sSpellMgr->GetSpellsRequiredForSpellBounds(i))
@@ -499,9 +514,11 @@ void WorldSession::SendSpiritResurrect()
     player->ResurrectPlayer(0.5f, true);
     player->DurabilityLossAll(0.25f, true, false);
 
+    // only a corpse on the ghost's own map has a graveyard to send him to: from a dungeon, the one found for it was any
+    // graveyard of the Broken Isles, and a ghost raised at Dalaran woke up somewhere in Azsuna
     WorldSafeLocsEntry const* corpseGrave = nullptr;
     Corpse* corpse = player->GetCorpse();
-    if (corpse)
+    if (corpse && corpse->GetMapId() == player->GetMapId())
         corpseGrave = sObjectMgr->GetClosestGraveYard(
         corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ(), corpse->GetMapId(), player->GetTeam());
 
@@ -633,6 +650,9 @@ void WorldSession::SendListInventory(ObjectGuid const& vendorGuid)
             if (!player->isGameMaster())
             {
                 if (leftInStock == 0)
+                    continue;
+
+                if (!sWorld->IsVendorItemOpen(vendorItem->item))
                     continue;
 
                 ConditionList const& conditions = sConditionMgr->GetConditionsForNpcVendorEvent(vendor->GetEntry(), vendorItem->item);

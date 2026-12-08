@@ -1,20 +1,16 @@
-/*
- * Copyright (C) 2008-2012 TrinityCore <http://www.trinitycore.org/>
- * Copyright (C) 2005-2009 MaNGOS <http://getmangos.com/>
- *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by the
- * Free Software Foundation; either version 2 of the License, or (at your
- * option) any later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
- * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
- * more details.
- *
- * You should have received a copy of the GNU General Public License along
- * with this program. If not, see <http://www.gnu.org/licenses/>.
- */
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///      Based on TrinityCore code       ///
+///   Copyright 2008-2012 TrinityCore    ///
+///   <http://www.trinitycore.org/>      ///
+///   Copyright 2005-2009 MaNGOS         ///
+///   <http://getmangos.com/>            ///
+///                                      ///
+////////////////////////////////////////////
 
 #include "DisableMgr.h"
 #include "Config.h"
@@ -25,6 +21,7 @@
 #include "DatabaseEnv.h"
 #include "Group.h"
 #include "QuestData.h"
+#include "World.h"
 
 namespace DisableMgr
 {
@@ -84,15 +81,16 @@ namespace
         char const* Name;
         uint32 MapId;
         std::vector<uint32> Wings;                              // Raid Finder LFGDungeons, in order
+        uint32 Patch;                                           // the Game.Patch tier that brings it
     };
 
     std::vector<RaidOpening> const RaidOpenings =
     {
-        { "EmeraldNightmare", 1520, { 1287, 1288, 1289 } },
-        { "TrialOfValor",     1648, { 1411 } },
-        { "Nighthold",        1530, { 1290, 1291, 1292, 1293 } },
-        { "TombOfSargeras",   1676, { 1494, 1495, 1496, 1497 } },
-        { "Antorus",          1712, { 1610, 1611, 1612, 1613 } },
+        { "EmeraldNightmare", 1520, { 1287, 1288, 1289 },       PATCH_7_0   },
+        { "TrialOfValor",     1648, { 1411 },                   PATCH_7_1   },
+        { "Nighthold",        1530, { 1290, 1291, 1292, 1293 }, PATCH_7_1_5 },
+        { "TombOfSargeras",   1676, { 1494, 1495, 1496, 1497 }, PATCH_7_2   },
+        { "Antorus",          1712, { 1610, 1611, 1612, 1613 }, PATCH_7_3   },
     };
 
     DisableData& AddDisable(DisableType type, uint32 entry)
@@ -104,12 +102,72 @@ namespace
         return data;
     }
 
+    // Quests that only live for a span of tiers, for the tiers without content scripts (sql/optional)
+    struct TierQuest
+    {
+        uint32 QuestId;
+        uint32 FirstPatch;
+        uint32 LastPatch;
+    };
+
+    TierQuest const TierQuests[] =
+    {
+        { 45352, PATCH_7_1_5, PATCH_7_2   },  // Touch of a Titan, legendaries to 940
+        { 45353, PATCH_7_1_5, PATCH_7_2   },
+        { 47790, PATCH_7_2_5, PATCH_7_2_5 },  // Unsettled Power, legendaries to 970
+        { 47791, PATCH_7_2_5, PATCH_7_2_5 },
+        { 49981, PATCH_7_3_5, PATCH_7_3_5 },  // Silithus, the Wound: Witness to the Wound
+        { 49982, PATCH_7_3_5, PATCH_7_3_5 },
+        { 50049, PATCH_7_3_5, PATCH_7_3_5 },  // The Speaker's Perspective
+        { 50055, PATCH_7_3_5, PATCH_7_3_5 },
+        { 50056, PATCH_7_3_5, PATCH_7_3_5 },  // The Speaker's Call (Alliance, then Horde)
+        { 50300, PATCH_7_3_5, PATCH_7_3_5 },
+    };
+
+    uint32 LoadTierQuests()
+    {
+        uint32 count = 0;
+        uint32 const patch = sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH);
+        for (TierQuest const& quest : TierQuests)
+        {
+            if ((patch >= quest.FirstPatch && patch <= quest.LastPatch) || m_DisableMap[DISABLE_TYPE_QUEST].count(quest.QuestId))
+                continue;
+            AddDisable(DISABLE_TYPE_QUEST, quest.QuestId).flags = 0;
+            ++count;
+        }
+
+        // AlliedRaces.Unlocked: no recruitment, The Call for Allies is closed
+        if (sWorld->getBoolConfig(CONFIG_ALLIED_RACES_UNLOCKED))
+            for (uint32 questId : { 49929u, 49930u })
+                if (!m_DisableMap[DISABLE_TYPE_QUEST].count(questId))
+                {
+                    AddDisable(DISABLE_TYPE_QUEST, questId).flags = 0;
+                    ++count;
+                }
+        return count;
+    }
+
     // Raid.* settings of worldserver.conf, on top of the `disables` rows: closed as soon as either closes
     uint32 LoadRaidOpenings()
     {
         uint32 count = 0;
         for (RaidOpening const& raid : RaidOpenings)
         {
+            // a raid of a tier not open yet stays shut, whatever its settings say
+            if (sWorld->getIntConfig(CONFIG_LEGION_ENABLED_PATCH) < raid.Patch)
+            {
+                for (uint32 wing : raid.Wings)
+                {
+                    if (m_DisableMap[DISABLE_TYPE_LFG].count(wing))
+                        continue;
+                    AddDisable(DISABLE_TYPE_LFG, wing).flags = 0;
+                    ++count;
+                }
+                AddDisable(DISABLE_TYPE_MAP, raid.MapId).flags = 0;   // 0 closes the whole map
+                ++count;
+                continue;
+            }
+
             std::string const prefix = std::string("Raid.") + raid.Name + ".";
 
             uint8 closed = 0;
@@ -170,6 +228,7 @@ void LoadDisables()
     {
         TC_LOG_INFO("server.loading", ">> Loaded 0 disables. DB table `disables` is empty!");
         TC_LOG_INFO("server.loading", ">> Loaded %u raid closures from worldserver.conf", LoadRaidOpenings());
+        TC_LOG_INFO("server.loading", ">> Loaded %u quest closures from Game.Patch", LoadTierQuests());
         return;
     }
 
@@ -379,6 +438,7 @@ void LoadDisables()
 
     TC_LOG_INFO("server.loading", ">> Loaded %u disables in %u ms", total_count, GetMSTimeDiffToNow(oldMSTime));
     TC_LOG_INFO("server.loading", ">> Loaded %u raid closures from worldserver.conf", LoadRaidOpenings());
+    TC_LOG_INFO("server.loading", ">> Loaded %u quest closures from Game.Patch", LoadTierQuests());
 
 }
 

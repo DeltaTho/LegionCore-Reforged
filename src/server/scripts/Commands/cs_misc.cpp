@@ -1801,7 +1801,73 @@ public:
         return true;
     }
 
+    // Several shift-clicked links, or ids joined by commas, each followed by its own optional count and bonus ids
+    static std::vector<std::string> SplitAddItemArgs(std::string const& args)
+    {
+        std::vector<std::string> entries;
+
+        std::vector<size_t> linkStarts;
+        size_t previousEnd = 0;
+        for (size_t pos = args.find("|Hitem:"); pos != std::string::npos; pos = args.find("|Hitem:", previousEnd))
+        {
+            size_t const color = args.rfind("|c", pos);
+            linkStarts.push_back(color != std::string::npos && color >= previousEnd ? color : pos);
+            size_t const end = args.find("|h|r", pos);
+            previousEnd = end == std::string::npos ? pos + 1 : end + 4;
+        }
+
+        if (linkStarts.size() > 1)
+        {
+            for (size_t i = 0; i < linkStarts.size(); ++i)
+                entries.push_back(args.substr(linkStarts[i], i + 1 < linkStarts.size() ? linkStarts[i + 1] - linkStarts[i] : std::string::npos));
+            return entries;
+        }
+
+        size_t const firstSpace = args.find(' ');
+        std::string const ids = args.substr(0, firstSpace);
+        std::string const rest = firstSpace == std::string::npos ? "" : args.substr(firstSpace);
+        if (ids.find(',') != std::string::npos && ids.find_first_not_of("0123456789,") == std::string::npos)
+        {
+            for (size_t start = 0; start < ids.size();)
+            {
+                size_t const comma = ids.find(',', start);
+                std::string const id = ids.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                if (!id.empty())
+                    entries.push_back(id + rest);
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1;
+            }
+            return entries;
+        }
+
+        entries.push_back(args);
+        return entries;
+    }
+
     static bool HandleAddItemCommand(ChatHandler* handler, char const* args)
+    {
+        if (!*args)
+            return false;
+
+        std::vector<std::string> const entries = SplitAddItemArgs(args);
+        if (entries.size() == 1)
+            return HandleAddOneItem(handler, args);
+
+        bool added = false;
+        for (std::string const& entry : entries)
+        {
+            std::vector<char> buffer(entry.begin(), entry.end());
+            buffer.push_back('\0');
+            handler->SetSentErrorMessage(false);
+            added |= HandleAddOneItem(handler, buffer.data());
+        }
+
+        handler->SetSentErrorMessage(!added);
+        return added;
+    }
+
+    static bool HandleAddOneItem(ChatHandler* handler, char const* args)
     {
         if (!*args)
             return false;
@@ -1952,17 +2018,57 @@ public:
             && !sDB2Manager.GetItemBonusTree(itemId, 0, treeItemLevel).empty())
             context = 0;
 
-        std::vector<uint32> bonusListIDs = sObjectMgr->GetItemBonusTree(itemId, context, player->getLevel());
+        // the item as it drops, without the drop's own rolls (warforged, tertiary stat, socket): a command gives the same item every time
+        std::vector<uint32> bonusListIDs = sObjectMgr->GetItemBonusTree(itemId, context, player->getLevel(), 0, 0, 0, true);
 
+        // item level bonuses add up: one on top of the item's own makes an item no player can get (a 7.3.5 legendary
+        // given its 1000 twice over reaches 1090, and its required level falls with it)
+        auto changesItemLevel = [](uint32 bonusListId)
+        {
+            if (DB2Manager::ItemBonusList const* bonuses = sDB2Manager.GetItemBonusList(bonusListId))
+                for (ItemBonusEntry const* entry : *bonuses)
+                    if (entry->Type == ITEM_BONUS_ITEM_LEVEL)
+                        return true;
+            return false;
+        };
+        auto hasItemLevelBonus = [&]()
+        {
+            return std::any_of(bonusListIDs.begin(), bonusListIDs.end(), changesItemLevel);
+        };
+
+        // a level scaling (the timewarped curves: 3623 for the dungeons, 3625 for the raids) is one per item: the
+        // link's, taken where the item drops, replaces the tree's instead of adding a second "Timewarped" one
+        auto changesScaling = [](uint32 bonusListId)
+        {
+            if (DB2Manager::ItemBonusList const* bonuses = sDB2Manager.GetItemBonusList(bonusListId))
+                for (ItemBonusEntry const* entry : *bonuses)
+                    if (entry->Type == ITEM_BONUS_SCALING_STAT_DISTRIBUTION || entry->Type == ITEM_BONUS_SCALING_STAT_DISTRIBUTION_FIXED)
+                        return true;
+            return false;
+        };
+        if (std::any_of(linkBonusListIDs.begin(), linkBonusListIDs.end(), changesScaling))
+            bonusListIDs.erase(std::remove_if(bonusListIDs.begin(), bonusListIDs.end(), changesScaling), bonusListIDs.end());
+
+        // the link's own item level stays out when the item already has one: the item tree is what follows the
+        // difficulty the link was taken at
         for (uint32 linkBonus : linkBonusListIDs)
             if (std::find(bonusListIDs.begin(), bonusListIDs.end(), linkBonus) == bonusListIDs.end())
-                bonusListIDs.push_back(linkBonus);
+                if (!changesItemLevel(linkBonus) || !hasItemLevelBonus())
+                    bonusListIDs.push_back(linkBonus);
 
+        // an item level asked for by hand replaces the item's own instead of adding to it
         if (bonus)
         {
             Tokenizer BonusListID(bonus, ':');
             for (char const* token : BonusListID)
-                bonusListIDs.push_back(atol(token));
+            {
+                uint32 const bonusId = atol(token);
+                if (changesItemLevel(bonusId))
+                    bonusListIDs.erase(std::remove_if(bonusListIDs.begin(), bonusListIDs.end(), changesItemLevel), bonusListIDs.end());
+                if (changesScaling(bonusId))
+                    bonusListIDs.erase(std::remove_if(bonusListIDs.begin(), bonusListIDs.end(), changesScaling), bonusListIDs.end());
+                bonusListIDs.push_back(bonusId);
+            }
         }
 
         Item* item = playerTarget->StoreNewItem(dest, itemId, true, Item::GenerateItemRandomPropertyId(itemId), GuidSet(), bonusListIDs);

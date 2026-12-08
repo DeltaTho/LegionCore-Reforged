@@ -1,5 +1,16 @@
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///      Based on TrinityCore code       ///
+///   Copyright 2008-2012 TrinityCore    ///
+///   <http://www.trinitycore.org/>      ///
+///                                      ///
+////////////////////////////////////////////
+
 /*
- * Copyright (C) 2008-2012 TrinityCore <http://www.trinitycore.org/>
  * Copyright (C) 2006-2009 ScriptDev2 <https://scriptdev2.svn.sourceforge.net/>
  *
  * This program is free software; you can redistribute it and/or modify it
@@ -40,13 +51,13 @@ EndContentData */
 ## npc_arete
 ######*/
 
-#define GOSSIP_ARETE_ITEM1 "Lord-Commander, I would hear your tale."
-#define GOSSIP_ARETE_ITEM2 "<You nod slightly but do not complete the motion as the Lord-Commander narrows his eyes before he continues.>"
-#define GOSSIP_ARETE_ITEM3 "I thought that they now called themselves the Scarlet Onslaught?"
-#define GOSSIP_ARETE_ITEM4 "Where did the grand admiral go?"
-#define GOSSIP_ARETE_ITEM5 "That's fine. When do I start?"
-#define GOSSIP_ARETE_ITEM6 "Let's finish this!"
-#define GOSSIP_ARETE_ITEM7 "That's quite a tale, Lord-Commander."
+#define GOSSIP_ARETE_ITEM1 30033 // Lord-Commander, I would hear your tale.
+#define GOSSIP_ARETE_ITEM2 30035 // <You nod slightly but do not complete the motion as the lord-commander narrows his eyes before he continues.>
+#define GOSSIP_ARETE_ITEM3 30038 // I thought that they now called themselves the Scarlet Onslaught?
+#define GOSSIP_ARETE_ITEM4 30045 // Where did the grand admiral go?
+#define GOSSIP_ARETE_ITEM5 30047 // That's fine. When do I start?
+#define GOSSIP_ARETE_ITEM6 30049 // Let's finish this!
+#define GOSSIP_ARETE_ITEM7 30117 // That's quite a tale, lord-commander.
 
 enum eArete
 {
@@ -73,7 +84,7 @@ public:
 
         if (player->GetQuestStatus(QUEST_THE_STORY_THUS_FAR) == QUEST_STATUS_INCOMPLETE)
         {
-            player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+            player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
             player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE1, creature->GetGUID());
             return true;
         }
@@ -88,27 +99,27 @@ public:
         switch (action)
         {
             case GOSSIP_ACTION_INFO_DEF+1:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 2);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 2);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE2, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+2:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM3, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 3);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM3, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 3);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE3, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+3:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM4, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 4);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM4, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 4);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE4, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+4:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM5, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 5);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM5, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 5);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE5, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+5:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM6, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 6);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM6, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 6);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE6, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+6:
-                player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_ARETE_ITEM7, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 7);
+                player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_ARETE_ITEM7, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 7);
                 player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_ARETE7, creature->GetGUID());
                 break;
             case GOSSIP_ACTION_INFO_DEF+7:
@@ -135,8 +146,7 @@ enum eSquireDavid
     GOSSIP_TEXTID_SQUIRE                                = 14407
 };
 
-#define GOSSIP_SQUIRE_ITEM_1 "I am ready to fight!"
-#define GOSSIP_SQUIRE_ITEM_2 "How do the Argent Crusader raiders fight?"
+#define GOSSIP_SQUIRE_ITEM_2 34377 // How do the Argent Crusade riders fight?
 
 class npc_squire_david : public CreatureScript
 {
@@ -148,8 +158,8 @@ public:
         if (player->GetQuestStatus(QUEST_THE_ASPIRANT_S_CHALLENGE_H) == QUEST_STATUS_INCOMPLETE ||
             player->GetQuestStatus(QUEST_THE_ASPIRANT_S_CHALLENGE_A) == QUEST_STATUS_INCOMPLETE)//We need more info about it.
         {
-            player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-            player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
+            player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, 33430, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+            player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
         }
 
         player->SEND_GOSSIP_MENU(GOSSIP_TEXTID_SQUIRE, creature->GetGUID());
@@ -670,7 +680,7 @@ public:
     {
         player->TalkedToCreature(creature->GetEntry(), creature->GetGUID());
         player->PrepareGossipMenu(creature, 0);
-        player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, "I am ready to fight!", GOSSIP_SENDER_MAIN, 90909090);
+        player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, 33430, GOSSIP_SENDER_MAIN, 90909090);
         player->SendPreparedGossip(creature);
         return true;
     }
@@ -704,8 +714,8 @@ public:
 #define JERAN_DEFAULT_TEXTID 14453
 #define JERAN_QUEST_TEXTID 14431
 #define JERAN_RP_TEXTID 14434
-#define GOSSIP_HELLO_JERAN_1 "Montrez-moi comment m'entraA�ner sur une cible de mA?lA�e."
-#define GOSSIP_HELLO_JERAN_2 "Parlez-moi de la dA�fense et du coup de lance."
+#define GOSSIP_HELLO_JERAN_1 33964 // Show me how to train with a Melee Target.
+#define GOSSIP_HELLO_JERAN_2 34090 // Tell me more about Defend and Thrust.
 #define SPELL_CREDIT_JERAN 64113
 
 class npc_jeran_lockwood : public CreatureScript
@@ -717,8 +727,8 @@ public:
     {
         if((pPlayer->GetQuestStatus(13828) == QUEST_STATUS_INCOMPLETE) || (pPlayer->GetQuestStatus(13829) == QUEST_STATUS_INCOMPLETE))
         {
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
         pPlayer->SEND_GOSSIP_MENU(JERAN_QUEST_TEXTID, pCreature->GetGUID());
         }
         else
@@ -737,7 +747,7 @@ public:
                 pPlayer->CLOSE_GOSSIP_MENU();
                 break;
             case GOSSIP_ACTION_INFO_DEF+2:
-                pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+                pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_JERAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
                 pPlayer->SEND_GOSSIP_MENU(JERAN_RP_TEXTID, pCreature->GetGUID());
                 break;
         }
@@ -752,8 +762,8 @@ public:
 #define RUGAN_DEFAULT_TEXTID 14453
 #define RUGAN_QUEST_TEXTID 14436
 #define RUGAN_RP_TEXTID 14437
-#define GOSSIP_HELLO_RUGAN_1 "Montrez-moi comment m'entraA�ner sur une cible de charge."
-#define GOSSIP_HELLO_RUGAN_2 "Parlez-moi de la charge"
+#define GOSSIP_HELLO_RUGAN_1 33976 // Show me how to train with a Charge Target.
+#define GOSSIP_HELLO_RUGAN_2 34092 // Tell me more about the Charge.
 #define SPELL_CREDIT_RUGAN 64114
 
 class npc_rugan_steelbelly : public CreatureScript
@@ -765,8 +775,8 @@ public:
     {
         if((pPlayer->GetQuestStatus(13837) == QUEST_STATUS_INCOMPLETE) || (pPlayer->GetQuestStatus(13839) == QUEST_STATUS_INCOMPLETE))
         {
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
         pPlayer->SEND_GOSSIP_MENU(RUGAN_QUEST_TEXTID, pCreature->GetGUID());
         }
         else
@@ -785,7 +795,7 @@ public:
                 pPlayer->CLOSE_GOSSIP_MENU();
                 break;
             case GOSSIP_ACTION_INFO_DEF+2:
-                pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+                pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_RUGAN_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
                 pPlayer->SEND_GOSSIP_MENU(RUGAN_RP_TEXTID, pCreature->GetGUID());
                 break;
         }
@@ -800,8 +810,8 @@ public:
 #define VALIS_DEFAULT_TEXTID 14453
 #define VALIS_QUEST_TEXTID 14438
 #define VALIS_RP_TEXTID 14439
-#define GOSSIP_HELLO_VALIS_1 "Montrez-moi comment m'entraA�ner sur une cible A distance."
-#define GOSSIP_HELLO_VALIS_2 "Expliquez-moi comment utiliser le brise-bouclier."
+#define GOSSIP_HELLO_VALIS_1 33980 // Show me how to train with a Ranged Target.
+#define GOSSIP_HELLO_VALIS_2 34091 // Tell me more about using the Shield-Breaker.
 #define SPELL_CREDIT_VALIS 64115
 class npc_valis_windchaser : public CreatureScript
 {
@@ -814,8 +824,8 @@ public:
         if((pPlayer->GetQuestStatus(13835) == QUEST_STATUS_INCOMPLETE) || 
             (pPlayer->GetQuestStatus(13838) == QUEST_STATUS_INCOMPLETE))
         {
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-            pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+            pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
         pPlayer->SEND_GOSSIP_MENU(VALIS_QUEST_TEXTID, pCreature->GetGUID());
         }
         //Otherwise the default text
@@ -834,7 +844,7 @@ public:
             break;
             case GOSSIP_ACTION_INFO_DEF+2:
                 //Raconte un blabla
-                pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+                pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_HELLO_VALIS_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
             pPlayer->SEND_GOSSIP_MENU(VALIS_RP_TEXTID, pCreature->GetGUID());
             break;
         }
@@ -865,8 +875,7 @@ enum eSquireDanny
     GOSSIP_TEXTID_SQUIRE_DANNY = 14407
 };
 
-#define GOSSIP_SQUIRE_ITEM_1 "I am ready to fight!"
-#define GOSSIP_SQUIRE_ITEM_2 "How do the Argent Crusader raiders fight?"
+#define GOSSIP_SQUIRE_ITEM_2 34377 // How do the Argent Crusade riders fight?
 
 class npc_squire_danny : public CreatureScript
 {
@@ -886,8 +895,8 @@ public:
         pPlayer->GetQuestStatus(QUEST_THE_VALIANT_S_CHALLENGE_8) == QUEST_STATUS_INCOMPLETE ||
         pPlayer->GetQuestStatus(QUEST_THE_VALIANT_S_CHALLENGE_9) == QUEST_STATUS_INCOMPLETE)
         {
-        pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_1, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
-        pPlayer->ADD_GOSSIP_ITEM(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
+        pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, 33430, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+1);
+        pPlayer->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, GOSSIP_SQUIRE_ITEM_2, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF+2);
         }
 
         pPlayer->SEND_GOSSIP_MENU(GOSSIP_TEXTID_SQUIRE_DANNY, pCreature->GetGUID());
@@ -1905,7 +1914,7 @@ class npc_tg_tirion_fordring : public CreatureScript
                 player->PrepareQuestMenu(creature->GetGUID());
 
             if ((player->GetQuestStatus(QUEST_TIRION_GAMBIT_A) == QUEST_STATUS_INCOMPLETE || player->GetQuestStatus(QUEST_TIRION_GAMBIT_H) == QUEST_STATUS_INCOMPLETE) && player->HasAura(SPELL_CULTIST_HOOD))
-                    player->ADD_GOSSIP_ITEM(GossipOptionNpc::None, "Tirion, I'am ready!", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+                    player->ADD_GOSSIP_ITEM_BT(GossipOptionNpc::None, 32933, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1); // I'm ready, Highlord.
 
             player->SEND_GOSSIP_MENU(player->GetGossipTextId(creature), creature->GetGUID());
             return true;

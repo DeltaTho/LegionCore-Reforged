@@ -19,16 +19,18 @@ Game.Build.Version = 26972
 #    Game.Patch
 #        Active Legion content tier. Each patch is its own tier: it drives the currencies, the
 #        item level caps, the Artifact Knowledge cap, and the quests and zones of each tier (see
-#        Game.Patch.ContentScripts). Raids do not depend on it: they open with the RAID OPENING
-#        section.
+#        Game.Patch.ContentScripts). A raid stays closed below its tier; above, the RAID OPENING
+#        section opens it difficulty by difficulty.
 #            1 - 7.0    The Emerald Nightmare
 #            2 - 7.1    Trial of Valor
 #            3 - 7.1.5  The Nighthold
 #            4 - 7.2    Tomb of Sargeras / Broken Shore
-#            5 - 7.3    Antorus / Argus  (all of 7.3.5)
-#        Default: 5
+#            5 - 7.2.5  Black Temple timewalking, Chromie's scenario
+#            6 - 7.3    Antorus / Argus
+#            7 - 7.3.5  Ulduar timewalking, Purified Titan Essence
+#        Default: 7
 
-Game.Patch = 5
+Game.Patch = 7
 
 #
 #    Game.Patch.ContentScripts
@@ -42,6 +44,15 @@ Game.Patch = 5
 #        Default: 1
 
 Game.Patch.ContentScripts = 1
+
+#
+#    AlliedRaces.Unlocked
+#        1 - every allied race is unlocked for every account at every tier, with no recruitment quest nor scenario.
+#            The Call for Allies is closed, and an allied race character starts with its race's mount and tabard.
+#        0 - as on retail: from the 7.3 tier on, each race is unlocked by its quest chain and recruitment achievement.
+#        Default: 0
+
+AlliedRaces.Unlocked = 0
 
 #
 #    Legionfall.ContributionsRequired
@@ -63,18 +74,25 @@ Legionfall.MageTower.AlwaysBuilt = 0
 
 #
 #    Timewalking.Enable
-#        Timewalking weeks (The Burning Crusade, Wrath of the Lich King, Cataclysm and Mists of
-#        Pandaria dungeons). 0 keeps their events from starting: queues, Archmage Timear's weekly
-#        quests and vendors.
+#        Timewalking weeks (The Burning Crusade, Wrath of the Lich King, Cataclysm and, from 7.1.5
+#        on, Mists of Pandaria dungeons). 0 keeps their events from starting: queues, Archmage
+#        Timear's weekly quests and vendors.
 #        Default: 1
 #
 #    Timewalking.Interval
 #        One Timewalking week every N weeks, the expansions taking turns in release order. A week
 #        starts at the weekly reset (WeeklyReset.Day / .Hour).
-#        Default: 1 (every week)
+#        Default: 3 (about the retail rhythm)
+#
+#    Timewalking.Raids.Enable
+#        Timewalking raids, as on retail 7.3.5: the Black Temple during The Burning Crusade week and Ulduar during the Wrath of the Lich King week, the Black Temple from 7.2.5, Ulduar from 7.3.5 (Game.Patch).
+#        Only entered through Vormu (Shattrath, Dalaran of Northrend): the leader of a premade group of 10 to 30 players signs it up.
+#        Needs Timewalking.Enable.
+#        Default: 1
 
 Timewalking.Enable = 1
-Timewalking.Interval = 1
+Timewalking.Interval = 3
+Timewalking.Raids.Enable = 1
 
 #
 #    Custom.GnomereganRun.Months / Custom.GnomereganRun.Days
@@ -85,47 +103,6 @@ Timewalking.Interval = 1
 
 Custom.GnomereganRun.Months = 12
 Custom.GnomereganRun.Days = 1
-
-#
-#    Custom.ItemLevel.Catchup.Enable
-#        Item level catch-up.
-#            0 - Loot uses the original item levels of the content tier set by Game.Patch
-#                (ItemLevel.* values below). A normal dungeon can no longer outclass the
-#                first raid.
-#            1 - Loot uses the 7.3.5 values frozen in the client DB2 files, that is the
-#                catch-up raises Blizzard applied at the end of the expansion.
-#        Default: 0
-
-Custom.ItemLevel.Catchup.Enable = 0
-
-#
-#    Custom.ItemLevel.DungeonTier
-#        Content tier whose dungeon item levels the client is shown, and hands out.
-#        Blizzard raised dungeon rewards over the expansion to keep them a catch-up path:
-#        805/825/840 for normal, heroic and mythic at launch, against 845/865/885 by 7.3.
-#        The client reads those numbers from ItemLevelSelector, so on a realm running an
-#        earlier tier the Adventure Guide promises rewards that never come.
-#        This is deliberately its own setting, NOT tied to Game.Patch: a realm can open 7.3
-#        content while still handing out launch rewards.
-#              0   leave the client data alone (7.3 values, 845/865/885)
-#              1   7.0    805 / 825 / 840
-#              2   7.1    same as 7.0
-#              3   7.1.5  same as 7.0
-#              4   7.2    805 / 825 / 845: the mythic takes one step, then stays
-#              5   7.3    same as 7.2
-#        Raids are untouched: their values are per tier and were never inflated. Karazhan
-#        keeps its own levels (850/855/870).
-#        Default: 0 - leave the client data alone
-
-Custom.ItemLevel.DungeonTier = 0
-
-#
-#    Custom.LegionInvasions.Enable
-#        Legion Assaults on the Broken Isles (7.2 content).
-#        Independent from Game.Patch: turn the event on or off whenever you want.
-#        Default: 0
-
-Custom.LegionInvasions.Enable = 0
 
 #
 #    Custom.DemonInvasionPrepatch.Enable
@@ -182,70 +159,6 @@ Custom.SilithusWound.Default = 1
 Artifact.Knowledge.BookLoot.Raids = 31
 
 #
-#    ItemLevel.Dungeon.Normal / Heroic / Mythic
-#    ItemLevel.MythicPlus.Base
-#        Item level of Legion dungeon loot: 805 / 825 / 840 up to 7.1.5, then the mythic takes
-#        one step to 845 with 7.2 and stays there. Dungeons stay a permanent entry ramp, only
-#        raids move gear from one tier to the next.
-#        Mythic+ base (+2 and +3 = base + 5, chest + 10): 840 at every tier, so a +2 gives 845,
-#        at least a mythic 0.
-#
-#        Raid loot item level is not configurable: Blizzard never raised the item level of an
-#        existing raid, so each raid keeps its values for good. They are set per map in
-#        LootMgr.cpp and listed below, under ItemLevel.MythicPlus.Cap.
-
-#ItemLevel.Dungeon.Normal = 805
-#ItemLevel.Dungeon.Heroic = 825
-#ItemLevel.Dungeon.Mythic = 840
-#ItemLevel.MythicPlus.Base = 840
-
-#
-#    ItemLevel.MythicPlus.Cap
-#        Item level cap of Mythic+ end-of-run loot. Everything else follows from it:
-#          - the weekly chest is capped 5 points higher;
-#          - the loot key (Challenge.LevelMax) is the one reaching this cap. As on retail, keys
-#            can go higher (Challenge.LevelLimit): harder, for no better loot.
-#
-#        Leave it commented out: the value follows Game.Patch and Mythic+ opens with the tier, as
-#        soon as the raid is out, without waiting for its difficulties. End-of-run loot stays
-#        five below the heroic raid of the tier, the weekly chest reaches it, and the mythic raid
-#        always keeps the lead.
-#
-#          Tier    Raid                    End of run   Chest   Loot key
-#          7.0     Emerald Nightmare       860          865     +8
-#          7.1     Trial of Valor          870          875     +11
-#          7.1.5   The Nighthold           885          890     +14
-#          7.2     Tomb of Sargeras        910          915     +19
-#          7.3     Antorus                 940          945     +25
-#
-#        Optional brake: a lower value holds Mythic+ back (chest and max key included), for
-#        instance to keep it at the previous tier during the first weeks of a raid. Loot key
-#        obtained: 840 -> +1, 860 -> +8, 870 -> +11, 885 -> +14, 910 -> +19.
-#
-#        Raid item levels, for reference:
-#          Raid                        Patch    LFR   Normal   Heroic   Mythic
-#          The Emerald Nightmare       7.0      835    850      865      880
-#          Trial of Valor              7.1      845    860      875      890
-#          The Nighthold               7.1.5    860    875      890      905
-#          Tomb of Sargeras            7.2      885    900      915      930
-#          Antorus, the Burning Throne 7.3      915    930      945      960
-#        The last boss gives more: +5 for Helya and Gul'dan, +10 for Kil'jaeden and Argus.
-#        The first three bosses of The Nighthold give 5 less than the others.
-
-#ItemLevel.MythicPlus.Cap = 860
-
-#
-#    ItemLevel.MythicPlus.WeeklyCap
-#        Weekly chest cap. Leave it commented out: it is ItemLevel.MythicPlus.Cap plus 5, so it
-#        follows the table above on its own. Set it only to depart from it.
-
-#ItemLevel.MythicPlus.WeeklyCap = 865
-
-#
-#    Challenge.LevelMax
-#        Loot key: loot no longer rises above it. Leave it unset: it follows
-#        ItemLevel.MythicPlus.Cap (the "Loot key" column above), from +8 in 7.0 to +25 in 7.3.
-#
 #    Challenge.LevelLimit
 #        Highest level a keystone can be upgraded to by a timed run. As on retail, keys can go
 #        above the loot key: creatures keep getting stronger, loot no longer rises, and the best
@@ -258,25 +171,6 @@ Artifact.Knowledge.BookLoot.Raids = 31
 #        same target should not land on the same number. This is on top of the weapon's own
 #        min/max damage, which only spreads weapon swings.
 #        Set to 0 to turn it off and make every hit deterministic again.
-#        Default: 5.
-#
-#    Challenge.BaseKeyScaling
-#        Creature health and damage increase, in percent compounded per key level, up to +15,
-#        counted as the original game did: a +N key is worth (1 + slope)^(N-1), so +2 is already
-#        8% harder than mythic 0. The original game rose by 8% at the Legion launch and by 10%
-#        from 7.2.5; the tables shipped with the client are the end-of-expansion ones. A realm
-#        reopening Legion from the start is therefore better served by the lower slope: 8% gives
-#        2.00x at +10 and 2.94x at +15 (the 7.0 values) where 10% gives 2.36x and 3.80x.
-#        Default: 8.
-#
-#    Challenge.HighKeyScaling
-#        The same, above +15. The original game stopped rewarding those keys, so its slope
-#        could run away without consequence; here they still drop loot, so they have to stay
-#        beatable.
-#        Worth knowing before changing it: between +15 and +25 a player gains fifty item levels
-#        at most (895 to 945), roughly 55% of power. At 5% the difficulty rises 63% over the same
-#        band, so a +25 is barely harder than a +15 once geared for it; 6% makes it 14% harder,
-#        7% 26%. With a base of 8%, a +25 is worth 4.78x at 5%, 5.26x at 6% and 6.34x at 8%.
 #        Default: 5.
 
 #
@@ -1517,6 +1411,14 @@ Rate.Drop.Item.Legendary        = 1
 Rate.Drop.Item.Artifact         = 1
 Rate.Drop.Item.Referenced       = 1
 Rate.Drop.Money                 = 1
+
+#
+#    Rate.WakeningEssence
+#        Wakening Essence gain multiplier (loot, quests, caches), applied to the amounts from before 7.3.5.
+#        Patch 7.3.5 multiplied them by 6: 6 gives the retail 7.3.5 amounts, 0 turns the gains off.
+#        Default: 1
+
+Rate.WakeningEssence            = 1
 
 #
 #    Rate.Drop.Item.ReferencedAmount
