@@ -1222,7 +1222,7 @@ class spell_burning_steppes_blackrock_cudgel : public SpellScript
                 player->KilledMonsterCredit(NPC_BLACKROCK_MINION_CREDIT);
 
         uint64 pct = uint64(std::max(GetEffectValue(), 0));
-        uint64 quarter = (uint64(target->GetMaxHealth(caster)) * pct + 99) / 100;   // of the health the hitter sees (scaled)
+        uint64 quarter = (uint64(target->GetMaxHealth()) * pct + 99) / 100;         // of the real health: DealDamage divides by the multiplier below
         double dealt = std::ceil(double(quarter) * double(target->GetHealthMultiplierForTarget(caster))) + 1.0; // +1: DealDamage truncates after its division
         uint32 damage = uint32(std::min<double>(dealt, double(std::numeric_limits<uint32>::max())));
 

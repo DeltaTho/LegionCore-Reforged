@@ -120,8 +120,8 @@ struct npc_burning_steppes_chiseled_golem : public ScriptedAI
         }
 
         // Unit::DealDamage kills when the damage, divided by the creature's health multiplier for that attacker, reaches its
-        // health as that attacker sees it (level scaling): the same test here
-        uint64 health = attacker ? me->GetHealth(attacker) : me->GetHealth();
+        // real health (level scaling): the same test here
+        uint64 health = me->GetHealth();
         float multiplier = attacker ? me->GetHealthMultiplierForTarget(attacker) : 1.0f;
         if (multiplier <= 0.0f)
             multiplier = 1.0f;
