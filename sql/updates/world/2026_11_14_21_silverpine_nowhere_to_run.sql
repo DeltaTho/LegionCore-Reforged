@@ -6,7 +6,7 @@
 -- and are seen with Detect: Quest Invis Zone 6 in the Deep Elem Mine from Cornered and Crushed! taken until Nowhere to Run is
 -- turned in (bounds ours). Their spots are MoP's (LoA's spawns, 3-12 yards from Legion's own Forteski); neither TDB has
 -- Forteski or the troopers. MoP's delete of the sniffed Bloodfang and bomb spawns is not needed: Legion has none.
-SET @CGUID := 146941000;
+SET @CGUID := 146941200;
 UPDATE `creature_template` SET `AIName` = '', `ScriptName` = 'npc_silverpine_master_forteski' WHERE `entry` = 45228;
 UPDATE `quest_template_addon` SET `SpecialFlags` = 2 WHERE `ID` = 27195;
 
