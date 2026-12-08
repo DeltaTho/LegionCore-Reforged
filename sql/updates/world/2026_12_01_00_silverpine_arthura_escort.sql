@@ -9,7 +9,7 @@
 -- (one escort per player; the C++ picks the entry by spell id, so this file needs the worldserver built with it). Like the
 -- escort Belmont, Arthura has no AIName and runs the core's AnyPetAI (follows, fights the player's attackers). The Great
 -- Escape (89225, C++) dismisses her when the flight's Arthura 45555 comes for the player.
--- The stationary Arthura at Emberstone (146942464, phase 275) stays, as the stationary Belmont 260433 does (MoP shows both
+-- The stationary Arthura at Emberstone (146976464, phase 275) stays, as the stationary Belmont 260433 does (MoP shows both
 -- there until A Man Named Godfrey is completed).
 DELETE FROM `spell_script_names` WHERE `spell_id` = 84941 AND `ScriptName` = 'spell_silverpine_summon_belmont_escort';
 INSERT INTO `spell_script_names` (`spell_id`, `ScriptName`) VALUES
