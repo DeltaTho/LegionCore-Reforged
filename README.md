@@ -1,66 +1,85 @@
-![LegionCore - Reforged](https://www.zupimages.net/up/26/09/uy23.png)
+# LegionCore-Reforged: old-world quest restoration
 
-# LegionCore - Reforged
+A fork of [Titans-Project/LegionCore-Reforged](https://github.com/Titans-Project/LegionCore-Reforged), a World of
+Warcraft: Legion (7.3.5, build 26972) server core. Building, installing and running are the same as upstream: see the
+upstream README.
 
-## ❤️ Project Philosophy
+## The goal of this fork
 
-This project is first and foremost a **preservation effort**. Legion 7.3.5 has disappeared from official servers, replaced by newer interpretations. 
-Our ambition is straightforward : **bring this expansion back to life, keep it playable as it was on day one, and fix the design flaws left behind.**
+The end goal is a Legion core that gives a similar experience to
+[AzerothCore with Playerbots](https://github.com/mod-playerbots/azerothcore-wotlk) and
+[mod-individual-progression](https://github.com/ZhengPeiRu21/mod-individual-progression): a world one player, or a few
+friends, can level through from the first quest to the last, zone by zone and expansion by expansion, with every quest
+working the way it did on retail.
 
-We aren't trying to reinvent Legion — we are refining it.
+That needs the levelling zones to work first, and that is what this fork does today. The quests are fixed in our
+[Mists of Pandaria 5.4.8 core](https://github.com/DeltaTho/Legends-of-Azeroth-Pandaria-5.4.8) first, ported forward to
+7.3.5 here, and then polished and tested on this core. Each port is checked against the 7.3.5 client data and the
+rows Legion already has: where Legion's own version is as good or better it is kept, and faults that only exist on
+Legion are fixed here.
 
-## 🔧 Key Differences & Enhancements
+## For upstream developers
 
-Rather than a static copy baked with late-patch shortcuts, we implemented a **progressive gameplay experience**:
+Everything here is offered to LegionCore-Reforged. Take the whole branch, a zone, or single commits.
 
-* **Progressive Progression (7.0 ➔ 7.3) :** Removal of late-game catch-up mechanisms *(exponential Artifact Power scaling, ilvl inflation, skipped content, etc.)* that ruined the sense of progression and shortened the adventure.
-* **Complete System Scripting & Immersion :** Scripting missing or non-functional mechanics, polishing small visual and world details to enhance immersion, and ensuring all content is playable as close to retail accuracy as possible.
-* **Rebalancing & Fixes :** Fine-tuning classes, and frustrating progression systems that Blizzard didn't have the time to address back then.
-* **Quality of Life (QoL) :** Subtle ergonomic improvements and minor enrichments designed strictly within the original spirit of Legion.
+- One fix per commit. The message says what the player sees now, what the cause was and where the data comes from
+  (sniffed databases, 7.3.5 DB2, quest comments of the time), and what is our own choice where no source exists.
+- `Ported-From:` names the 5.4.8 commit a fix came from. `Legion-only` marks a fix that has no 5.4.8 counterpart.
+- Database changes are files under `sql/updates/`, named by date and zone. Scripts are under `src/server/scripts/`.
+- Upstream's commits are unchanged, so the branch merges with upstream `main`. It is only ever added to, never
+  rewritten.
+- "Not tested in game" in a message means what it says: the change was dry-run against the database or compiled, and
+  the play test is still to come. The table below shows which zones have had theirs.
 
----
+## Zones
 
-#### Table of Contents
-* [Introduction](#introduction)
-* [Requirements](#requirements)
-* [Install](#install)
-* [Client](#client)
-* [Data Files](#data-files)
-* [Thank you](#thank-you)
+Every zone we have worked on, on either core. Zones not listed have not been looked at yet.
 
-#### Introduction
-LegionCore is a **MMORPG** framework for WOW Legion *(Build 26972)*. This core is based off of the UWOW core leak of 2020. Which was derived from an old version of [TrinityCore](https://github.com/TrinityCore/TrinityCore).
+- **Needs Port**: fixed on the 5.4.8 core, not brought to this core yet.
+- **Ported**: on this branch, not yet play-tested from start to finish on this core.
+- **Tested**: ported and play-tested on this core.
 
-# Requirements
- 
-[Windows specific](https://www.trinitycore.info/en/install/requirements/windows)
-  
-[Linux specific](https://www.trinitycore.info/en/install/requirements/linux)
+"(partial)" means single chains or fixes, not a pass over the whole zone.
 
-[Mac specific](https://www.trinitycore.info/en/install/requirements/macos)
+| Zone | Levels | Factions | Status |
+|---|---|---|---|
+| Deathknell | 1-5 | Horde (partial) | Ported |
+| Tirisfal Glades | 1-10 | Horde (partial) | Ported |
+| Valley of Trials | 1-5 | Horde | Ported |
+| Echo Isles | 1-5 | Horde | Ported |
+| Durotar | 1-10 | Horde | Ported |
+| Camp Narache | 1-5 | Horde | Ported |
+| Mulgore | 1-10 | Horde | Ported |
+| Kezan | 1-5 | Horde | Ported |
+| The Lost Isles | 1-12 | Horde | Ported |
+| Gilneas City | 1-5 | Alliance (partial) | Ported |
+| Gilneas | 1-12 | Alliance (partial) | Ported |
+| Silverpine Forest | 10-20 | Horde (partial) | Ported |
+| Ruins of Gilneas | 10-20 | Horde (partial) | Ported |
+| Northern Barrens | 10-20 | Horde | Ported |
+| Azshara | 10-20 | Horde | Needs Port |
+| Hillsbrad Foothills | 20-25 | Horde, Alliance (partial) | Ported |
+| Ashenvale | 20-25 | Horde | Needs Port |
+| Arathi Highlands | 25-30 | Horde, Alliance | Ported |
+| Northern Stranglethorn | 25-30 | Horde, Alliance | Needs Port |
+| Stonetalon Mountains | 25-30 | Horde | Needs Port |
+| The Cape of Stranglethorn | 30-35 | Horde, Alliance | Needs Port |
+| The Hinterlands | 30-35 | Horde, Alliance (partial) | Ported |
+| Western Plaguelands | 35-40 | Horde, Alliance | Ported |
+| Eastern Plaguelands | 40-45 | Horde, Alliance | Ported |
+| Badlands | 44-48 | Horde, Alliance | Ported |
+| Searing Gorge | 47-51 | Horde, Alliance | Ported |
+| Burning Steppes | 49-52 | Horde, Alliance | Ported |
+| Swamp of Sorrows | 52-54 | Horde, Alliance | Ported |
+| Blasted Lands | 54-60 | Horde, Alliance | Needs Port |
 
-# Install
-Most of the install steps are the same as the TrinityCore ones [here](https://www.trinitycore.info/en/install/Core-Installation).
+## Other changes
 
-# Client
-[Legion 7.3.5 (Build 26972)](https://www.dragonwar.fr/download/Legion7.3.5.zip.torrent)
+- Core and spell fixes found while porting (quest credit, phasing, vehicles, SmartAI actions that behaved differently
+  from 5.4.8).
+- A module loader: see [modules/README.md](modules/README.md).
 
-# Data Files
-This core has been updated with tools to generate all required data files.
+## Credits and license
 
-Run the tools in the following order, using client build 26972:
-
-1. `mapextractor`
-2. `vmap4extractor`
-3. `vmap4assembler`
-4. `mmaps_generator`
-
-The generated folders `dbc`, `maps`, `vmaps`, `mmaps`, `cameras` and `gt` are all required.
-
-### Thank you
-- [TrinityCore Authors](https://github.com/TrinityCore/TrinityCore/blob/master/AUTHORS)
-- [LegionCore Contributors](https://github.com/Titans-Project/LegionCore-Reforged/graphs/contributors)
- 
-> **License: GPL 3.0** read [COPYING](https://github.com/Titans-Project/LegionCore-Reforged/blob/main/LICENSE).
-
-*Any commercial use of this code or the operation of a paid public server is strictly prohibited by the terms of use of the game's original license and by the ethical standards of this preservation project.*
+All credit for the core goes to the LegionCore-Reforged team, the LegionCore contributors before them and the
+TrinityCore authors. This fork is under the same license as upstream: see [LICENSE](LICENSE).
