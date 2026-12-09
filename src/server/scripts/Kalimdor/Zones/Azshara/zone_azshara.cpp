@@ -5803,6 +5803,34 @@ class spell_azshara_cancel_player_vehicle_aura : public SpellScript
 
 // --- end S-B5 ---
 
+// --- S-B6: 14388 Azsharite Experiment Number Two ---
+
+// 68710 - Shrunkified (Azsharite Experiment Number Two 14388, cast by Assistant Greely's gossip)
+// A Rocketway Rat 36437 can be ridden only by a shrunk player (conditions 18/36437/68726, aura 68710 effect 0). The
+// click flag is sent per player (Unit::BuildValuesUpdate hides UNIT_NPC_FLAG_SPELLCLICK when Player::canSeeSpellClickOn
+// fails) and nothing re-sends it when an aura lands or fades: rats already in sight would stay unclickable after the
+// shrink and clickable after it ends. Player::UpdateForQuestWorldObjects re-sends the flags of creatures whose click
+// conditions name a quest (the rats' do), so it is called when the shrink lands and when it ends.
+class spell_azshara_shrunkified : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_shrunkified);
+
+    void Refresh(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            if (player->IsInWorld())
+                player->UpdateForQuestWorldObjects();
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_azshara_shrunkified::Refresh, EFFECT_0, SPELL_AURA_MOD_SCALE, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_shrunkified::Refresh, EFFECT_0, SPELL_AURA_MOD_SCALE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// --- end S-B6 ---
+
 // --- S-C1e: 14487 Still Beating Heart, 24449 Shore Leave ---
 
 #include "PassiveAI.h"
@@ -11444,6 +11472,8 @@ void AddSC_azshara()
     RegisterSpellScript(spell_azshara_cue_from_player_to_raptors);
     RegisterSpellScript(spell_azshara_cancel_player_vehicle_aura);
     // --- end S-B5 ---
+    // --- S-B6: 14388 Azsharite Experiment Number Two ---
+    RegisterAuraScript(spell_azshara_shrunkified);
     // --- S-C1e: 14487 Still Beating Heart, 24449 Shore Leave ---
     RegisterAuraScript(spell_azshara_heart_of_arkkoroc);
     RegisterCreatureAI(npc_azshara_heart_of_arkkoroc);
