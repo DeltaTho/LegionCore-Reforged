@@ -1499,15 +1499,15 @@ bool GameObject::ActivateToQuest(Player* target) const
     return false;
 }
 
-void GameObject::TriggeringLinkedGameObject(uint32 trapEntry, Unit* target)
+LinkedTrapResult GameObject::TriggeringLinkedGameObject(uint32 trapEntry, Unit* target)
 {
     GameObjectTemplate const* trapInfo = sObjectMgr->GetGameObjectTemplate(trapEntry);
     if (!trapInfo || trapInfo->type != GAMEOBJECT_TYPE_TRAP)
-        return;
+        return LinkedTrapResult::None;
 
     SpellInfo const* trapSpell = sSpellMgr->GetSpellInfo(trapInfo->trap.spell);
     if (!trapSpell)                                          // checked at load already
-        return;
+        return LinkedTrapResult::None;
 
     // The linked trap stands on this object, so it is looked for around the object and not around its user. With the
     // user as centre a trap whose spell has self range (0 yd) was found only by a user standing on the trap. The spell's
@@ -1544,7 +1544,55 @@ void GameObject::TriggeringLinkedGameObject(uint32 trapEntry, Unit* target)
 
     // found correct GO
     if (trapGO)
+    {
         trapGO->CastSpell(target, trapInfo->trap.spell);
+        return LinkedTrapResult::Cast;
+    }
+
+    // None usable: tell a trap object that is there but despawned or phased away (a charges-1 proximity trap that
+    // fired as the user approached waits for its respawn) from no trap object at all. Only the latter lets a chest
+    // cast the trap's spell itself (CastLinkedTrapSpell), so a trap that already went off does not fire twice.
+    GameObject* anyTrap = nullptr;
+    {
+        CellCoord p(Trinity::ComputeCellCoord(GetPositionX(), GetPositionY()));
+        Cell cell(p);
+        auto any_check = [this, trapEntry, range](GameObject* go)
+        {
+            return go->GetEntry() == trapEntry && GetExactDist(go) <= range;
+        };
+        Trinity::GameObjectLastSearcher<decltype(any_check)> checker(this, anyTrap, any_check);
+        cell.Visit(p, makeGridVisitor(checker), *GetMap(), *this, range);
+    }
+
+    return anyTrap ? LinkedTrapResult::NotUsable : LinkedTrapResult::None;
+}
+
+// A chest's linked trap object is created next to it only when a spell summons the chest. Next to a chest from the
+// gameobject table, a pool or a script stands no trap object, TriggeringLinkedGameObject finds nothing and the trap the
+// template names (chest.linkedTrap) never went off: Living Ire Thyme gave no Living Ire, Brightly Colored Eggs never
+// summoned their Noblegarden Bunny Controller. TrinityCore spawns the linked trap with every object
+// (GameObject::Create, SetLinkedTrap) and casts through it on open. Spell::SendLoot calls this for such a chest once the
+// open has made its loot and only when no trap object of the entry stands near it at all (LinkedTrapResult::None; a
+// trap that is there but despawned after firing on approach keeps the chest silent): the chest casts the trap's spell
+// itself, through the same GameObject::CastSpell a trap object uses (world trigger of faction 14, opener as original
+// caster when there is no owner).
+//  - Chests only. Goobers and spell focuses keep the search alone.
+//  - Not for a chest with a ScriptName or an AIName: those were written while the trap was silent and may do its work
+//    themselves, so both would fire. A trapped chest that later gets a script loses this cast.
+//  - Not for personal-loot chests (each player opens his own copy; their state does not tell a first open).
+void GameObject::CastLinkedTrapSpell(Unit* target)
+{
+    if (!target || GetGoType() != GAMEOBJECT_TYPE_CHEST || IsPersonal())
+        return;
+
+    if (GetScriptId() || !GetGOInfo()->AIName.empty())
+        return;
+
+    GameObjectTemplate const* trapInfo = sObjectMgr->GetGameObjectTemplate(GetGOInfo()->chest.linkedTrap);
+    if (!trapInfo || trapInfo->type != GAMEOBJECT_TYPE_TRAP || !trapInfo->trap.spell)
+        return;
+
+    CastSpell(target, trapInfo->trap.spell);                 // returns when the spell does not exist
 }
 
 GameObject* GameObject::LookupFishingHoleAround(float range)

@@ -93,6 +93,14 @@ class GameObjectModel;
 // 5 sec for bobber catch
 #define FISHING_BOBBER_READY_TIME 5
 
+// What TriggeringLinkedGameObject found around an object for its linked trap
+enum class LinkedTrapResult : uint8
+{
+    Cast,       // a spawned trap object in the user's phase cast its spell
+    NotUsable,  // a trap object stands there but is despawned (a charges-1 trap that fired on approach) or phased away
+    None        // no trap object of that entry within range: only spell-summoned objects get one
+};
+
 class TC_GAME_API GameObject : public WorldObject, public GridObject<GameObject>, public MapObject
 {
     public:
@@ -218,7 +226,8 @@ class TC_GAME_API GameObject : public WorldObject, public GridObject<GameObject>
                                                             // 0 = use `gameobject`.`spawntimesecs`
         void ResetDoorOrButton();
 
-        void TriggeringLinkedGameObject(uint32 trapEntry, Unit* target);
+        LinkedTrapResult TriggeringLinkedGameObject(uint32 trapEntry, Unit* target);
+        void CastLinkedTrapSpell(Unit* target);
 
         bool IsAlwaysVisibleFor(WorldObject const* seer) const override;
         bool IsInvisibleDueToDespawn() const override;
