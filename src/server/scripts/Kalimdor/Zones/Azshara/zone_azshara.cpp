@@ -3634,6 +3634,381 @@ private:
     bool _burst;
 };
 
+// 24479 The Trial of Shadow
+
+enum XylemTrialsShadow
+{
+    SPELL_UNDER_THE_LOOMING_SHADOW      = 69863,
+    SPELL_SOUL_CONSUMPTION              = 68242,
+    SPELL_SUMMON_WEEPING_SOUL_MISSILE   = 69881,
+    NPC_WEEPING_SOUL                    = 35913,
+    NPC_SHADOW_PORTAL_BUNNY             = 36345,
+    GO_SHADOW_RUNE                      = 195661,
+    MAX_WEEPING_SOULS_PER_PLAYER        = 12,
+    WEEPING_SOUL_SLOW_TICKS             = 5,
+    SHADOW_FLIGHT_MAX                   = 6000,
+    POINT_WEEPING_SOUL_PORTAL           = 1
+};
+
+static uint32 CountWeepingSoulsOf(Unit* summoner)
+{
+    std::list<Creature*> souls;
+    summoner->GetCreatureListWithEntryInGrid(souls, NPC_WEEPING_SOUL, 120.0f);
+
+    uint32 count = 0;
+    for (Creature* soul : souls)
+        if (soul->IsAlive())
+            if (TempSummon* summon = soul->ToTempSummon())
+                if (summon->GetSummonerGUID() == summoner->GetGUID())
+                    ++count;
+
+    return count;
+}
+
+// The shadows of each player that are on their way to a portal (the time each left). A shadow flies for up to 4 s and counts
+// toward the cap of souls from the moment it leaves.
+// Legion: the map object updater runs distant parts of map 1 in parallel, so the table is locked and only touched here
+static std::mutex shadowsInFlightLock;
+static std::map<ObjectGuid, std::vector<uint32>> shadowsInFlight;
+
+static std::vector<uint32>& ShadowFlightsLocked(ObjectGuid playerGUID)
+{
+    std::vector<uint32>& flights = shadowsInFlight[playerGUID];
+    uint32 now = getMSTime();
+    flights.erase(std::remove_if(flights.begin(), flights.end(), [now](uint32 left) { return getMSTimeDiff(left, now) > SHADOW_FLIGHT_MAX; }), flights.end());
+    return flights;
+}
+
+static uint32 CountShadowsInFlight(ObjectGuid playerGUID)
+{
+    std::lock_guard<std::mutex> guard(shadowsInFlightLock);
+    std::vector<uint32>& flights = ShadowFlightsLocked(playerGUID);
+    uint32 count = flights.size();
+    if (!count)
+        shadowsInFlight.erase(playerGUID);
+    return count;
+}
+
+static void ShadowLeft(ObjectGuid playerGUID)
+{
+    std::lock_guard<std::mutex> guard(shadowsInFlightLock);
+    ShadowFlightsLocked(playerGUID).push_back(getMSTime());
+}
+
+static void ShadowArrived(ObjectGuid playerGUID)
+{
+    std::lock_guard<std::mutex> guard(shadowsInFlightLock);
+    std::vector<uint32>& flights = ShadowFlightsLocked(playerGUID);
+    if (!flights.empty())
+        flights.erase(flights.begin());
+    if (flights.empty())
+        shadowsInFlight.erase(playerGUID);
+}
+
+// "Shadows from under you will periodically break free, traveling to a nearby portal": 69881 is a missile (speed 20) whose
+// arrival summons a Weeping Soul (68233, 60 s) with the player as its summoner. Its destination is "the caster of the channel"
+// and there is no channel: a random Shadow Portal Bunny within 80 yd is given instead. Ours: no more than twelve souls of one
+// player at a time.
+// Legion: TARGET_DEST_CHANNEL_CASTER takes the unit target as the destination (Spell::SelectImplicitDestDestTargets), so the
+// shadow is cast at the portal's position, with no unit target; the checks of MoP's 69881 SpellScript are made here
+static void LaunchShadow(Player* player)
+{
+    if (!player->IsInWorld() || !player->IsAlive() || player->HasAura(SPELL_SHADOW_PUZZLE_CREDIT))
+        return;
+
+    if (CountWeepingSoulsOf(player) + CountShadowsInFlight(player->GetGUID()) >= MAX_WEEPING_SOULS_PER_PLAYER)
+        return;
+
+    std::list<Creature*> found;
+    player->GetCreatureListWithEntryInGrid(found, NPC_SHADOW_PORTAL_BUNNY, 80.0f);
+
+    std::vector<Creature*> portals;
+    for (Creature* portal : found)
+        if (portal->IsAlive())
+            portals.push_back(portal);
+
+    if (portals.empty())
+        return;
+
+    Creature* portal = portals[urand(0, portals.size() - 1)];
+    ShadowLeft(player->GetGUID());
+    player->CastSpell(portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ(), SPELL_SUMMON_WEEPING_SOUL_MISSILE, true);
+}
+
+// 69863 - Under the Looming Shadow
+// The trial's own aura, from the altar "Touch to Begin": every 4 s a shadow leaves the player (69881). When it lands the Image
+// explains the trial (broadcast texts 50210-50214), once to each player.
+// "Two or three souls up at first", "before they start spawning faster", 14 to 20 gathered at once by a mounted level 85: the
+// first five shadows leave one every 4 s, as the aura ticks; after that a second one leaves between two ticks, one every 2 s.
+// The numbers are ours (five slow ones, then double, twelve souls at most).
+// The tick's shadow is cast from here, not by the aura: the core ends a periodic aura whose own triggered spell is refused
+// (Legion too: Spell::prepare, Spell.cpp:3943-3946), so the first tick that met the twelve souls would take the trial away for
+// good. A refused shadow now only waits for the next tick: the trial runs until the credit (68651) or until the player has
+// left the platform (ours: the area), has died or has logged out.
+// Legion: the aura is saved with the character (infinite, no spell_area row); one loaded at login is taken off, so a relog
+// ends the trial as on MoP (the souls are gone with their player) and the altar starts it again
+class spell_azshara_under_the_looming_shadow : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_under_the_looming_shadow);
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player)
+            return;
+
+        if (!player->IsInWorld() || (player->GetSession() && player->GetSession()->PlayerLoading()))
+        {
+            player->AddDelayedEvent(100, [player]()
+            {
+                player->RemoveAurasDueToSpell(SPELL_UNDER_THE_LOOMING_SHADOW);
+            });
+            return;
+        }
+
+        if (IsFirstTrialInstruction(player, SPELL_UNDER_THE_LOOMING_SHADOW))
+            WhisperTrialInstructions(player, NPC_IMAGE_OF_XYLEM_SHADOW, 1, 5, AREA_TRIAL_OF_SHADOW);
+    }
+
+    void HandlePeriodic(AuraEffect const* aurEff)
+    {
+        PreventDefaultAction();
+
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld())
+            return;
+
+        if (player->GetAreaId() != AREA_TRIAL_OF_SHADOW)
+        {
+            Remove();
+            return;
+        }
+
+        LaunchShadow(player);
+
+        if (aurEff->GetTickNumber() <= WEEPING_SOUL_SLOW_TICKS)
+            return;
+
+        player->AddDelayedEvent(aurEff->GetPeriod() / 2, [player]()
+        {
+            if (player->IsInWorld() && player->HasAura(SPELL_UNDER_THE_LOOMING_SHADOW) && player->GetAreaId() == AREA_TRIAL_OF_SHADOW)
+                LaunchShadow(player);
+        });
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_azshara_under_the_looming_shadow::HandleApply, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_azshara_under_the_looming_shadow::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+};
+
+// 35913 - Weeping Soul
+// Appears at a shadow portal and goes straight for the player whose shadow it was, and for nobody else. On a Shadow Rune that is
+// up it sets the rune off (68242): the rune consumes it, its player gains a stack of Shadow Bait, and the rune is gone for a few
+// seconds. It leaves when its player is dead, gone from the platform or done (68651).
+// Sourced: "lure them into the rune traps", a stack per trapped soul, runes that take a few seconds to return, killing a soul
+// by hand gives nothing (broadcast texts 50210-50214, Wowhead 24479 2010-07-08, 2010-11-27). Ours: the 2 yd, and a soul that
+// lost its player by more than 100 yd goes.
+// "Take off and they break off combat and return to their entrance; land and they go on" (Wowhead 24479 2011-01-05,
+// 2012-09-15): while its player flies the soul lets go of him and walks back to the portal it came from.
+// Legion: the summoner is kept from the summon itself as well (IsSummonedBy runs only while the summoner exists)
+struct npc_azshara_weeping_soul : public ScriptedAI
+{
+    npc_azshara_weeping_soul(Creature* creature) : ScriptedAI(creature), _checkTimer(250), _brokenOff(false), _arrived(false) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _summonerGUID = summoner->GetGUID();
+        Arrive();
+
+        me->SetReactState(REACT_AGGRESSIVE);
+        ScriptedAI::AttackStart(summoner);
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!_brokenOff && who && who->GetGUID() == _summonerGUID)
+            ScriptedAI::AttackStart(who);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(3 * IN_MILLISECONDS);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!me->IsAlive())
+            return;
+
+        if (_checkTimer <= diff)
+        {
+            _checkTimer = 250;
+
+            if (_summonerGUID.IsEmpty())
+                if (TempSummon* summon = me->ToTempSummon())
+                    _summonerGUID = summon->GetSummonerGUID();
+            Arrive();
+
+            Player* summoner = ObjectAccessor::GetPlayer(*me, _summonerGUID);
+            if (!summoner || !summoner->IsAlive() || summoner->GetAreaId() != AREA_TRIAL_OF_SHADOW
+                || summoner->HasAura(SPELL_SHADOW_PUZZLE_CREDIT) || !me->IsWithinDistInMap(summoner, 100.0f))
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            if (summoner->IsFlying())
+            {
+                if (!_brokenOff)
+                {
+                    _brokenOff = true;
+                    me->AttackStop();
+                    me->CombatStop(true);
+                    me->GetMotionMaster()->MovePoint(POINT_WEEPING_SOUL_PORTAL, me->GetHomePosition());
+                }
+
+                return;
+            }
+
+            _brokenOff = false;
+
+            if (GameObject* rune = me->FindNearestGameObject(GO_SHADOW_RUNE, 2.0f))
+            {
+                if (rune->isSpawned() && rune->getLootState() == GO_READY)
+                {
+                    // Consumes every soul on the rune, this one included (spell_azshara_soul_consumption)
+                    rune->CastSpell(nullptr, SPELL_SOUL_CONSUMPTION);
+                    rune->SetLootState(GO_JUST_DEACTIVATED);
+                    return;
+                }
+            }
+
+            if (me->getVictim() != summoner)
+                ScriptedAI::AttackStart(summoner);
+        }
+        else
+            _checkTimer -= diff;
+
+        if (me->getVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    // Its shadow has arrived: one fewer in flight for its player
+    void Arrive()
+    {
+        if (_arrived || _summonerGUID.IsEmpty())
+            return;
+
+        _arrived = true;
+        ShadowArrived(_summonerGUID);
+    }
+
+    uint32 _checkTimer;
+    bool _brokenOff;
+    bool _arrived;
+    ObjectGuid _summonerGUID;
+};
+
+// 68242 - Soul Consumption
+// A Shadow Rune's instant kill of every unit within 2 yd (an area of "entries"), which for a trap that only players can spring
+// was the player: stepping on a rune killed him. It takes the Weeping Souls on the rune and nothing else, and each soul gives its
+// own player a stack of Shadow Bait (69862) as it goes.
+// Legion: the stack is cast by the player on himself (MoP: by the soul on its player). Legion keeps a separate aura per caster
+// for summons and pets (Unit::_TryStackingOrRefreshingExistingAura); one caster for every stack keeps them in one aura of 20
+class spell_azshara_soul_consumption : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_soul_consumption);
+
+    void SelectSouls(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+
+        std::list<Creature*> souls;
+        GetCaster()->GetCreatureListWithEntryInGrid(souls, NPC_WEEPING_SOUL, 3.0f);
+        for (Creature* soul : souls)
+            if (soul->IsAlive())
+                targets.push_back(soul);
+    }
+
+    void HandleKill(SpellEffIndex /*effIndex*/)
+    {
+        Creature* soul = GetHitCreature();
+        if (!soul || soul->GetEntry() != NPC_WEEPING_SOUL)
+            return;
+
+        if (TempSummon* summon = soul->ToTempSummon())
+            if (Player* player = ObjectAccessor::GetPlayer(*soul, summon->GetSummonerGUID()))
+                if (IsTrialTarget(player))
+                    player->CastSpell(player, SPELL_SHADOW_BAIT, true);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_soul_consumption::SelectSouls, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_soul_consumption::HandleKill, EFFECT_0, SPELL_EFFECT_INSTAKILL);
+    }
+};
+
+// 69884 - Consume Shadow Aura
+// A Weeping Soul's melee hit: "each time a Weeping Soul strikes you, you will lose a stack of Shadow Bait". The aura triggers
+// 69883 Consume Shadow (a script effect on the unit target).
+// Legion: MoP marked 69883 negative in spell_custom_attribute so that the proc cast it on the victim; Legion has no such
+// table. The stack is taken from the struck player here, on a hit only, and the proc's own cast is prevented
+class spell_azshara_weeping_soul_strike : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_weeping_soul_strike);
+
+    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+
+        if (!(eventInfo.GetHitMask() & (PROC_EX_NORMAL_HIT | PROC_EX_CRITICAL_HIT)))
+            return;
+
+        if (Unit* victim = eventInfo.GetProcTarget())
+            if (victim->IsPlayer())
+                victim->RemoveAuraFromStack(SPELL_SHADOW_BAIT);
+    }
+
+    void Register() override
+    {
+        OnEffectProc += AuraEffectProcFn(spell_azshara_weeping_soul_strike::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
+    }
+};
+
+// 68651 - Shadow Puzzle Credit
+// Cast by the player on the twentieth stack of Shadow Bait: the credit, and the end of the shadows (effect 1 names 69863). His
+// souls see the 20 s aura and leave
+class spell_azshara_shadow_puzzle_credit : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_shadow_puzzle_credit);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        GetCaster()->RemoveAurasDueToSpell(SPELL_UNDER_THE_LOOMING_SHADOW);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_shadow_puzzle_credit::HandleScript, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+static void AddScriptsB2bShadow()
+{
+    RegisterAuraScript(spell_azshara_under_the_looming_shadow);
+    RegisterCreatureAI(npc_azshara_weeping_soul);
+    RegisterSpellScript(spell_azshara_soul_consumption);
+    RegisterAuraScript(spell_azshara_weeping_soul_strike);
+    RegisterSpellScript(spell_azshara_shadow_puzzle_credit);
+}
+
 static void AddScriptsB2bFrost()
 {
     RegisterAuraScript(spell_azshara_trial_arrival);
@@ -3689,5 +4064,6 @@ void AddSC_azshara()
     // --- end S-B2a ---
     // --- S-B2b: Xylem's trials - 24478 The Trial of Frost, 24479 The Trial of Shadow ---
     XylemTrials::AddScriptsB2bFrost();
+    XylemTrials::AddScriptsB2bShadow();
     // --- end S-B2b ---
 }
