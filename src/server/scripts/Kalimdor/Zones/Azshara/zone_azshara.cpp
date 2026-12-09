@@ -4363,6 +4363,54 @@ static void AddScriptsB3()
 } // namespace AzuregosRefuge
 // --- end S-B3 ---
 
+// --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
+
+
+enum AzsharaSecretLab
+{
+    QUEST_NINES_PLAN                    = 14408,
+    SPELL_SEE_BUZZER_SPARKLES           = 96302,
+    DATA_ARCHIVES_OPEN                  = 1,
+};
+
+// Secret Lab Archives 196475 (Nine's Plan): the Mutant Goblin's summon row and the Emergency Hatch Release open it
+// through SetData. SmartAI's own ACTIVATE_GOBJECT sets the door ready first (SmartScript.cpp, SMART_ACTION_ACTIVATE_GOBJECT)
+// and so shuts a door that is still open: a second ring or the hatch inside the 3 s would close it on the player.
+struct go_azshara_secret_lab_archives : public GameObjectAI
+{
+    go_azshara_secret_lab_archives(GameObject* gameObject) : GameObjectAI(gameObject) { }
+
+    bool wasOpen = false;
+
+    void SetData(uint32 type, uint32 /*value*/) override
+    {
+        if (type == DATA_ARCHIVES_OPEN && go->getLootState() == GO_READY)
+            go->UseDoorOrButton();
+    }
+
+    // OnStateChanged(GO_ACTIVATED) arrives twice per opening for a door (SetLootState and UseDoorOrButton): the
+    // closing is read off the loot state instead.
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        bool open = go->getLootState() == GO_ACTIVATED;
+        if (wasOpen && !open)
+        {
+            // Ring Buzzer 68752 took the buzzer's sparkles away (it removes 96302); spell_area gives them back only at
+            // the next area or quest update. Once the door has shut they mark the buzzer again for whoever still
+            // needs the plans.
+            std::list<Player*> players;
+            go->GetPlayerListInGrid(players, 40.0f);
+            for (Player* player : players)
+                if (player->IsAlive() && player->GetQuestStatus(QUEST_NINES_PLAN) == QUEST_STATUS_INCOMPLETE &&
+                    !player->HasAura(SPELL_SEE_BUZZER_SPARKLES))
+                    player->CastSpell(player, SPELL_SEE_BUZZER_SPARKLES, true);
+        }
+        wasOpen = open;
+    }
+};
+
+// --- end S-B5 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -4410,4 +4458,7 @@ void AddSC_azshara()
     // --- S-B3: 14299 Xylem's Asylum, 14389-14391 the spirit world ---
     AzuregosRefuge::AddScriptsB3();
     // --- end S-B3 ---
+    // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
+    RegisterGameObjectAI(go_azshara_secret_lab_archives);
+    // --- end S-B5 ---
 }
