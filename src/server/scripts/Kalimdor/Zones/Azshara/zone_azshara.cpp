@@ -1111,6 +1111,65 @@ struct npc_azshara_kalytha_vision_fighter : public SmartAI
     }
 };
 
+// 35761 - Mortar Barrage (Artillery Signal 49042, the reward of Mortar the Point 14258)
+// What the player sees: he uses a signal on the Storm Cliffs, and for 25 s mortar shells fall within a few yards of the
+// spot he chose, hurting the Spitelash naga there; the kills are his.
+// Sourced: the 7.3.5 spell chain (Target Mortar Barrage 67923 summons this bunny through 67914 and marks the ground for
+// 25 s; Mortar Missile 67916 strikes a random spot within 5 yd with Mortar Damage 67928). Ours (MoP's): the
+// shell rhythm (first after 0.5 s, then every 1.5-2.5 s). Nothing in Legion cast 67916: the bunny had no AI.
+// The shells are cast with the caller as original caster (passed on by the missile, Spell::EffectTriggerMissileSpell),
+// so the damage, the tap and the kills are his, where a bunny's own damage would have denied him the reward.
+struct npc_azshara_mortar_barrage : public ScriptedAI
+{
+    explicit npc_azshara_mortar_barrage(Creature* creature) : ScriptedAI(creature) { }
+
+    void InitializeAI() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _callerGUID = summoner->GetGUID();
+        _shellTimer = 500;
+        _elapsed = 0;
+        _firing = true;
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_firing)
+            return;
+
+        _elapsed += diff;
+        if (_elapsed >= uint32(MORTAR_BARRAGE_LENGTH))
+        {
+            _firing = false;
+            me->DespawnOrUnsummon(3 * IN_MILLISECONDS); // the last shell is still in the air
+            return;
+        }
+
+        if (_shellTimer > diff)
+        {
+            _shellTimer -= diff;
+            return;
+        }
+
+        _shellTimer = urand(1500, 2500);
+        me->CastSpell(me, SPELL_MORTAR_MISSILE, true, nullptr, nullptr, _callerGUID);
+    }
+
+private:
+    ObjectGuid _callerGUID;
+    uint32 _shellTimer = 0;
+    uint32 _elapsed = 0;
+    bool _firing = false;
+};
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1134,4 +1193,5 @@ void AddSC_azshara()
     RegisterAuraScript(spell_azshara_escorting_a_surveyor);
     RegisterSpellScript(spell_azshara_survey_complete);
     RegisterCreatureAI(npc_azshara_kalytha_vision_fighter);
+    RegisterCreatureAI(npc_azshara_mortar_barrage);
 }
