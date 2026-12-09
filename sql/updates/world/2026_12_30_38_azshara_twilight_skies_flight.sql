@@ -156,8 +156,7 @@ INSERT INTO `npc_spellclick_spells` (`npc_entry`,`spell_id`,`cast_flags`,`user_t
 --    flight quest in the log (ours). No spell_target_position row: the sniffed one names the point beside node 119,
 --    where retail's ship held 50 s; this core's Spear changes continent on arriving there, so the jump is made up to
 --    800 yd earlier, and a spell script cannot move a TARGET_DEST_DB destination here. Without a row the device is
---    summoned at the spell's explicit target (Spell::SelectImplicitCasterDestTargets): the clicked parachute on a
---    click, the jumper on a self cast.
+--    summoned at the jumper (Spell::SelectImplicitCasterDestTargets).
 DELETE FROM `spell_target_position` WHERE `id` IN (79418,94154);
 DELETE FROM `conditions` WHERE `SourceTypeOrReferenceId` = 13 AND `SourceEntry` IN (79418,94154);
 INSERT INTO `conditions` (`SourceTypeOrReferenceId`,`SourceGroup`,`SourceEntry`,`SourceId`,`ElseGroup`,`ConditionTypeOrReference`,
