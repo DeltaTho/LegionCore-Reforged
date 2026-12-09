@@ -10050,8 +10050,11 @@ private:
 // - Vehicle::AddPassenger seats a unit on its next update (VehicleJoinEvent): a summoned rider cannot be checked right
 //   after EnterVehicle. It is kept with the summons either way and goes with them.
 // - TARGET_DEST_DB never reaches a spell script's destination hook (Spell::SelectImplicitCasterDestTargets returns
-//   first). Parachute Fling therefore has no spell_target_position row: its device is summoned at the jumper (the
-//   row-less fall-back), which is what MoP's script did by relocating the destination.
+//   first). Parachute Fling therefore has no spell_target_position row. The row-less fall-back (Spell.cpp:1251-1255)
+//   summons the device at the spell's explicit target: the clicked deck parachute on a click (cast_flags 1: the clicker
+//   casts on the parachute), the jumper himself on a self cast (the automatic fling 94154, a mounted clicker's second
+//   79418). MoP's script put it at the jumper by relocating the destination; here a clicker's device appears where the
+//   parachute stood, within click range, and the boarding spline slides him the few yards onto it.
 
 #include "CreatureTextMgr.h"
 #include "GameObjectAI.h"
@@ -11002,7 +11005,8 @@ private:
     bool _kalimdorDone = false;
 };
 
-// Emergency Rampless Debarkation Device 50368: Parachute Fling summons it beside the jumper and seats him on it
+// Emergency Rampless Debarkation Device 50368: Parachute Fling summons it at its explicit target (the clicked parachute,
+// or the jumper on a self cast) and seats the jumper on it
 // (SummonProperties 161, a vehicle; Spell::EffectSummonType makes the caster ride it). It has no path in any source: it
 // glides from wherever the jump was made down beside Admiral Stonefist, where Twilight Skies is handed in, and lets the
 // rider off (MoP's, landing spot adapted to Legion's Stonefist).
@@ -11167,8 +11171,9 @@ struct npc_azshara_deck_parachute : public ScriptedAI
 // 79418 / 94154 Parachute Fling. Map::SummonCreature makes the summon a passenger of its summoner's transport, and
 // Vehicle::AddPassenger leaves a boarding unit among its transport's passengers: the device would fly on with the
 // Spear, and the Spear would take the jumper back to Kalimdor at its next map change. So the jumper leaves the
-// zeppelin before the effects run (BeforeCast runs before Spell::SelectSpellTargets here), and the device, which has no
-// spell_target_position row, appears at him.
+// zeppelin before the effects run (BeforeCast runs before Spell::SelectSpellTargets here). The device, which has no
+// spell_target_position row, appears at the explicit target (Spell.cpp:1251-1255): the clicked parachute on a click, the
+// jumper on a self cast.
 class spell_azshara_parachute_fling : public SpellScript
 {
     PrepareSpellScript(spell_azshara_parachute_fling);
