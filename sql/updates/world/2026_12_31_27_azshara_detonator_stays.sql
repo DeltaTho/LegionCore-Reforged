@@ -1,0 +1,13 @@
+-- Azshara: Push the Button! (14477): the Goblin Detonator stays in sight after a press.
+--
+-- What the player sees: the detonator 196870 on the box beside Bombardier Captain Smooks pops back up 3 s after a press
+-- and stays there, ready for the next quester; it no longer fades out (and stays invisible to everyone near it until
+-- they leave and come back).
+-- Cause: after the button's autoClose (data2 3) GameObject::Update resets it (GameObject.cpp:701-703 ->
+-- ResetDoorOrButton, 1612-1621 -> GO_JUST_DEACTIVATED), and the GO_JUST_DEACTIVATED step sends the despawn animation to
+-- every client in range when the spawn's animprogress is above 0 (GameObject.cpp:795-799, SMSG GameObjectDespawn,
+-- Object.cpp:2905-2908); the server keeps it spawned, so nothing re-creates it client-side. spawntimesecs (300) is not
+-- read for it: a BUTTON with noDamageImmune (data4) 0 gets GO_FLAG_NODESPAWN and respawn delay 0 at load
+-- (GameObject.cpp:1028-1032, GameObjectTemplate::GetDespawnPossibility), so isSpawned() stays true (GameObject.cpp:1321).
+-- Changes gameobject 25961200 (2026_12_30_27): animprogress 255 -> 0.
+UPDATE `gameobject` SET `animprogress` = 0 WHERE `guid` = 25961200 AND `id` = 196870;
