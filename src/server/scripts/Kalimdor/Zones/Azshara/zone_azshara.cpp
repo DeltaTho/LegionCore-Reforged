@@ -4025,6 +4025,7 @@ static void AddScriptsB2bFrost()
 // comments mark what is sourced and what is ours; the Legion points are marked "Legion". Everything lives in namespace
 // AzuregosRefuge, registered from AddScriptsB3().
 
+#include <list>
 
 namespace AzuregosRefuge
 {
@@ -4123,11 +4124,241 @@ public:
     }
 };
 
+enum SpiritWorld
+{
+    NPC_DEAD_PLAYER                 = 37053,
+    SPELL_FALL_TO_DEATH_AURA        = 75404,    // dummy aura naming 69812, removed by landing (AuraInterruptFlags 0x02000000) + REMOVE_AURA 68744
+    SPELL_DEATH                     = 69812,    // phase mask 4 / phase 171, linked 94606 (pacify, silence, grey screen), summons 37053
+    SPELL_CLONE_ME                  = 45204,    // the target takes the caster's look (mirror image data)
+    PHASEMASK_SPIRIT_WORLD          = 4,        // Anara 37040 and the Spirit of Azuregos 36436
+};
+
+// Where a player falling from Ambitious Reach lands (the destination of 68744 is straight above it).
+Position const SpiritWorldLandingSpot = { 3880.52f, -4902.86f, 146.7f, 0.88f };
+
+// Fall to Death Portal 68744 (quest 14389 Wasn't It Obvious?). Ambitious Reach 196474 makes its user cast 69814, which
+// force-casts this on him: he is moved above the refuge (spell_target_position) with Safe Fall 82655, and effect 2 ticks
+// every 100 ms with Fall to Death Aura 75404 as its amount.
+// Sourced (7.3.5 DB2): the chain 68744 -> 75404 -> 69812. The tick puts 75404 on the falling player; 75404's second effect
+// removes this aura, and 75404 itself is removed by landing (SpellInterrupts: AuraInterruptFlags 0x02000000 = LANDING,
+// removed in Player::HandleFall on the client's fall-land packet).
+// Ours (as on MoP): 75404 is handed over only once the teleport is acknowledged and the player is in the air and not flying,
+// and this aura gives up without a death when he is dead or outside Bear's Head, never airborne within 10 s (no
+// destination) or still flying after 60 s (a druid's flight form).
+// Legion: the tick waits out the near teleport (HandleMoveTeleportAck clears the semaphore and updates the area in one go),
+// so the area test never sees the tower (area 8495) the cast started in.
+class spell_azshara_fall_to_death_portal : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_fall_to_death_portal);
+
+    enum
+    {
+        MIN_AIRBORNE_HEIGHT     = 3,        // yd above the floor: higher than a jump, far below the 33 yd of the arrival
+        NEVER_AIRBORNE_TIMEOUT  = 10000,
+        FLYING_TIMEOUT          = 60000,
+    };
+
+    uint32 elapsed = 0;
+
+    void HandlePeriodic(AuraEffect const* aurEff)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld())
+            return;
+
+        if (player->IsBeingTeleported())
+            return;
+
+        if (!player->IsAlive() || player->GetAreaId() != AREA_BEARS_HEAD)
+        {
+            Remove();
+            return;
+        }
+
+        // Handed over already; 75404's REMOVE_AURA takes this aura away on the next update (Legion delays it 10 ms).
+        if (player->HasAura(SPELL_FALL_TO_DEATH_AURA))
+            return;
+
+        elapsed += aurEff->GetPeriod() > 0 ? uint32(aurEff->GetPeriod()) : 100;
+
+        // The movement flags are the client's and may predate the teleport; the height is the server's own.
+        float const floorZ = player->GetHeight(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() + 0.5f);
+        bool const airborne = player->IsFalling() || player->GetPositionZ() - floorZ >= float(MIN_AIRBORNE_HEIGHT);
+
+        if (airborne && !player->IsFlying())
+        {
+            player->CastSpell(player, SPELL_FALL_TO_DEATH_AURA, true);
+            return;
+        }
+
+        if (elapsed >= uint32(airborne ? FLYING_TIMEOUT : NEVER_AIRBORNE_TIMEOUT))
+            Remove();
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_azshara_fall_to_death_portal::HandlePeriodic, EFFECT_2, SPELL_AURA_PERIODIC_DUMMY);
+    }
+};
+
+// Fall to Death Aura 75404: removed by landing, whatever the height or speed of the fall ("even after casting Levitate you
+// still die when you contact the ground", Wowhead 14389 2010-11-29). The script casts the spell the aura names when it goes
+// that way: Death? 69812 - phase mask 4 / phase 171 with the grey screen, pacified and silenced (94606), where Anara and the
+// Spirit of Azuregos stand, and Dead Player 37053 summoned on the spot. He is alive throughout ("does not count as a death in
+// the statistics", Wowhead 14389 2012-02-26).
+// Ours (as on MoP): Death? only for a living player in Bear's Head, cast in his next update.
+// Legion: no areatrigger report as on MoP - the quest's credit is Legion's own SmartAI 36436 id 0 (players within 50 yd of the
+// Spirit, found by phase mask, so only those under Death?); the landing spot is 46 yd from him.
+class spell_azshara_fall_to_death_aura : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_fall_to_death_aura);
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() != AURA_REMOVE_BY_INTERRUPT)
+            return;
+
+        Player* player = GetTarget()->ToPlayer();
+        if (!player)
+            return;
+
+        player->AddDelayedEvent(1, [player]()
+        {
+            if (!player->IsInWorld() || !player->IsAlive() || player->GetAreaId() != AREA_BEARS_HEAD)
+                return;
+
+            if (!player->HasAura(SPELL_DEATH))
+                player->CastSpell(player, SPELL_DEATH, true);
+        });
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_fall_to_death_aura::HandleRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Login: 75404 has no duration and is saved, so a player who logged out during the fall would carry it to his next landing
+// in Bear's Head; it goes at load (ours). Death? 69812 is saved too, so a player who logs out in the spirit world comes back
+// as a "ghost", but his body left the world with him: it is put back at the landing spot (ours).
+// Legion: OnLoadFromDB runs before the player is on the map (player only); the summon waits for his first update on the map.
+class player_azshara_spirit_world : public PlayerScript
+{
+public:
+    player_azshara_spirit_world() : PlayerScript("player_azshara_spirit_world") { }
+
+    void OnLoadFromDB(Player* player) override
+    {
+        player->RemoveAurasDueToSpell(SPELL_FALL_TO_DEATH_AURA);
+    }
+
+    void OnLogin(Player* player) override
+    {
+        // World thread: no aura read here; the event runs in the player's own update.
+        player->AddDelayedEvent(1000, [player]()
+        {
+            if (player->IsInWorld() && player->IsAlive() && player->HasAura(SPELL_DEATH) && player->GetAreaId() == AREA_BEARS_HEAD)
+                player->SummonCreature(NPC_DEAD_PLAYER, SpiritWorldLandingSpot, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+        });
+    }
+};
+
+// Dead Player 37053: the third effect of Death? 69812 summons it where the player landed (SummonProperties 942: personal).
+// Sourced: "if you talk to Anara and 'return' to the land of the living, you'll find your original body where you landed and
+// 'died'" (Wowhead 14391, 2012-08-27).
+// Ours (as on MoP): seen from both sides (spirit world and living), one body per player, gone when its owner leaves Bear's
+// Head or the world, or after half an hour; a player in a shapeshift form leaves a body of his own race.
+// Legion: a summon inherits the summoner's phase mask AND phase ids (Map::SummonCreature); the body gets mask 1 | 4 and no
+// phase id, so the ghost (171) and the returned player both see it. Its template displays 169 / 27823 have no trigger flag,
+// so the owner's native display is set before the clone. A summon made in the tick the player's phase changes may never
+// reach his client (dc335855): the check also resends the body when the owner's client does not have it.
+struct npc_azshara_dead_player : public ScriptedAI
+{
+    npc_azshara_dead_player(Creature* creature) : ScriptedAI(creature) { }
+
+    enum
+    {
+        CHECK_INTERVAL  = 2000,
+        MAX_LIFETIME    = 30 * MINUTE * IN_MILLISECONDS,
+    };
+
+    ObjectGuid ownerGuid;
+    uint32 checkTimer = 1000;
+    uint32 lifetime = 0;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        Player* owner = summoner ? summoner->ToPlayer() : nullptr;
+        if (!owner)
+        {
+            me->DespawnOrUnsummon(1);
+            return;
+        }
+
+        ownerGuid = owner->GetGUID();
+
+        // One body per player: an earlier one (he was returned to life and fell again) goes.
+        std::list<Creature*> bodies;
+        me->GetCreatureListWithEntryInGrid(bodies, NPC_DEAD_PLAYER, 200.0f);
+        for (Creature* body : bodies)
+            if (body != me && body->isSummon() && body->ToTempSummon()->GetSummonerGUID() == ownerGuid)
+                body->DespawnOrUnsummon();
+
+        me->SetPhaseMask(PHASEMASK_NORMAL | PHASEMASK_SPIRIT_WORLD, false);
+        me->SetPhaseId(std::set<uint32>(), false);
+
+        me->SetDisplayId(owner->GetNativeDisplayId());
+        owner->CastSpell(me, SPELL_CLONE_ME, true);
+        if (owner->GetDisplayId() != owner->GetNativeDisplayId())
+        {
+            // No mirror image data is sent for a player out of his own shape: show the race's model without asking for it.
+            me->SetDisplayId(owner->GetNativeDisplayId());
+            me->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_MIRROR_IMAGE);
+        }
+
+        me->SetStandState(UNIT_STAND_STATE_DEAD);
+        me->UpdateObjectVisibility();
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        lifetime += diff;
+
+        if (checkTimer > diff)
+        {
+            checkTimer -= diff;
+            return;
+        }
+
+        checkTimer = CHECK_INTERVAL;
+
+        Player* owner = ObjectAccessor::GetPlayer(*me, ownerGuid);
+        if (!owner || !owner->IsInWorld() || owner->GetMapId() != me->GetMapId() || owner->GetAreaId() != AREA_BEARS_HEAD || lifetime >= MAX_LIFETIME)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!owner->HaveAtClient(me))
+            me->UpdateObjectVisibility();
+    }
+};
+
 static void AddScriptsB3()
 {
     RegisterAuraScript(spell_azshara_stone_detection_rephase);
     RegisterAuraScript(spell_azshara_bears_head_safe_fall);
     new player_azshara_xylems_asylum_abandon();
+    RegisterAuraScript(spell_azshara_fall_to_death_portal);
+    RegisterAuraScript(spell_azshara_fall_to_death_aura);
+    new player_azshara_spirit_world();
+    RegisterCreatureAI(npc_azshara_dead_player);
 }
 } // namespace AzuregosRefuge
 // --- end S-B3 ---
