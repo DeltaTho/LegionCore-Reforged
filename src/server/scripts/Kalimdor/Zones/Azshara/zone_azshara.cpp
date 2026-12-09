@@ -1780,6 +1780,32 @@ private:
     bool _rowsMissing;
 };
 
+enum AzsharaVileSplash
+{
+    SPLASH_CORPSE_MS            = 2500,     // the 2 s of 68419's beam aura on the player, and a moment
+};
+
+// 36131 - Vile Splash (14323 Absorbent)
+// What the player sees: a splash within reach of the sponge's pulse (Spongy! 68413 -> 68411 every 4 s) dissolves toward
+// him: its smart_scripts rows give him a Simmering Water Droplet (68412) and cast 68419, whose first effect is a 2 s
+// aura on him and whose second kills the splash in the same cast; its remains are gone 2.5 s later. A splash he damaged
+// first stays as a corpse like any kill, with experience and loot.
+// Sourced: "dissolve toward you" (wiki Absorbent); a splash hit before it is absorbed gives XP and loot (Wowhead
+// 2011-01-08). Ours: the 2.5 s. The self-kill sets no loot recipient (Creature::SetLootRecipient takes only a player's
+// unit) and earns no reward unless a player did damage (IsDamageEnoughForLootingAndReward).
+struct npc_azshara_vile_splash : public SmartAI
+{
+    npc_azshara_vile_splash(Creature* creature) : SmartAI(creature) { }
+
+    void JustDied(Unit* killer) override
+    {
+        SmartAI::JustDied(killer);
+
+        if (killer == me && !me->hasLootRecipient())
+            me->DespawnOrUnsummon(SPLASH_CORPSE_MS);
+    }
+};
+
 // --- end S-B1 ---
 
 void AddSC_azshara()
@@ -1815,5 +1841,6 @@ void AddSC_azshara()
     // --- end S-A4 ---
     // --- S-B1: 14295 Sisters of the Sea, 14323 Absorbent, 14324 Full of Hot Water, 14345 Wash Out ---
     RegisterCreatureAI(npc_azshara_sea_sister);
+    RegisterCreatureAI(npc_azshara_vile_splash);
     // --- end S-B1 ---
 }
