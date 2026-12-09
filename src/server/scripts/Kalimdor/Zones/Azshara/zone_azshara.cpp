@@ -6953,6 +6953,894 @@ public:
 } // namespace AzsharaGobSquad
 // --- end S-C2 ---
 
+// --- S-C3e: 14464 Lightning Strike Assassination, 24467 Fade to Black ---
+
+#include "DynamicObject.h"
+
+// Ported from MoP 5.4.8's zone_azshara_c4.cpp, in a namespace of their own so that the names of the
+// other sections of this file cannot collide with theirs.
+namespace azshara_c3e
+{
+
+// Holds the player in the air (gravity off, sent to the client even if the server already has the flag) and gives the gravity
+// back later: zone_hillsbrad_scene.cpp's HoldInAir / RestoreGravity / ScheduleGravityRestore (that header is in another
+// script directory).
+void HoldInAir(Player* player)
+{
+    if (player->IsLevitating())
+        player->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+    player->SetDisableGravity(true);
+}
+
+void RestoreGravity(Player* player)
+{
+    if (!player->IsInWorld() || player->GetVehicle() || player->isInFlight() || player->HasAuraType(SPELL_AURA_FLY)
+        || player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED))
+        return;
+
+    if (!player->IsLevitating())
+        player->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+    player->SetDisableGravity(false);
+}
+
+void ScheduleGravityRestore(Player* player)
+{
+    for (uint32 delay : { 100, 1500 })
+        player->AddDelayedEvent(delay, [player]()
+        {
+            RestoreGravity(player);
+        });
+}
+
+enum LightningStrikeAssassination
+{
+    QUEST_LIGHTNING_STRIKE_ASSASSINATION    = 14464,
+    ITEM_GRUNWALDS_HEAD                     = 49540,
+
+    NPC_CAPTAIN_GRUNWALD                    = 36680,
+    NPC_MARIEL_DAWNSONG                     = 36687,
+    NPC_TOWER_SEAT_01                       = 36716,    // Tower Scaling Vehicle Seat 01-03: the player's three stages
+    NPC_TOWER_SEAT_02                       = 36718,
+    NPC_TOWER_SEAT_03                       = 36720,
+    NPC_TOWER_NPC_SEAT_01                   = 36753,    // Tower Scaling Vehicle NPC Seat 01-03: Slinky's
+    NPC_TOWER_NPC_SEAT_02                   = 36754,
+    NPC_TOWER_NPC_SEAT_03                   = 36755,
+    NPC_SHARPSHIVS_EXPLOSIVES               = 36758,
+    NPC_SHARPSHIVS_PARACHUTE                = 36761,
+
+    SPELL_RAPPEL_UP_BUILDING_1              = 69213,    // CONTROL_VEHICLE seat 0 on the nearby 36716 / 36718 / 36720
+    SPELL_RAPPEL_UP_BUILDING_2              = 69214,    // (conditions, sql 2026_12_30_29); designed callers 69224-69226
+    SPELL_RAPPEL_UP_BUILDING_3              = 69215,
+    SPELL_ARM_EXPLOSIVES                    = 69265,    // 2 s cast, summons 36758 at its spell_target_position
+    SPELL_READY_PARACHUTE                   = 69272,    // 2 s cast, dummy on the passenger of seat 0 (the parachute)
+    SPELL_EXPLOSION                         = 62987,
+    SPELL_LOW_POLY_FIRE                     = 52855,
+    SPELL_PARACHUTE                         = 45472,
+
+    GOSSIP_MENU_SLINKY                      = 10846,
+    GOSSIP_OPTION_READY                     = 0,
+
+    SAY_FOLLOW_MY_LEAD                      = 0,
+    SAY_ARMING_EXPLOSIVES                   = 1,
+    SAY_SET_TO_BLOW                         = 2,
+    SAY_HOP_ON                              = 3,
+    SAY_WAIT_FOR_GRUNWALD                   = 4,        // MoP's own, as the two below
+    SAY_ONE_AT_A_TIME                       = 5,        // whispered
+    SAY_RUN_OVER                            = 6,
+
+    SEAT_PARACHUTE                          = 0,        // VehicleSeat 6386, at her hip
+    SEAT_RIDER                              = 1,        // VehicleSeat 6391, 1 yd under her
+
+    RUN_TICK                                = 500,
+    RUN_ACCEPT_DELAY                        = 5000,     // "after a few seconds" (wiki); the gossip option skips it
+    RUN_TIME_LIMIT                          = 240000,   // MoP's: the fight and the loot; the next player waits no longer
+    RUN_GRUNWALD_RETRY                      = 2000,
+    RUN_FIRE_TIME                           = 60000
+};
+
+enum SlinkyState
+{
+    STATE_IDLE,             // at the foot of the tower, quest giver
+    STATE_PRIMED,           // quest accepted, waiting the few seconds or for the gossip option
+    STATE_CLIMB_1,          // both on their first seats
+    STATE_CLIMB_2,
+    STATE_CLIMB_3,
+    STATE_ROOF,             // fighting beside the player until Grunwald is dead
+    STATE_ARMING,           // casting Arm Explosives
+    STATE_READYING,         // casting Ready Parachute, the parachute on her back
+    STATE_WAIT_HEAD,        // waiting for the player to loot the head
+    STATE_HOP_ON,           // parachute clickable
+    STATE_GLIDE,            // down with the player under her
+    STATE_RETURN            // down alone (run given up)
+};
+
+float const SlinkyStartRange    = 20.0f;    // the runner must be this close when the run starts
+float const SlinkyRunRange      = 120.0f;   // further than this from Slinky the runner has left the run
+float const SlinkyGlideSpeed    = 12.0f;    // MoP's
+float const SeatEnterSpeed      = 7.0f;     // VehicleSeat EnterSpeed of seats 6346 / 6349 (7.3.5 DB2)
+float const TowerRoofRadius     = 12.0f;    // inside the parapet, from TowerMiddle
+float const TowerRoofMinZ       = 175.0f;   // the roof floor is at 179.78
+
+// MoP's: both spots lie between the sniffed roof spawns (Grunwald and Mariel at z 179.861; Legion's 97991 / 97992 stand on the
+// same spots)
+Position const PlayerRoofPos    = { 2867.9f, -4028.5f, 179.87f, 1.2f };
+Position const SlinkyRoofPos    = { 2870.4f, -4027.0f, 179.87f, 1.2f };
+Position const ExplosivesPos    = { 2868.7f, -4022.0f, 179.861f, 0.0f };   // as spell_target_position 69265
+Position const TowerMiddle      = { 2868.5f, -4027.0f, 0.0f, 0.0f };
+// Slinky's post on the ground (her spawn, Legion 98011): where a runner whose run ends on the roof is set down, and one who
+// logs in up there or in the air beside the tower (player_azshara_tower_login)
+Position const TowerFootPos     = { 2900.95f, -4063.19f, 122.6f, 0.0f };
+// Over the parapet on the side of her post, then down to it (MoP's). This point is outside the wall
+Position const GlideRimPos      = { 2877.8f, -4037.4f, 183.0f, 0.0f };
+
+// 36729 - Slinky Sharpshiv
+// What the player sees (wiki Lightning_Strike_Assassination notes; Wowhead 14464 2010-11-29 [+9], 2012-09-17 [+6]; one at a
+// time from a late comment on 14462's page, 2024-05-05 [+1]; quoted in MoP's): on accepting the quest Slinky says
+// "Follow my lead, $n!". A few seconds later, or at once on "I'm ready, Slinky. Let's do this.", the two of them go up the
+// outside of the tower in three stages and stand on the roof beside Captain Grunwald and Mariel Dawnsong; Slinky fights with
+// the player. When Grunwald dies she says "Grab the Captain's head - I'm arming the explosives." and sets a barrel on the
+// roof, then "Okay, this place is set to blow. Let's get out of here!" and readies the parachute on her back. Once the player
+// has the head: "Hop on!". He clicks the parachute, hangs under her, and they glide down to her post; as they land the tower
+// top blows up and burns. One player at a time: while she is away nobody can talk to her.
+//
+// Blizzard's where the data shows it: the six sniffed seat bunnies on the wall and Rappel Up Building 69213-69215 for the
+// climb, Arm Explosives 69265, Ready Parachute 69272, Geronimo! 69282 from the parachute's spellclick for seat 1.
+// MoP's own: every timing; the two landing spots on the roof and the glide path; Slinky cannot be killed during a run; what
+// ends a run early (the runner dead, gone, further than 120 yd, out of his seat on the wall, without the quest once on the
+// roof, or four minutes): she goes back to her post alone. Nobody falls: a living runner left in the air gets a parachute,
+// one left on the roof is told so and set down at her post; once the glide has begun she lands whatever becomes of the quest
+// or the clock. A logout up there is dealt with at the next login (player_azshara_tower_login). The run does not start while
+// Grunwald is dead: she says so and waits at her post while the runner stays beside her with the quest.
+//
+// Legion's runtime (this port):
+// - Boarding is asynchronous (Vehicle::AddPassenger schedules a VehicleJoinEvent and sets Unit::waitOnSeat): a runner is on
+//   his seat when he has it or waits for it.
+// - Grunwald's head: Legion gives no loot and no credit for a kill without player damage (Unit::Kill reads
+//   Creature::IsDamageEnoughForLootingAndReward, m_PlayerDamageReq > 0, which only player-controlled attackers raise). The
+//   runner is made his loot recipient and given that share while she fights him, so a kill that was all hers still leaves
+//   the head (MoP only needed the recipient).
+// - A unit gets its exit spot from its vehicle's AI only (Unit::_ExitVehicle -> CreatureAI::CalcExitVehiclePos): her roof spot
+//   comes from her last seat 36755 (npc_azshara_tower_seat).
+// - Her glide: Creature::UpdateMovementFlags gives a creature without a flight movement its gravity back on every update, so
+//   she is given one for the glide (Creature::SetFlightMovement) and her ground movement back on landing.
+// - Her vehicle kit adds the spellclick npc flag at install and whenever a seat empties (Vehicle.cpp): at her post her flags
+//   are kept at the template's.
+struct npc_azshara_slinky_sharpshiv : public ScriptedAI
+{
+    npc_azshara_slinky_sharpshiv(Creature* creature) : ScriptedAI(creature)
+    {
+        // Her spawn point, not the current home: the home moves to the roof during a run
+        if (CreatureData const* data = creature->GetCreatureData())
+            _postPos.Relocate(data->posX, data->posY, data->posZ, data->orientation);
+        else
+            _postPos = creature->GetHomePosition();
+        _npcFlags = creature->GetCreatureTemplate()->npcflag;
+    }
+
+    void Reset() override
+    {
+        // A spawn, a respawn, an evade at her post. Never during a run: EnterEvadeMode keeps the run's state then
+        if (_state == STATE_IDLE || !me->IsAlive())
+        {
+            ClearRun();
+            RestorePost(false);
+        }
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        // Only at her post: DamageTaken keeps her alive during a run
+        DismissSummons();
+        ClearRun();
+    }
+
+    void sQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() != QUEST_LIGHTNING_STRIKE_ASSASSINATION || _state != STATE_IDLE)
+            return;
+
+        Talk(SAY_FOLLOW_MY_LEAD, player->GetGUID());
+        _runnerGUID = player->GetGUID();
+        _state = STATE_PRIMED;
+        _stateTime = 0;
+        _runTime = 0;
+        _tick = RUN_TICK;
+        _saidWait = false;
+    }
+
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        if (menuId != GOSSIP_MENU_SLINKY || gossipListId != GOSSIP_OPTION_READY)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+
+        if (_state != STATE_IDLE && _state != STATE_PRIMED)
+            return;
+
+        // Somebody else's run is about to start, or waits for Grunwald: it is not taken over
+        if (_state == STATE_PRIMED && _runnerGUID != player->GetGUID() && GetRunner())
+        {
+            Talk(SAY_ONE_AT_A_TIME, player->GetGUID());
+            return;
+        }
+
+        if (player->GetQuestStatus(QUEST_LIGHTNING_STRIKE_ASSASSINATION) != QUEST_STATUS_INCOMPLETE || player->HasItemCount(ITEM_GRUNWALDS_HEAD))
+            return;
+
+        _runnerGUID = player->GetGUID();
+        _runTime = 0;
+        _tick = RUN_TICK;
+        _saidWait = false;
+        // Not from inside the gossip handler: on the next update
+        _state = STATE_PRIMED;
+        _stateTime = RUN_ACCEPT_DELAY;
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        if (!apply || passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (_state == STATE_HOP_ON && seatId == SEAT_RIDER && passenger->GetGUID() == _runnerGUID)
+            _boarded = true;
+        else
+            _strangers = true;      // dealt with on the next update, not from inside the boarding event
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->GetEntry() == NPC_SHARPSHIVS_EXPLOSIVES)
+            _explosivesGUID = summon->GetGUID();
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (_state > STATE_PRIMED && damage >= me->GetHealth())
+            damage = me->GetHealth() > 1 ? uint32(me->GetHealth() - 1) : 0;
+    }
+
+    void EnterEvadeMode() override
+    {
+        if (_state <= STATE_PRIMED)
+        {
+            ScriptedAI::EnterEvadeMode();
+            return;
+        }
+
+        // On the roof and on the way: no run home, no reset
+        me->DeleteThreatList();
+        me->CombatStop(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_state != STATE_IDLE)
+        {
+            _stateTime += diff;
+            // The four minutes are for the run itself, not for the wait at her post
+            if (_state != STATE_PRIMED)
+                _runTime += diff;
+
+            if (_strangers)
+            {
+                _strangers = false;
+                EjectStrangers();
+            }
+
+            if (_tick <= diff)
+            {
+                _tick = RUN_TICK;
+                UpdateRun();
+            }
+            else
+                _tick -= diff;
+        }
+        else if (!_away && me->GetUInt32Value(UNIT_FIELD_NPC_FLAGS) != _npcFlags)
+            me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, _npcFlags);    // the vehicle kit's spellclick flag (install, emptied seat)
+
+        switch (_state)
+        {
+            case STATE_IDLE:
+            case STATE_PRIMED:
+            case STATE_ROOF:
+            case STATE_WAIT_HEAD:
+            case STATE_HOP_ON:
+                break;
+            default:
+                return;     // climbing, casting, gliding: no melee
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Player* GetRunner() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _runnerGUID);
+    }
+
+    // The runner while he can still take part in the run
+    Player* GetValidRunner(bool needsQuest) const
+    {
+        Player* runner = GetRunner();
+        if (!runner || !runner->IsInWorld() || !runner->IsAlive() || runner->GetMapId() != me->GetMapId())
+            return nullptr;
+
+        if (runner->GetExactDist(me) > SlinkyRunRange)
+            return nullptr;
+
+        if (needsQuest)
+        {
+            QuestStatus status = runner->GetQuestStatus(QUEST_LIGHTNING_STRIKE_ASSASSINATION);
+            if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
+                return nullptr;
+        }
+
+        return runner;
+    }
+
+    void SetState(SlinkyState state)
+    {
+        _state = state;
+        _stateTime = 0;
+    }
+
+    void UpdateRun()
+    {
+        if (_state == STATE_RETURN)
+        {
+            if (_stateTime >= 1000 && (me->movespline->Finalized() || _stateTime >= 20000))
+                RestorePost(true);
+            return;
+        }
+
+        // The quest is looked at on the roof only: nobody is dropped off the wall for abandoning it half way up, and once the
+        // glide has begun she lands, whatever became of the quest or the clock
+        bool gliding = _state == STATE_GLIDE;
+        Player* runner = GetValidRunner(_state >= STATE_ROOF && !gliding);
+        if (!runner || (!gliding && _runTime >= RUN_TIME_LIMIT) || HasLeftHisSeat(runner))
+        {
+            GiveUp();
+            return;
+        }
+
+        switch (_state)
+        {
+            case STATE_PRIMED:
+                if (_stateTime >= RUN_ACCEPT_DELAY)
+                    StartClimb(runner);
+                break;
+            case STATE_CLIMB_1:
+                if (_stateTime >= _stageTime)
+                    Climb(runner, NPC_TOWER_SEAT_02, NPC_TOWER_NPC_SEAT_02, SPELL_RAPPEL_UP_BUILDING_2, STATE_CLIMB_2);
+                break;
+            case STATE_CLIMB_2:
+                if (_stateTime >= _stageTime)
+                    Climb(runner, NPC_TOWER_SEAT_03, NPC_TOWER_NPC_SEAT_03, SPELL_RAPPEL_UP_BUILDING_3, STATE_CLIMB_3);
+                break;
+            case STATE_CLIMB_3:
+                if (_stateTime >= _stageTime)
+                    ReachRoof(runner);
+                break;
+            case STATE_ROOF:
+                UpdateRoof(runner);
+                break;
+            case STATE_ARMING:
+                if (_stateTime >= 3000)
+                    ReadyParachute(runner);
+                break;
+            case STATE_READYING:
+                if (_stateTime >= 2500)
+                    SetState(STATE_WAIT_HEAD);
+                break;
+            case STATE_WAIT_HEAD:
+                AssistRunner(runner);
+                if (runner->HasItemCount(ITEM_GRUNWALDS_HEAD))
+                {
+                    Talk(SAY_HOP_ON, runner->GetGUID());
+                    if (Creature* parachute = ObjectAccessor::GetCreature(*me, _parachuteGUID))
+                        parachute->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                    SetState(STATE_HOP_ON);
+                }
+                break;
+            case STATE_HOP_ON:
+                AssistRunner(runner);
+                if (_boarded)
+                    StartGlide();
+                break;
+            case STATE_GLIDE:
+                if (_stateTime >= 1000 && (me->movespline->Finalized() || _stateTime >= 20000))
+                    Land(runner);
+                break;
+            default:
+                break;
+        }
+    }
+
+    void StartClimb(Player* runner)
+    {
+        if (runner->GetExactDist(me) > SlinkyStartRange || runner->GetVehicle() || runner->waitOnSeat || me->isInCombat())
+        {
+            // He walked off, sits on something else, or she is under attack: nothing started, the gossip option stays
+            ClearRun();
+            return;
+        }
+
+        // Nobody goes up to wait for a respawn with her away from her post; they wait down here
+        if (!me->FindNearestCreature(NPC_CAPTAIN_GRUNWALD, 150.0f))
+        {
+            // The wait lasts while he stays beside her with the quest (checked above and here); the run's clock is not running
+            if (runner->GetQuestStatus(QUEST_LIGHTNING_STRIKE_ASSASSINATION) != QUEST_STATUS_INCOMPLETE)
+            {
+                ClearRun();
+                return;
+            }
+
+            if (!_saidWait)
+            {
+                _saidWait = true;
+                Talk(SAY_WAIT_FOR_GRUNWALD, runner->GetGUID());
+            }
+            _stateTime = RUN_ACCEPT_DELAY - RUN_GRUNWALD_RETRY;
+            return;
+        }
+
+        // Left over from a run he logged out of
+        RemoveRappelAuras(runner);
+        _runTime = 0;
+
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, 0);
+        me->SetReactState(REACT_PASSIVE);
+        _away = true;
+
+        Climb(runner, NPC_TOWER_SEAT_01, NPC_TOWER_NPC_SEAT_01, SPELL_RAPPEL_UP_BUILDING_1, STATE_CLIMB_1);
+    }
+
+    // One stage of the climb: the runner onto his seat, Slinky onto hers. A seat is taken on the next update
+    // (VehicleJoinEvent); until then its passenger waits for it (waitOnSeat)
+    void Climb(Player* runner, uint32 seatEntry, uint32 npcSeatEntry, uint32 rappelSpell, SlinkyState next)
+    {
+        Creature* seat = me->FindNearestCreature(seatEntry, 150.0f);
+        Creature* npcSeat = me->FindNearestCreature(npcSeatEntry, 150.0f);
+        if (!seat || !npcSeat || !seat->IsVehicle() || !npcSeat->IsVehicle())
+        {
+            TC_LOG_ERROR("scripts", "npc_azshara_slinky_sharpshiv: tower seat %u or %u is missing, run of %s given up",
+                seatEntry, npcSeatEntry, runner->GetGUID().ToString().c_str());
+            GiveUp();
+            return;
+        }
+
+        float distance = runner->GetExactDist(seat);
+
+        runner->CastSpell(runner, rappelSpell, true);
+        if (!runner->waitOnSeat && runner->GetVehicleBase() != seat)
+        {
+            // The spell found no seat: its dummy half is on the runner all the same
+            runner->RemoveAurasDueToSpell(rappelSpell);
+            runner->EnterVehicle(seat, 0, true);
+        }
+
+        if (!runner->waitOnSeat && runner->GetVehicleBase() != seat)
+        {
+            TC_LOG_ERROR("scripts", "npc_azshara_slinky_sharpshiv: %s could not board tower seat %u, run given up",
+                runner->GetGUID().ToString().c_str(), seatEntry);
+            GiveUp();
+            return;
+        }
+
+        me->EnterVehicle(npcSeat, 0, true);
+
+        // The client moves the rider onto the seat at the seat's enter speed
+        _stageTime = uint32(std::min(std::max(distance / SeatEnterSpeed, 2.0f), 9.0f) * IN_MILLISECONDS) + 500;
+        SetState(next);
+    }
+
+    void ReachRoof(Player* runner)
+    {
+        // Both leave their last seat for a spot on the roof, which the seats' own script names (a plain exit would use the
+        // seat bunny's own position, on the rim)
+        runner->ExitVehicle();
+        RemoveRappelAuras(runner);
+        me->ExitVehicle();
+
+        // She fights up here: the leash is measured from the home position
+        me->SetHomePosition(SlinkyRoofPos);
+        me->SetReactState(REACT_AGGRESSIVE);
+        _sawGrunwald = false;
+        SetState(STATE_ROOF);
+    }
+
+    void UpdateRoof(Player* runner)
+    {
+        Creature* grunwald = me->FindNearestCreature(NPC_CAPTAIN_GRUNWALD, 60.0f);
+        if (grunwald)
+        {
+            _sawGrunwald = true;
+            // Her damage sets no loot recipient (Creature::SetLootRecipient wants a player or what he controls), and a kill
+            // without player damage gives no loot at all: both for the runner. His evade or respawn clears them again
+            if (!grunwald->hasLootRecipient())
+                grunwald->SetLootRecipient(runner);
+            if (!grunwald->IsDamageEnoughForLootingAndReward())
+                grunwald->LowerPlayerDamageReq(1);
+            if (!me->getVictim() && _stateTime >= 1500)
+                AttackStart(grunwald);
+            return;
+        }
+
+        // Dead in this run, or dead before it with the head already looted by the runner
+        if (!_sawGrunwald && !runner->HasItemCount(ITEM_GRUNWALDS_HEAD))
+        {
+            AssistRunner(runner);
+            return;
+        }
+
+        Talk(SAY_ARMING_EXPLOSIVES, runner->GetGUID());
+        me->InterruptNonMeleeSpells(false);
+        me->AttackStop();
+        DoCast(me, SPELL_ARM_EXPLOSIVES);
+        SetState(STATE_ARMING);
+    }
+
+    // Mariel, or whatever else is on the runner
+    void AssistRunner(Player* runner)
+    {
+        if (me->getVictim())
+            return;
+
+        if (Creature* mariel = me->FindNearestCreature(NPC_MARIEL_DAWNSONG, 40.0f))
+            if (mariel->isInCombat() && mariel->getVictim() && (mariel->getVictim() == runner || mariel->getVictim() == me))
+                AttackStart(mariel);
+    }
+
+    void ReadyParachute(Player* runner)
+    {
+        // The cast was interrupted or found no destination: the barrel all the same
+        if (!ObjectAccessor::GetCreature(*me, _explosivesGUID))
+            me->SummonCreature(NPC_SHARPSHIVS_EXPLOSIVES, ExplosivesPos, TEMPSUMMON_TIMED_DESPAWN, 180000);
+
+        Talk(SAY_SET_TO_BLOW, runner->GetGUID());
+
+        if (TempSummon* parachute = me->SummonCreature(NPC_SHARPSHIVS_PARACHUTE, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, RUN_TIME_LIMIT))
+        {
+            _parachuteGUID = parachute->GetGUID();
+            parachute->EnterVehicle(me, SEAT_PARACHUTE, true);
+        }
+
+        me->InterruptNonMeleeSpells(false);
+        me->AttackStop();
+        DoCast(me, SPELL_READY_PARACHUTE);
+        SetState(STATE_READYING);
+    }
+
+    void StartGlide()
+    {
+        if (Creature* parachute = ObjectAccessor::GetCreature(*me, _parachuteGUID))
+            parachute->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+
+        LaunchGlide();
+        SetState(STATE_GLIDE);
+    }
+
+    void LaunchGlide()
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->InterruptNonMeleeSpells(false);
+        me->AttackStop();
+        me->DeleteThreatList();
+        me->CombatStop(true);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        // Kept aloft until she lands
+        me->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+
+        Movement::PointsArray path;
+        path.push_back(G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()));
+        // From the roof over the parapet; from anywhere else (a run given up on the wall) straight down
+        if (me->GetPositionZ() > GlideRimPos.GetPositionZ() - 10.0f && me->GetExactDist2d(&TowerMiddle) < 12.0f)
+            path.push_back(G3D::Vector3(GlideRimPos.GetPositionX(), GlideRimPos.GetPositionY(), GlideRimPos.GetPositionZ()));
+        path.push_back(G3D::Vector3(_postPos.GetPositionX(), _postPos.GetPositionY(), _postPos.GetPositionZ()));
+
+        // About 80 yd at most, far inside the compressed spline's reach; sent uncompressed all the same
+        Movement::MoveSplineInit init(*me);
+        init.MovebyPath(path);
+        init.SetFly();
+        init.SetUncompressed();
+        init.SetVelocity(SlinkyGlideSpeed);
+        init.Launch();
+    }
+
+    void Land(Player* runner)
+    {
+        if (runner->GetVehicleBase() == me)
+            runner->ExitVehicle();
+
+        // "As the duo lands, the tower explodes" (wiki): the barrel's own blast and fire
+        if (Creature* explosives = ObjectAccessor::GetCreature(*me, _explosivesGUID))
+        {
+            explosives->CastSpell(explosives, SPELL_EXPLOSION, true);
+            explosives->CastSpell(explosives, SPELL_LOW_POLY_FIRE, true);
+            explosives->DespawnOrUnsummon(RUN_FIRE_TIME);
+        }
+        _explosivesGUID.Clear();
+
+        RestorePost(true);
+    }
+
+    // The run ends without the ride down
+    void GiveUp()
+    {
+        Player* runner = GetRunner();
+        bool wasAway = _away;
+
+        if (runner && runner->IsInWorld())
+        {
+            bool wasRiding = false;
+            if (Unit* base = runner->GetVehicleBase())
+            {
+                if (base == me || IsTowerSeat(base->GetEntry()))
+                {
+                    runner->ExitVehicle();
+                    wasRiding = true;
+                }
+            }
+            RemoveRappelAuras(runner);
+
+            // Nobody falls and nobody is left up there. Out of a seat on the wall or from under her he is in the air (he may
+            // have stepped out by himself a moment ago): a parachute. Standing on the roof (the four minutes, the quest
+            // abandoned): she tells him and he is set down at her post, where the gossip option starts another run
+            if (wasAway && runner->IsAlive() && runner->GetMapId() == me->GetMapId())
+            {
+                bool onRoof = !wasRiding && runner->GetPositionZ() > TowerRoofMinZ && runner->GetExactDist2d(&TowerMiddle) < TowerRoofRadius;
+                bool aboveGround = runner->GetPositionZ() > _postPos.GetPositionZ() + 5.0f && runner->GetExactDist2d(&TowerMiddle) < 80.0f;
+                if (runner->GetExactDist(me) < 60.0f)
+                    Talk(SAY_RUN_OVER, runner->GetGUID());
+                if (onRoof)
+                    runner->NearTeleportTo(TowerFootPos.GetPositionX(), TowerFootPos.GetPositionY(), TowerFootPos.GetPositionZ(), runner->GetOrientation());
+                else if (wasRiding || aboveGround)
+                    runner->CastSpell(runner, SPELL_PARACHUTE, true);
+            }
+        }
+
+        DismissSummons();
+        ClearRun();
+
+        if (!wasAway)
+            return;
+
+        if (me->GetVehicleBase())
+            me->ExitVehicle();
+
+        // Still at her post (the first seat was missing): nothing to fly
+        if (me->GetExactDist(&_postPos) < 5.0f)
+        {
+            RestorePost(true);
+            return;
+        }
+
+        LaunchGlide();
+        _tick = RUN_TICK;
+        SetState(STATE_RETURN);
+    }
+
+    void DismissSummons()
+    {
+        if (Creature* parachute = ObjectAccessor::GetCreature(*me, _parachuteGUID))
+        {
+            // Out of the seat first, then gone
+            parachute->ExitVehicle();
+            parachute->DespawnOrUnsummon();
+        }
+        _parachuteGUID.Clear();
+
+        if (Creature* explosives = ObjectAccessor::GetCreature(*me, _explosivesGUID))
+            explosives->DespawnOrUnsummon();
+        _explosivesGUID.Clear();
+    }
+
+    void EjectStrangers()
+    {
+        Vehicle* kit = me->GetVehicleKit();
+        if (!kit)
+            return;
+
+        std::list<Unit*> strangers;
+        for (auto const& seat : kit->Seats)
+            if (Unit* passenger = ObjectAccessor::GetUnit(*me, seat.second.Passenger.Guid))
+                if (passenger->GetTypeId() == TYPEID_PLAYER && passenger->GetGUID() != _runnerGUID)
+                    strangers.push_back(passenger);
+
+        for (Unit* passenger : strangers)
+            passenger->ExitVehicle();
+    }
+
+    static void RemoveRappelAuras(Player* runner)
+    {
+        runner->RemoveAurasDueToSpell(SPELL_RAPPEL_UP_BUILDING_1);
+        runner->RemoveAurasDueToSpell(SPELL_RAPPEL_UP_BUILDING_2);
+        runner->RemoveAurasDueToSpell(SPELL_RAPPEL_UP_BUILDING_3);
+    }
+
+    // The seats can be left (VehicleSeat flag CAN_ENTER_OR_EXIT): a runner who did is falling, and the run is over. One who
+    // waits for his next seat (waitOnSeat, the join event of the next update) is still on his way
+    bool HasLeftHisSeat(Player* runner) const
+    {
+        Unit* base = runner->GetVehicleBase();
+        switch (_state)
+        {
+            case STATE_CLIMB_1:
+            case STATE_CLIMB_2:
+            case STATE_CLIMB_3:
+                return !runner->waitOnSeat && (!base || !IsTowerSeat(base->GetEntry()));
+            case STATE_GLIDE:
+                return !runner->waitOnSeat && base != me;
+            default:
+                return false;
+        }
+    }
+
+    static bool IsTowerSeat(uint32 entry)
+    {
+        return entry == NPC_TOWER_SEAT_01 || entry == NPC_TOWER_SEAT_02 || entry == NPC_TOWER_SEAT_03;
+    }
+
+    void ClearRun()
+    {
+        _runnerGUID.Clear();
+        _state = STATE_IDLE;
+        _stateTime = 0;
+        _runTime = 0;
+        _stageTime = 0;
+        _boarded = false;
+        _strangers = false;
+        _sawGrunwald = false;
+        _saidWait = false;
+    }
+
+    // Back at the foot of the tower as the quest giver
+    void RestorePost(bool arrived)
+    {
+        DismissSummons();
+        ClearRun();
+
+        me->SetFlightMovement(CreatureFlightMovementType::None);
+        me->SetCanFly(false);
+        me->SetDisableGravity(false);
+        me->SetHomePosition(_postPos);
+        if (arrived)
+        {
+            me->GetMotionMaster()->Clear();
+            me->GetMotionMaster()->MoveIdle();
+            me->DeleteThreatList();
+            me->CombatStop(true);
+            // The facing goes with the teleport
+            me->NearTeleportTo(_postPos.GetPositionX(), _postPos.GetPositionY(), _postPos.GetPositionZ(), _postPos.GetOrientation());
+        }
+
+        me->SetReactState(REACT_AGGRESSIVE);
+        // Absolute: an emptied seat sets the spellclick flag on its vehicle (Vehicle::RemovePassenger)
+        me->SetUInt32Value(UNIT_FIELD_NPC_FLAGS, _npcFlags);
+        _away = false;
+    }
+
+    Position _postPos;
+    uint32 _npcFlags;
+    ObjectGuid _runnerGUID;
+    ObjectGuid _explosivesGUID;
+    ObjectGuid _parachuteGUID;
+    SlinkyState _state = STATE_IDLE;
+    uint32 _stateTime = 0;
+    uint32 _runTime = 0;
+    uint32 _stageTime = 0;
+    uint32 _tick = RUN_TICK;
+    bool _away = false;         // not at her post (npcflag 0, passive or fighting on the roof)
+    bool _boarded = false;
+    bool _strangers = false;
+    bool _sawGrunwald = false;
+    bool _saidWait = false;     // "wait for Grunwald" is said once per run
+};
+
+float const TowerLoginRange     = 60.0f;    // from TowerMiddle: the wall seats, the roof and her glide to the post (48 yd)
+float const TowerLoginMidAirYd  = 5.0f;
+uint32 const MapKalimdor        = 1;
+
+// A runner who logged out on a wall seat or under Slinky is saved where he sat, 26 to 60 yd up, and one who logged out on the
+// roof logs in on it with Slinky gone. At login (MoP's rule): a living player within 60 yd of the tower who is more than 5 yd
+// above the ground with nothing holding him up (no vehicle, transport, taxi, mount or flight), or who stands on its roof with
+// the quest in his log, is set down at Slinky's post. Nobody else is touched: not a player on the stairs or the floors of the
+// tower (the ground is under his feet), not one on the roof without the quest.
+// Threads (Legion): OnLogin runs on the world thread while the map may already update the player, so the check is queued on
+// the player (Unit::AddDelayedEvent, run by Player::Update on the map thread), as zone_badlands_fuselight.cpp does. MoP's
+// timing is kept: held in the air at once, set down 3 s later (the client is still on its loading screen at first).
+class player_azshara_tower_login : public PlayerScript
+{
+public:
+    player_azshara_tower_login() : PlayerScript("player_azshara_tower_login") { }
+
+    void OnLogin(Player* player) override
+    {
+        if (player->GetMapId() != MapKalimdor)
+            return;
+
+        player->AddDelayedEvent(1, [player]() -> void
+        {
+            if (!player->IsInWorld() || !IsStranded(player))
+                return;
+
+            HoldInAir(player);
+            player->AddDelayedEvent(3000, [player]() -> void
+            {
+                if (!player->IsInWorld())
+                    return;
+
+                if (!player->IsBeingTeleported() && IsStranded(player))
+                {
+                    player->SetFallInformation(0, TowerFootPos.GetPositionZ());
+                    player->NearTeleportTo(TowerFootPos.GetPositionX(), TowerFootPos.GetPositionY(), TowerFootPos.GetPositionZ(), player->GetOrientation());
+                }
+
+                ScheduleGravityRestore(player);
+            });
+        });
+    }
+
+private:
+    static bool IsHeldUp(Player* player)
+    {
+        return player->GetVehicle() || player->GetTransport() || player->isInFlight() || player->IsMounted()
+            || player->HasAuraType(SPELL_AURA_FLY) || player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED);
+    }
+
+    static bool IsStranded(Player* player)
+    {
+        if (player->GetMapId() != MapKalimdor || !player->IsAlive() || player->isGameMaster() || IsHeldUp(player))
+            return false;
+
+        if (player->GetExactDist2d(&TowerMiddle) > TowerLoginRange || player->GetPositionZ() < TowerFootPos.GetPositionZ() + TowerLoginMidAirYd)
+            return false;
+
+        float const ground = player->GetMap()->GetHeight(player->GetPhases(), player->GetPositionX(), player->GetPositionY(),
+            player->GetPositionZ(), true, 500.0f);
+        if (ground <= INVALID_HEIGHT || player->GetPositionZ() - ground > TowerLoginMidAirYd)
+            return true;
+
+        // On the roof itself
+        if (player->GetPositionZ() < TowerRoofMinZ || player->GetExactDist2d(&TowerMiddle) > TowerRoofRadius)
+            return false;
+
+        QuestStatus status = player->GetQuestStatus(QUEST_LIGHTNING_STRIKE_ASSASSINATION);
+        return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    }
+};
+
+// 36716, 36718, 36720 - Tower Scaling Vehicle Seat 01-03 (the runner's); 36755 - Tower Scaling Vehicle NPC Seat 03 (Slinky's)
+// The last stage of the climb hangs its rider on the outside of the parapet (VehicleSeat 6349, 4 yd behind and 5 yd below the
+// bunny), and a rider who leaves a seat is put at the vehicle's own position, here on the rim of the roof. Whoever leaves a
+// third seat, however the ride ended, is set down on the roof itself instead (MoP's spots). Legion asks the exit spot of the
+// vehicle's AI only (Unit::_ExitVehicle -> CreatureAI::CalcExitVehiclePos), so Slinky's own last seat names hers.
+// A logout on a seat is player_azshara_tower_login's business.
+struct npc_azshara_tower_seat : public NullCreatureAI
+{
+    npc_azshara_tower_seat(Creature* creature) : NullCreatureAI(creature) { }
+
+    void CalcExitVehiclePos(Position& pos) override
+    {
+        if (me->GetEntry() == NPC_TOWER_SEAT_03)
+            pos.Relocate(PlayerRoofPos);
+        else if (me->GetEntry() == NPC_TOWER_NPC_SEAT_03)
+            pos.Relocate(SlinkyRoofPos);
+    }
+};
+
+} // namespace azshara_c3e
+
+// --- end S-C3e ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -7024,4 +7912,9 @@ void AddSC_azshara()
         new player_azshara_gob_squad();
     }
     // --- end S-C2 ---
+    // --- S-C3e: 14464 Lightning Strike Assassination, 24467 Fade to Black ---
+    new GenericCreatureScript<azshara_c3e::npc_azshara_slinky_sharpshiv>("npc_azshara_slinky_sharpshiv");
+    new GenericCreatureScript<azshara_c3e::npc_azshara_tower_seat>("npc_azshara_tower_seat");
+    new azshara_c3e::player_azshara_tower_login();
+    // --- end S-C3e ---
 }
