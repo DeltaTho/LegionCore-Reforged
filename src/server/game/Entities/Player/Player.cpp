@@ -32641,8 +32641,11 @@ void Player::SetClientControl(Unit* target, bool allowMove)
     // a player can never client control nothing
     ASSERT(target);
 
-    // still affected by some aura that shouldn't allow control, only allow on last such aura to be removed
-    if (target->HasUnitState(UNIT_STATE_CONTROLLED))
+    // still affected by some aura that shouldn't allow control, only allow on last such aura to be removed.
+    // Only fear and confusion: their ends (SetFeared/SetConfused) hand control back, a stun's end (SetStunned) does not.
+    // A stun is held by the root and UNIT_FLAG_STUNNED instead, as in TrinityCore (and AzerothCore, CPP): with STUNNED here a
+    // player stunned while leaving a CAN_CONTROL vehicle or a possess (RemoveCharmedBy) was told "no control" for good.
+    if (target->HasUnitState(UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED))
         allowMove = false;
 
     // don't allow possession to be overridden
