@@ -1806,6 +1806,28 @@ struct npc_azshara_vile_splash : public SmartAI
     }
 };
 
+// 36130 - Scalding Water Lord (14324 Full of Hot Water)
+// What the player sees: the Lord he summoned at the stone stays for as long as the fight lasts and his body lies for the
+// usual corpse time, to be looted of the Globe of Boiling Water. A Lord nobody fights is gone 90 s after the summon, or
+// 90 s after his last fight ended.
+// 68422 summons him for 90 s through SummonProperties 66, which Spell::EffectSummonType makes a TEMPSUMMON_TIMED_DESPAWN:
+// removed at 90 s whatever he is doing, alive or as a corpse with the quest item in it. The summon keeps its 90 s but
+// counts them only while he is alive and out of combat (TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, TempSummon::Update), and goes
+// with his corpse. Legion's own smart_scripts rows (run, step out, yell at his summoner, attack him, Searing Strike and
+// Boiling Burn) run as before. Ours: no source says what became of a Lord at 90 s.
+struct npc_azshara_scalding_water_lord : public SmartAI
+{
+    npc_azshara_scalding_water_lord(Creature* creature) : SmartAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (TempSummon* summon = me->ToTempSummon())
+            summon->SetTempSummonType(TEMPSUMMON_TIMED_OR_DEAD_DESPAWN);
+
+        SmartAI::IsSummonedBy(summoner);
+    }
+};
+
 // --- end S-B1 ---
 
 void AddSC_azshara()
@@ -1842,5 +1864,6 @@ void AddSC_azshara()
     // --- S-B1: 14295 Sisters of the Sea, 14323 Absorbent, 14324 Full of Hot Water, 14345 Wash Out ---
     RegisterCreatureAI(npc_azshara_sea_sister);
     RegisterCreatureAI(npc_azshara_vile_splash);
+    RegisterCreatureAI(npc_azshara_scalding_water_lord);
     // --- end S-B1 ---
 }
