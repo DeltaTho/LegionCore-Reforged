@@ -4881,6 +4881,163 @@ private:
     ObjectGuid flareUserGUID;
 };
 
+enum AzsharaHaloDrops
+{
+    NPC_AZ_WOUNDED_SOLDIER              = 36922,
+
+    SPELL_AZ_RESURRECTION               = 69640,    // 3 s cast, a nearby Wounded Soldier still down (conditions, sql 2026_12_29_76)
+    SPELL_AZ_PERMANENT_FEIGN_DEATH      = 29266,    // the soldier is still down (Legion = TDB 12.1; MoP 114371)
+
+    AZ_PRIEST_DATA_SOLDIER_RAISED       = 1,        // Wounded Soldier SmartAI -> the priest whose Resurrection raised it
+};
+
+// Halo Drops: how far above the flare's spot the priest appears. Ours (MoP's), no source gives it.
+static float const AzHaloDropHeight = 20.0f;
+// Halo Drops: Sergeant Hort's camp on the Shattered Strand, where a raised soldier runs to, and how far he gets before his
+// despawn hides him. Ours (MoP's).
+static Position const AzHaloDropsCamp = { 3398.0f, -5655.1f, 7.3f, 0.0f };
+static float const AzHaloSoldierRun = 20.0f;
+
+// Airborne Priest 36937 (quest 24436 Halo Drops). Summon Airborne Priest 69624 (Sanctified Flaregun 49679) puts him in front of
+// a Wounded Soldier that is still down, AzHaloDropHeight above the ground (spell_azshara_summon_airborne_priest).
+// Sourced (MoP research: wiki, Wowhead comments; broadcast texts 36793-36809): he comes down from the air, says a landing
+// line, raises the soldier with Resurrection 69640 and says an after-line; the credit is the flare user's. The sources are
+// silent on groups: his group in reward distance shares it (the core's rule for event credit).
+// Ours (MoP's): the height, the 8 s he stays after landing, that the soldier runs toward Sergeant Hort's camp, and the
+// parachute (the sniffed data carries 56093 on the Dozercism priest only).
+struct npc_azshara_airborne_priest : public npc_azshara_airborne_priest_base
+{
+    npc_azshara_airborne_priest(Creature* creature) : npc_azshara_airborne_priest_base(creature) { }
+
+    enum
+    {
+        SAY_LANDING             = 0,
+        SAY_AFTER_REVIVE        = 1,
+
+        EVENT_AFTER_REVIVE      = 1,
+        EVENT_LEAVE,
+    };
+
+    void SetData(uint32 id, uint32 /*value*/) override
+    {
+        // the soldier this priest's Resurrection hit has stood up (its SmartAI)
+        if (id != AZ_PRIEST_DATA_SOLDIER_RAISED || credited)
+            return;
+
+        credited = true;
+        // the flare's owner and, as for any event credit, his group within reward distance
+        if (Player* player = GetPlayer(summonerGUID))
+            player->RewardPlayerAndGroupAtEvent(NPC_AZ_WOUNDED_SOLDIER, player);
+        events.ScheduleEvent(EVENT_AFTER_REVIVE, 1000);
+    }
+
+protected:
+    bool OnSummoned(Unit* summoner) override
+    {
+        return summoner->GetTypeId() == TYPEID_PLAYER;
+    }
+
+    Position GetLandingPosition() const override
+    {
+        // back to where the spell had put its destination: on the soldier's own floor, in front of him. The height is not
+        // searched from up here (a roof or a branch between the two would win); only the last step is left to the map.
+        Position landing = me->GetPosition();
+        landing.m_positionZ -= AzHaloDropHeight;
+        float ground = me->GetMap()->GetHeight(me->GetPhases(), landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ() + 2.0f);
+        if (ground > INVALID_HEIGHT && std::fabs(ground - landing.GetPositionZ()) <= 3.0f)
+            landing.m_positionZ = ground;
+        return landing;
+    }
+
+    void OnLanded() override
+    {
+        Creature* soldier = FindSoldier(true);
+        if (!soldier)
+        {
+            // somebody else's priest was quicker
+            events.ScheduleEvent(EVENT_LEAVE, 3000);
+            return;
+        }
+
+        me->SetFacingToObject(soldier);
+        if (Player* player = GetPlayer(summonerGUID))
+            Talk(SAY_LANDING, player->GetGUID());
+        else
+            Talk(SAY_LANDING);
+        me->CastSpell(soldier, SPELL_AZ_RESURRECTION, false);
+        events.ScheduleEvent(EVENT_LEAVE, 8000);
+    }
+
+    void HandleEvent(uint32 eventId) override
+    {
+        switch (eventId)
+        {
+            case EVENT_AFTER_REVIVE:
+                if (Player* player = GetPlayer(summonerGUID))
+                    Talk(SAY_AFTER_REVIVE, player->GetGUID());
+                else
+                    Talk(SAY_AFTER_REVIVE);
+                SendSoldierOff();
+                break;
+            case EVENT_LEAVE:
+                me->DespawnOrUnsummon();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    // the nearest soldier within 15 yd that is still down (down = true) or has just been raised
+    Creature* FindSoldier(bool down) const
+    {
+        Creature* soldier = nullptr;
+        std::list<Creature*> soldiers;
+        me->GetCreatureListWithEntryInGrid(soldiers, NPC_AZ_WOUNDED_SOLDIER, 15.0f);
+        for (Creature* candidate : soldiers)
+            if (candidate->IsAlive() && candidate->HasAura(SPELL_AZ_PERMANENT_FEIGN_DEATH) == down
+                && (!soldier || me->GetExactDist(candidate) < me->GetExactDist(soldier)))
+                soldier = candidate;
+        return soldier;
+    }
+
+    // "The Wounded Soldier then runs off": the one just raised, toward the camp. The point is taken along the ground (it stops
+    // at the first obstacle) and the move is pathfound, so slopes and the waterline are followed.
+    void SendSoldierOff()
+    {
+        Creature* soldier = FindSoldier(false);
+        if (!soldier)
+            return;
+
+        float const reach = std::min(AzHaloSoldierRun, soldier->GetExactDist2d(AzHaloDropsCamp.GetPositionX(), AzHaloDropsCamp.GetPositionY()));
+        Position spot = soldier->GetFirstCollisionPosition(reach, soldier->GetAngle(&AzHaloDropsCamp) - soldier->GetOrientation());
+        soldier->SetWalk(false);
+        soldier->GetMotionMaster()->MovePoint(0, spot);
+    }
+
+    bool credited = false;
+};
+
+// Summon Airborne Priest 69624 (Sanctified Flaregun 49679, quest 24436). Effect 0 summons the priest in front of a nearby
+// Wounded Soldier still down (conditions, sql 2026_12_29_76; without such a soldier the core fails the cast itself with
+// "Invalid target", Spell::SelectImplicitNearbyTargets). This core has no destination hook: the summon point is lifted in
+// the effect handler, which runs before the summon (Spell::HandleEffects), so that the priest drops in.
+class spell_azshara_summon_airborne_priest : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_summon_airborne_priest);
+
+    void LiftSummonPoint(SpellEffIndex /*effIndex*/)
+    {
+        if (WorldLocation* dest = GetHitDest())
+            dest->m_positionZ += AzHaloDropHeight;
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_azshara_summon_airborne_priest::LiftSummonPoint, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
 // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
 
 
@@ -9844,6 +10001,8 @@ void AddSC_azshara()
     // --- S-B4e: 14423 Dozercism, 24436 Halo Drops, 14308 / 14310 Fireliminator ---
     RegisterSpellScript(spell_azshara_airdrop_a_priest);
     RegisterCreatureAI(npc_azshara_airborne_goblin_priest);
+    RegisterCreatureAI(npc_azshara_airborne_priest);
+    RegisterSpellScript(spell_azshara_summon_airborne_priest);
     // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
     RegisterGameObjectAI(go_azshara_secret_lab_archives);
     RegisterGameObjectAI(go_azshara_specimen_cage);
