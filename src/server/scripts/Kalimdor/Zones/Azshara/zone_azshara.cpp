@@ -9983,6 +9983,1204 @@ private:
 };
 
 // --- S-Da end ---
+// --- S-Db: 28849 / 26388 Twilight Skies ---
+//
+// The flight of the Spear of Durotar from the Southern Rocketway Terminus to the Twilight Highlands (26388), ported
+// from MoP's zone_azshara_d2.cpp, and the countdown on the terminus roof.
+//
+// go_azshara_spear_of_durotar                 the zeppelin 203626 (GameObjectAI): phase 236 for whoever is aboard, the
+//                                             crew's lines, the fleet, the attack, the parachutes, the end of the flight
+// npc_azshara_rampless_debarkation_device     50368, the parachute a passenger rides down to Admiral Stonefist
+// npc_azshara_deck_parachute                  42603: a mounted passenger's click works too
+// spell_azshara_parachute_fling               79418 / 94154: the jumper leaves the zeppelin before the device appears
+// spell_azshara_transport_phase_aura_aboard   85287: the party area aura reaches only group members who are aboard
+//
+// Legion differences from MoP's script (each read in this tree):
+// - TransportScript has no OnUpdate here (Transport::Update: sScriptMgr->OnTransportUpdate is commented out), and a
+//   TransportScript cannot share the gameobject's ScriptName with a GameObjectScript (ScriptRegistryCompositum::
+//   SetScriptNameInContext asserts on a name registered twice). The whole flight is the gameobject's AI: UpdateAI runs
+//   at the start of every Transport::Update, and the path node is read from the transport's clock and key frames.
+// - The path's two teleport frames (node 24, the last on Kalimdor, and node 119 above Dragonmaw Port) are left in the
+//   tick they are reached (Transport::Update -> TeleportTransport). What must happen on the old map is done a second
+//   before arrival there, by the clock: the gunners go before node 24; everyone aboard is flung and every summon
+//   despawned before node 119 (TeleportTransport only RemovePassenger's summoned passengers, it does not unsummon them).
+// - A creature's text reaches only players in its phase here (PlayerDistWorker -> InSamePhase), so the lines are plain
+//   creature texts: no personal sending as on MoP. Say range is 40 yd (worldserver.conf ListenRange.Say); the deck is
+//   35 yd long.
+// - A phase aura's removal recalculates from the definitions and the remaining auras (PhaseMgr::
+//   UnRegisterPhasingAuraEffect -> Recalculate): MoP's spell_azshara_transport_phase_aura is not needed.
+// - Vehicle::AddPassenger seats a unit on its next update (VehicleJoinEvent): a summoned rider cannot be checked right
+//   after EnterVehicle. It is kept with the summons either way and goes with them.
+// - TARGET_DEST_DB never reaches a spell script's destination hook (Spell::SelectImplicitCasterDestTargets returns
+//   first). Parachute Fling therefore has no spell_target_position row: its device is summoned at the jumper (the
+//   row-less fall-back), which is what MoP's script did by relocating the destination.
+
+#include "CreatureTextMgr.h"
+#include "GameObjectAI.h"
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
+#include "TemporarySummon.h"
+#include "Transport.h"
+#include "TransportMgr.h"
+#include "Vehicle.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <list>
+#include <mutex>
+
+namespace TwilightSkies
+{
+    enum Data
+    {
+        QUEST_TWILIGHT_SKIES            = 26388,
+        NPC_TWILIGHT_SKIES_CREDIT       = 42977,
+        GO_THE_SPEAR_OF_DUROTAR         = 203626,
+        NPC_RAMPLESS_DEBARKATION_DEVICE = 50368,
+        PHASE_SPEAR_OF_DUROTAR          = 236,
+
+        // the Spear's crew: creature rows on map 741, loaded as its static passengers
+        NPC_CAPTAIN_KRAZZ               = 42195,
+        NPC_FERGUS_GEARCHUM             = 42243,
+        NPC_KORKRON_AIR_MARINE          = 42300,
+        NPC_AIR_DEFENSE_CANNON          = 42314,
+        NPC_FORMATION_BUNNY_02          = 42245,    // vehicle 878: The Indomitable, The Impervious
+        NPC_FORMATION_BUNNY_03          = 42246,    // vehicle 879: The Skyshredder
+        NPC_FORMATION_BUNNY_04          = 42247,    // vehicle 880: Heart of Orgrimmar
+        NPC_AIR_SUPPORT_BUNNY           = 42255,    // vehicle 881: the air support squadrons
+        NPC_GARROSH_FORMATION_BUNNY     = 42267,    // vehicle 883: Garrosh's Airship
+        NPC_DRAKE_RIGGING_BUNNY         = 42576,    // vehicle 905: the drakes that board the Spear
+        NPC_DEATHWING_RIDE_VEHICLE      = 51033,    // vehicle 1435: Deathwing
+        NPC_EXPLOSION_BUNNY             = 43868,
+        NPC_EXPLOSION_BUNNY_LARGE       = 43869,
+        NPC_SOUND_BUNNY                 = 51137,
+
+        // summoned for the flight
+        NPC_THE_INDOMITABLE             = 42204,    // vehicle 902
+        NPC_THE_IMPERVIOUS              = 42205,    // vehicle 889
+        NPC_THE_SKYSHREDDER             = 42206,
+        NPC_HEART_OF_ORGRIMMAR          = 42207,
+        NPC_MAIN_AIR_SUPPORT_FLEET      = 42254,
+        NPC_AIR_SUPPORT_FLEET_LEFT      = 42257,
+        NPC_AIR_SUPPORT_FLEET_RIGHT     = 42258,
+        NPC_GARROSHS_AIRSHIP            = 42268,    // vehicle 884
+        NPC_GARROSH_HELLSCREAM          = 42277,
+        NPC_ZEPPELIN_EATER              = 42320,
+        NPC_ZEPPELIN_EATER_2            = 42519,
+        NPC_ZEPPELIN_EATER_3A           = 42561,
+        NPC_ZEPPELIN_EATER_3B           = 42566,
+        NPC_ZEPPELIN_EATER_3C           = 42567,
+        NPC_ZEPPELIN_EATER_3D           = 42568,
+        NPC_TWILIGHT_DRAKE_SWARMER      = 42577,
+        NPC_DEATHWING                   = 50369,
+        NPC_DECK_PARACHUTE              = 42603,
+        NPC_KRAZZWORKS_SKY_MARSHALL     = 48535,    // the gunner of each deck cannon (vehicle 1431 seat 0)
+
+        SPELL_TRANSPORT_PHASE_AURA      = 85287,    // party area aura, phase 236, 2 s
+        SPELL_LOAD_SCREEN_PHASE_AURA    = 85297,    // phase 236, 70 s
+        SPELL_PARACHUTE_FLING           = 79418,
+        SPELL_PARACHUTE_FLING_AUTO      = 94154,
+        SPELL_EXPLOSION_FIRE_ENORMOUS   = 94174,    // unsourced for this flight (MoP's choice)
+        SPELL_PARACHUTE                 = 45472,
+        SPELL_FLAK_BARRAGE              = 87985,
+        SPELL_LARGE_AIR_FLEET_FX        = 78843,
+        SPELL_SMALL_AIR_FLEET_FX_LEFT   = 78844,
+        SPELL_SMALL_AIR_FLEET_FX_RIGHT  = 78860,
+        SPELL_GARROSH_AIRSHIP_FX        = 78865,
+        SPELL_AIR_FLEET_VEERS_OFF       = 78911,
+        SPELL_SPINNING_OUT_OF_CONTROL   = 78905,
+        SPELL_SOUND_ENGINE_STARTUP      = 94206,
+        SPELL_SOUND_ENGINE_LOOP         = 94209,
+        SPELL_SOUND_ENGINE_LOOP_ZEP_2   = 94212,
+        SPELL_SOUND_ENGINE_LOOP_ZEP_3   = 94213,
+        SPELL_SOUND_MAIN_SQUADRON       = 94217,
+        SPELL_SOUND_SQUADRON_VEER_AWAY  = 94219,
+        SPELL_SOUND_LEFT_SQUADRON       = 94220,
+        SPELL_SOUND_RIGHT_SQUADRON      = 94221,
+        SPELL_SOUND_ZEP_AMBIENT         = 94225,
+        SPELL_SOUND_OUT_OF_CONTROL      = 94268,
+        SPELL_SOUND_EXPLOSION           = 94274,
+        SPELL_SOUND_OUT_OF_CONTROL_LOOP = 94277,
+        SPELL_SOUND_KLAXON_LOOP         = 94278,
+        SPELL_SOUND_DRAGON_ATTACK       = 94290,
+        SPELL_SOUND_DEATHWING_AGGRO     = 94292,
+        SPELL_SOUND_DRAGON_ON_ZEPPELIN  = 94308,
+        SPELL_SOUND_DRAGON_BREATH       = 94309,
+
+        // TaxiPathNode 2265 (7.3.5 DB2: nodes 0-25 on Kalimdor, 26-120 on Eastern Kingdoms)
+        NODE_FIRST                      = 1,        // first key frame of a round (node 0 is a spline control point)
+        NODE_TERMINUS                   = 15,       // map 1, 40 s stop
+        NODE_BEFORE_THE_SEA             = 23,
+        NODE_LAST_ON_KALIMDOR           = 24,       // teleport frame: the continent change happens on arrival
+        NODE_BARADIN_BAY                = 27,       // map 0, 30 s stop, first frame after the continent change
+        NODE_THANDOL_SPAN               = 56,       // the Heart of Orgrimmar goes down
+        NODE_HIGHLANDS_COAST            = 85,       // the air guard leaves
+        NODE_WARCHIEF                   = 99,       // Garrosh's Airship goes down
+        NODE_BREAKING_UP                = 101,
+        NODE_PARACHUTES                 = 109,      // 817 yd of path before the last node
+        NODE_LAST                       = 119,      // above Dragonmaw Port; teleport frame back to Kalimdor
+
+        BARADIN_WAIT                    = 20 * IN_MILLISECONDS,   // for the first passenger to come out of the loading screen
+        BAIL_OUT_BEFORE_LAST_NODE       = 7 * IN_MILLISECONDS,    // the automatic fling, counted back from node 119
+        BEFORE_TELEPORT                 = 1 * IN_MILLISECONDS,    // what must happen on the old map, before a teleport frame
+
+        SUMMON_LIFETIME                 = 10 * MINUTE * IN_MILLISECONDS    // backstop; the script despawns its summons itself
+    };
+
+    // When the Spear next docks at the terminus (getMSTime clock), for the Loudspeaker's countdown. The transport is
+    // updated by the map it is on, the Loudspeaker by Kalimdor: an atomic is all they share.
+    std::atomic<uint32> SpearDockAt{ 0 };
+    std::atomic<bool> SpearDockKnown{ false };
+
+    // The groups of those who left the Spear by parachute on this flight (written by spell_azshara_parachute_fling in
+    // the jumper's map thread, read and cleared by the Spear's AI).
+    std::mutex JumpedGroupsLock;
+    std::vector<ObjectGuid> JumpedGroups;
+
+    // Where the Emergency Rampless Debarkation Device sets its rider down. Retail's device came down on Admiral
+    // Stonefist's ship (-3907.5 -6785.8 10.0, phase 229 in both TDBs); world_legion has no ship there and stands
+    // Stonefist on the quay at -3814.66 -6632.6 14.8, so the device lands beside him, on the spot UWOW's own stand-in
+    // teleported players to (smart_scripts 50367 id 1).
+    Position const StonefistLanding = { -3814.11f, -6634.07f, 15.178f, 5.2879f };
+
+    // riding the Debarkation Device (and not, say, the back seat of somebody's mount)
+    bool IsOnTheDevice(Unit const* unit)
+    {
+        Unit const* base = unit->GetVehicleBase();
+        return base && base->GetEntry() == NPC_RAMPLESS_DEBARKATION_DEVICE;
+    }
+
+    enum StepKind
+    {
+        STEP_TALK,      // a = entry, b = text group, side
+        STEP_CAST,      // a = entry, b = spell, side: the crew member casts it on itself
+        STEP_DO         // a = action
+    };
+
+    enum StepAction
+    {
+        DO_LOAD_SCREEN,
+        DO_FLEET,
+        DO_HEART_TOO_LOW,
+        DO_HEART_CRASH,
+        DO_AIR_SUPPORT_VEERS_OFF,
+        DO_AIR_SUPPORT_GONE,
+        DO_DRAGONS_ATTACK,
+        DO_CANNONS_FIRE,
+        DO_WARCHIEF_BOARDED,
+        DO_WARCHIEF_DOWN,
+        DO_DEATHWING,
+        DO_DEATHWING_MOVES,
+        DO_DEATHWING_LEAVES,
+        DO_DRAKES_BOARD,
+        DO_OUT_OF_CONTROL,
+        DO_PARACHUTES
+    };
+
+    // side: which of two crew members of one entry, by its place on the deck. 0 = any, 1 = fore (offset x > 0), -1 = aft
+    struct Step
+    {
+        uint32 node;
+        uint32 delay;
+        StepKind kind;
+        uint32 a;
+        uint32 b;
+        int8 side;
+    };
+
+    // The order of the lines is the sniffed order of their text groups and of the players' accounts; which path node
+    // each sits on and the seconds between them are MoP's (unchanged). Delays count from the arrival at the node.
+    Step const Steps[] =
+    {
+        // leaving the terminus (the stop is 40 s)
+        { NODE_TERMINUS,       40500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        0, 0 },   // Take us out, Mister Gearchum.
+        { NODE_TERMINUS,       43500, STEP_TALK, NPC_FERGUS_GEARCHUM,      0, 0 },   // Aye aye, sir.
+        { NODE_TERMINUS,       44000, STEP_CAST, NPC_SOUND_BUNNY,          SPELL_SOUND_ENGINE_STARTUP, -1 },
+        { NODE_TERMINUS,       45000, STEP_CAST, NPC_SOUND_BUNNY,          SPELL_SOUND_ZEP_AMBIENT, -1 },
+        { NODE_TERMINUS,       48500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        1, 0 },   // Chart a course east ...
+        { NODE_BEFORE_THE_SEA,     0, STEP_DO,   DO_LOAD_SCREEN,           0, 0 },
+
+        // Baradin Bay: the fleet and the Warchief's speech (30 s stop)
+        { NODE_BARADIN_BAY,     6000, STEP_DO,   DO_FLEET,                 0, 0 },
+        { NODE_BARADIN_BAY,     9000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        2, 0 },   // Signal the fleet to fall into formation.
+        { NODE_BARADIN_BAY,    13000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   0, 0 },
+        { NODE_BARADIN_BAY,    18000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   1, 0 },
+        { NODE_BARADIN_BAY,    24000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   2, 0 },
+        { NODE_BARADIN_BAY,    30000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   3, 0 },
+        { NODE_BARADIN_BAY,    31500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        3, 0 },   // Order the fleet into close formation.
+        { NODE_BARADIN_BAY,    36000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   4, 0 },
+        { NODE_BARADIN_BAY,    42000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   5, 0 },
+        { NODE_BARADIN_BAY,    47000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   6, 0 },
+        { NODE_BARADIN_BAY,    53000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   7, 0 },   // FOR THE HORDE!
+
+        // the Thandol Span: the Heart of Orgrimmar goes down
+        { 49,                      0, STEP_TALK, NPC_KORKRON_AIR_MARINE,   0, 1 },   // Look - dwarves.
+        { 52,                      0, STEP_TALK, NPC_FERGUS_GEARCHUM,      1, 0 },   // Approaching the Thandol Span, sir.
+        { 56,                      0, STEP_TALK, NPC_CAPTAIN_KRAZZ,        4, 0 },   // Heart of Orgrimmar, you're coming in too low.
+        { 56,                   1000, STEP_DO,   DO_HEART_TOO_LOW,         0, 0 },
+        { 56,                   3500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        5, 0 },   // Pull up! Pull down! PULL SOMETHING!
+        { 56,                   6000, STEP_DO,   DO_HEART_CRASH,           0, 0 },
+        { 56,                   8000, STEP_TALK, NPC_FERGUS_GEARCHUM,      2, 0 },   // Oh, the Goblinity!
+        // groups 6 and 7 in their sniffed order; no account places either line
+        { 56,                  13000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        6, 0 },   // The valley should mask our movements.
+        { 73,                      0, STEP_TALK, NPC_CAPTAIN_KRAZZ,        7, 0 },   // I don't want to see any more mistakes!
+
+        // the Highlands coast: the air guard leaves
+        { 81,                      0, STEP_TALK, NPC_FERGUS_GEARCHUM,      3, 0 },   // Coming up on the Twilight Highlands, Captain.
+        { 85,                      0, STEP_TALK, NPC_FERGUS_GEARCHUM,      4, 0 },   // Alliance naval fleet sighted ...
+        { 85,                   4000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   8, 0 },
+        { 85,                   8000, STEP_TALK, NPC_GARROSH_HELLSCREAM,   9, 0 },   // Air guard, attack!!
+        { 85,                   9500, STEP_DO,   DO_AIR_SUPPORT_VEERS_OFF, 0, 0 },
+        { 85,                  12000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        8, 0 },   // What - WHAT!?
+        { 85,                  17000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        9, 0 },
+        { 85,                  21000, STEP_TALK, NPC_KORKRON_AIR_MARINE,   1, -1 },  // A winner.
+        { 85,                  22000, STEP_DO,   DO_AIR_SUPPORT_GONE,      0, 0 },
+        { 85,                  23500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        10, 0 },  // Defensive formations!
+
+        // the attack
+        { 92,                      0, STEP_TALK, NPC_CAPTAIN_KRAZZ,        11, 0 },  // interlocking fields of fire
+        { 92,                   5000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        12, 0 },  // What the WHAT!?
+        { 92,                   5500, STEP_CAST, NPC_SOUND_BUNNY,          SPELL_SOUND_DRAGON_ATTACK, -1 },
+        { 92,                   6000, STEP_DO,   DO_DRAGONS_ATTACK,        0, 0 },
+        { 92,                   8000, STEP_TALK, NPC_KORKRON_AIR_MARINE,   2, 1 },   // It's an attack!
+        { 92,                  10500, STEP_TALK, NPC_CAPTAIN_KRAZZ,        13, 0 },  // The guns, man the guns!
+        { 92,                  12500, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { 92,                  16500, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { 92,                  20500, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { 92,                  26500, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { 92,                  32500, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { 99,                      0, STEP_TALK, NPC_KORKRON_AIR_MARINE,   3, -1 },  // They're after the Warchief -
+        { 99,                    500, STEP_DO,   DO_WARCHIEF_BOARDED,      0, 0 },
+        { 99,                   2500, STEP_TALK, NPC_GARROSH_HELLSCREAM,   10, 0 },  // GET!
+        { 99,                   3700, STEP_TALK, NPC_GARROSH_HELLSCREAM,   11, 0 },  // OFF!
+        { 99,                   4900, STEP_TALK, NPC_GARROSH_HELLSCREAM,   12, 0 },  // MY!
+        { 99,                   6100, STEP_TALK, NPC_GARROSH_HELLSCREAM,   13, 0 },  // SHIP!
+        { 99,                   6500, STEP_DO,   DO_DEATHWING,             0, 0 },
+        { 99,                   8500, STEP_TALK, NPC_KORKRON_AIR_MARINE,   4, 1 },   // The Warchief's zeppelin is in flames!
+        { 99,                   9000, STEP_DO,   DO_WARCHIEF_DOWN,         0, 0 },
+        { NODE_BREAKING_UP,        0, STEP_DO,   DO_DRAKES_BOARD,          0, 0 },
+        { NODE_BREAKING_UP,     1500, STEP_CAST, NPC_SOUND_BUNNY,          SPELL_SOUND_DRAGON_BREATH, -1 },
+        { NODE_BREAKING_UP,     2500, STEP_TALK, NPC_FERGUS_GEARCHUM,      5, 0 },   // It's tangled up in the rigging.
+        { NODE_BREAKING_UP,     4000, STEP_DO,   DO_DEATHWING_MOVES,       0, 0 },
+        { NODE_BREAKING_UP,     6000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        14, 0 },  // One's aboard. Shoot it! Kill it!
+        { NODE_BREAKING_UP,    12000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        15, 0 },  // Somebody, DO SOMETHING!
+        { NODE_BREAKING_UP,    15000, STEP_DO,   DO_CANNONS_FIRE,          0, 0 },
+        { NODE_BREAKING_UP,    18000, STEP_DO,   DO_DEATHWING_MOVES,       0, 0 },
+
+        // the Spear breaks up (still on the leg 101 -> 109, about 35 s long)
+        { NODE_BREAKING_UP,    21000, STEP_CAST, NPC_SOUND_BUNNY,          SPELL_SOUND_OUT_OF_CONTROL, -1 },
+        { NODE_BREAKING_UP,    22500, STEP_DO,   DO_OUT_OF_CONTROL,        0, 0 },
+        { NODE_BREAKING_UP,    24000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        16, 0 },  // Rudder for the shore.
+        { NODE_BREAKING_UP,    29500, STEP_TALK, NPC_FERGUS_GEARCHUM,      6, 0 },   // She's breaking up, sir!
+
+        // The bail-out: parachutes along the railings from node 109 on. The automatic fling is not a step: it goes by
+        // the transport's own clock, BAIL_OUT_BEFORE_LAST_NODE before the arrival at node 119 (see Pulse).
+        { NODE_PARACHUTES,         0, STEP_TALK, NPC_CAPTAIN_KRAZZ,        17, 0 },  // Everyone, to the parachutes!
+        { NODE_PARACHUTES,         0, STEP_DO,   DO_PARACHUTES,            0, 0 },
+        { NODE_PARACHUTES,      2000, STEP_TALK, NPC_EXPLOSION_BUNNY_LARGE, 0, 0 },  // She's going to blow! Get a parachute and jump!
+        { NODE_PARACHUTES,      3000, STEP_DO,   DO_DEATHWING_LEAVES,      0, 0 },
+        { NODE_PARACHUTES,      6000, STEP_TALK, NPC_CAPTAIN_KRAZZ,        18, 0 },  // Mayday! ... BAIL!
+        { NODE_PARACHUTES,     12000, STEP_TALK, NPC_EXPLOSION_BUNNY_LARGE, 0, 0 }
+    };
+
+    // the deck parachutes, as the six passenger rows of map 741 in both TDBs
+    Position const ParachuteOffsets[] =
+    {
+        { -11.8241f, -14.34f,    -17.0428f, 1.23918f },
+        { -11.8937f,  -1.48265f, -16.8544f, 4.85202f },
+        {   9.70767f, -15.2628f, -17.4463f, 1.5708f  },
+        {   9.84694f,  -0.555471f, -17.5018f, 4.66003f },
+        {  -5.21494f, -15.6542f, -17.6817f, 1.39626f },
+        {  -5.51011f,  -0.325175f, -17.5899f, 4.7822f }
+    };
+}
+
+// The Spear of Durotar 203626. One transport, one AI object: the flight's state lives here and travels with the
+// transport across the continent change (TeleportTransport hands the same gameobject, and its AI, to the other map).
+struct go_azshara_spear_of_durotar : public GameObjectAI
+{
+    explicit go_azshara_spear_of_durotar(GameObject* go) : GameObjectAI(go) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        using namespace TwilightSkies;
+
+        Transport* transport = go->ToTransport();
+        if (!transport || !transport->IsInWorld())
+            return;
+
+        KeyFrameVec const& frames = transport->GetKeyFrames();
+        uint32 const period = transport->GetTransportPeriod();
+        if (frames.size() < 2 || !period)
+            return;
+
+        uint32 const timer = transport->GetTimer() % period;
+
+        // The key frame the Spear last arrived at. Every frame passed since the last update is a node arrival, in order
+        // (MoP's TransportScript::OnRelocate).
+        size_t current = 0;
+        for (size_t i = 0; i < frames.size() && frames[i].ArriveTime <= timer; ++i)
+            current = i;
+
+        if (!_frameKnown)
+        {
+            _frameKnown = true;
+            _frame = current;
+        }
+        while (_frame != current)
+        {
+            _frame = (_frame + 1) % frames.size();
+            OnNode(transport, frames[_frame].Node->NodeIndex);
+        }
+
+        // What must be done on the old map before a teleport frame is reached (Transport::Update teleports in the tick
+        // of the arrival, before this AI runs again).
+        for (KeyFrame const& frame : frames)
+        {
+            if (!frame.IsTeleportFrame() || timer >= frame.ArriveTime || timer + BEFORE_TELEPORT < frame.ArriveTime)
+                continue;
+
+            uint32 const node = frame.Node->NodeIndex;
+            if (node == NODE_LAST && !_lastNodeDone)
+            {
+                _lastNodeDone = true;
+                // Whoever was not flung by the clock (a login in these seconds) goes now; then the flight is over.
+                BailOut(transport);
+                DropVehicleRiders(transport);
+                Cleanup(transport);
+            }
+            else if (node == NODE_LAST_ON_KALIMDOR && !_kalimdorDone)
+            {
+                _kalimdorDone = true;
+                // the gunners boarded on Kalimdor would stay behind in the air when the cannons unload
+                DespawnSummons(transport);
+                _gunners = false;
+            }
+        }
+
+        if (_pulse <= diff)
+        {
+            _pulse = 1000;
+            Pulse(transport);
+        }
+        else
+            _pulse -= diff;
+
+        for (size_t i = 0; i < _queue.size();)
+        {
+            if (_queue[i].delay > diff)
+            {
+                _queue[i].delay -= diff;
+                ++i;
+                continue;
+            }
+
+            TwilightSkies::Step const* step = _queue[i].step;
+            _queue.erase(_queue.begin() + i);
+            Run(transport, *step);
+        }
+    }
+
+private:
+    struct Pending
+    {
+        uint32 delay;
+        TwilightSkies::Step const* step;
+    };
+
+    typedef std::vector<Player*> Riders;
+
+    void OnNode(Transport* transport, uint32 node)
+    {
+        using namespace TwilightSkies;
+
+        switch (node)
+        {
+            case NODE_FIRST:
+                Cleanup(transport);
+                // a new round: the hooks before the two teleport frames are due again
+                _lastNodeDone = false;
+                _kalimdorDone = false;
+                break;
+            case NODE_LAST:
+                // reached after the continent change (everything of the end was done before it, by the clock)
+                Cleanup(transport);
+                return;
+            case NODE_BARADIN_BAY:
+                // First frame after the continent change: the passengers are in a loading screen. The stop's steps
+                // start when the first passenger is back (Pulse).
+                _gunners = false;
+                _baradinWait = BARADIN_WAIT;
+                return;
+            default:
+                break;
+        }
+
+        Queue(node);
+    }
+
+    void Queue(uint32 node)
+    {
+        for (TwilightSkies::Step const& step : TwilightSkies::Steps)
+            if (step.node == node)
+                _queue.push_back({ step.delay, &step });
+    }
+
+    // The players standing on the deck. Not one in a loading screen (the continent change), and not one riding a
+    // parachute down (spell_azshara_parachute_fling takes those off the transport; a late movement packet can put one
+    // back for a moment, see DropVehicleRiders).
+    static void GetRiders(Transport* transport, Riders& riders)
+    {
+        for (WorldObject* passenger : transport->GetPassengers())
+            if (Player* player = passenger->ToPlayer())
+                if (player->IsInWorld() && !player->IsBeingTeleported() && player->FindMap() == transport->GetMap() && !TwilightSkies::IsOnTheDevice(player))
+                    riders.push_back(player);
+    }
+
+    // A player riding the Debarkation Device does not belong to the Spear's passengers: WorldSession::RelocateMover
+    // re-adds a player whose movement packet still names the transport, and TeleportTransport would take him along.
+    static void DropVehicleRiders(Transport* transport)
+    {
+        std::vector<Player*> gone;
+        for (WorldObject* passenger : transport->GetPassengers())
+            if (Player* player = passenger->ToPlayer())
+                if (TwilightSkies::IsOnTheDevice(player))
+                    gone.push_back(player);
+
+        for (Player* player : gone)
+            transport->RemovePassenger(player);
+    }
+
+    // The automatic Parachute Fling 94154: the device, and the credit for those who still need it (the spell's
+    // condition).
+    static void Fling(Player* rider)
+    {
+        if (rider->IsMounted())
+        {
+            rider->Dismount();
+            rider->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        }
+        if (rider->GetVehicle())
+            rider->ExitVehicle();       // somebody's passenger seat
+        rider->CastSpell(rider, TwilightSkies::SPELL_PARACHUTE_FLING_AUTO, true);
+    }
+
+    // When one of a group jumps, the rest of the group aboard follows within a second: party bots do not click
+    // parachutes, and a friend without the quest came for the quester.
+    void FlingFollowers(Transport* transport)
+    {
+        std::vector<ObjectGuid> groups;
+        {
+            std::lock_guard<std::mutex> guard(TwilightSkies::JumpedGroupsLock);
+            groups = TwilightSkies::JumpedGroups;
+        }
+        if (groups.empty())
+            return;
+
+        Riders riders;
+        GetRiders(transport, riders);
+        for (Player* rider : riders)
+            if (Group const* group = rider->GetGroup())
+                if (rider->IsAlive() && std::find(groups.begin(), groups.end(), group->GetGUID()) != groups.end())
+                    Fling(rider);
+    }
+
+    // Nobody rides through the continent change at node 119: every living passenger is flung, with the quest or
+    // without, and a dead one is laid beside Admiral Stonefist, body or ghost (TeleportTransport would raise him and
+    // take him to Kalimdor).
+    void BailOut(Transport* transport)
+    {
+        using namespace TwilightSkies;
+
+        Riders riders;
+        GetRiders(transport, riders);
+        if (riders.empty())
+            return;
+
+        if (!_exploded)
+        {
+            _exploded = true;
+            if (Creature* bunny = GetCrew(transport, NPC_EXPLOSION_BUNNY_LARGE))
+            {
+                bunny->CastSpell(bunny, SPELL_SOUND_EXPLOSION, true);
+                bunny->CastSpell(bunny, SPELL_EXPLOSION_FIRE_ENORMOUS, true);
+            }
+        }
+
+        for (Player* rider : riders)
+        {
+            if (rider->IsAlive())
+                Fling(rider);
+            else
+            {
+                transport->RemovePassenger(rider);
+                rider->TeleportTo(rider->GetMapId(), StonefistLanding.GetPositionX(), StonefistLanding.GetPositionY(),
+                    StonefistLanding.GetPositionZ(), StonefistLanding.GetOrientation());
+            }
+        }
+    }
+
+    static Creature* GetCrew(Transport* transport, uint32 entry, int8 side = 0)
+    {
+        for (WorldObject* passenger : transport->_staticPassengers)
+            if (Creature* creature = passenger->ToCreature())
+                if (creature->GetEntry() == entry && creature->IsAlive() && creature->IsInWorld())
+                {
+                    float const x = creature->m_movementInfo.transport.Pos.GetPositionX();
+                    if (!side || (side > 0) == (x > 0.0f))
+                        return creature;
+                }
+
+        return nullptr;
+    }
+
+    void GetSummons(Transport* transport, uint32 entry, std::vector<Creature*>& out) const
+    {
+        for (ObjectGuid const& guid : _summons)
+            if (Creature* creature = ObjectAccessor::GetCreature(*transport, guid))
+                if (creature->GetEntry() == entry && creature->IsAlive())
+                    out.push_back(creature);
+    }
+
+    Creature* GetSummon(Transport* transport, uint32 entry) const
+    {
+        std::vector<Creature*> found;
+        GetSummons(transport, entry, found);
+        return found.empty() ? nullptr : found.front();
+    }
+
+    // Puts a summoned rider on a seat of a vehicle that travels with the Spear. The seat is taken on the rider's next
+    // update (VehicleJoinEvent); a rider that could not sit goes with the other summons.
+    Creature* Board(Unit* vehicle, uint32 entry, int8 seat)
+    {
+        if (!vehicle || !vehicle->IsVehicle() || !vehicle->GetVehicleKit()->HasEmptySeat(seat))
+            return nullptr;
+
+        TempSummon* rider = vehicle->SummonCreature(entry, *vehicle, TEMPSUMMON_TIMED_DESPAWN, uint32(TwilightSkies::SUMMON_LIFETIME));
+        if (!rider)
+            return nullptr;
+
+        // a summon takes its summoner's phases: the static passengers' 236 (creature.PhaseId); set again for certain
+        rider->SetPhaseId({ uint32(TwilightSkies::PHASE_SPEAR_OF_DUROTAR) }, true);
+        rider->SetReactState(REACT_PASSIVE);
+        rider->EnterVehicle(vehicle, seat, true);
+        _summons.push_back(rider->GetGUID());
+        return rider;
+    }
+
+    // Every second: phase 236 for whoever is aboard, the docking time for the Loudspeaker, and the fleet for passengers
+    // who were not there when it formed up (a long loading screen, a login aboard).
+    void Pulse(Transport* transport)
+    {
+        using namespace TwilightSkies;
+
+        PublishDockTime(transport);
+
+        Riders riders;
+        GetRiders(transport, riders);
+
+        // Retail's source is Aura Generator Bunny 45749 with 85358, which casts 85287 every second: a party area aura,
+        // and a creature's only reaches units grouped with it. Each passenger carries it instead (AddAura: no target
+        // selection). It lasts 2 s, so whoever leaves the deck loses the fleet at once.
+        for (Player* rider : riders)
+            if (rider->IsAlive())
+                rider->AddAura(SPELL_TRANSPORT_PHASE_AURA, rider);
+
+        DropVehicleRiders(transport);
+
+        // Baradin Bay: the stop's steps wait for the first passenger out of the loading screen (the stop is 30 s)
+        if (_baradinWait)
+        {
+            if (!riders.empty() || _baradinWait <= 1000)
+            {
+                _baradinWait = 0;
+                Queue(NODE_BARADIN_BAY);
+            }
+            else
+                _baradinWait -= 1000;
+        }
+
+        if (riders.empty())
+            return;
+
+        // both TDBs: vehicle_template_accessory 42314 -> 48535 seat 0 (world_legion has no accessory row). Boarded here
+        // for the same reason as the fleet. Done only once both cannons are in the world (after the continent change the
+        // crew reloads after this AI's first updates); a gunner boarded last second has taken his seat by now
+        // (VehicleJoinEvent, on his next update).
+        if (!_gunners)
+        {
+            uint8 cannons = 0;
+            for (int8 side : { int8(1), int8(-1) })
+                if (Creature* cannon = GetCrew(transport, NPC_AIR_DEFENSE_CANNON, side))
+                {
+                    ++cannons;
+                    if (cannon->GetVehicleKit() && !cannon->GetVehicleKit()->GetPassenger(0))
+                        Board(cannon, NPC_KRAZZWORKS_SKY_MARSHALL, 0);
+                }
+            _gunners = cannons == 2;
+        }
+
+        uint32 const node = CurrentNode(transport);
+
+        if (!_fleet && !_baradinPending && !_baradinWait && transport->GetMapId() == 0 && node >= NODE_BARADIN_BAY && node < NODE_PARACHUTES)
+            SummonFleet(transport, node);
+
+        if (node >= NODE_PARACHUTES && node < NODE_LAST && transport->GetMapId() == 0)
+        {
+            FlingFollowers(transport);
+
+            // The bail-out, by the transport's clock: the Spear must be empty before it arrives at node 119. Checked
+            // every second from then on, so a passenger who was in a loading screen is caught the next time.
+            if (uint32 const period = transport->GetTransportPeriod())
+                if (transport->GetTimer() % period + BAIL_OUT_BEFORE_LAST_NODE >= LastNodeArrival(transport))
+                    BailOut(transport);
+        }
+    }
+
+    uint32 CurrentNode(Transport* transport) const
+    {
+        KeyFrameVec const& frames = transport->GetKeyFrames();
+        return _frameKnown && _frame < frames.size() ? frames[_frame].Node->NodeIndex : 0;
+    }
+
+    static uint32 LastNodeArrival(Transport* transport)
+    {
+        for (KeyFrame const& frame : transport->GetKeyFrames())
+            if (frame.Node->NodeIndex == TwilightSkies::NODE_LAST)
+                return frame.ArriveTime;
+
+        return 0;       // not found: bail out at once
+    }
+
+    static void PublishDockTime(Transport* transport)
+    {
+        uint32 const period = transport->GetTransportPeriod();
+        if (!period)
+            return;
+
+        for (KeyFrame const& frame : transport->GetKeyFrames())
+            if (frame.Node->NodeIndex == TwilightSkies::NODE_TERMINUS)
+            {
+                uint32 const timer = transport->GetTimer() % period;
+                TwilightSkies::SpearDockAt.store(getMSTime() + (frame.ArriveTime + period - timer) % period);
+                TwilightSkies::SpearDockKnown.store(true);
+                return;
+            }
+    }
+
+    void SummonFleet(Transport* transport, uint32 node)
+    {
+        using namespace TwilightSkies;
+
+        _fleet = true;
+
+        // Zeppelins. The two TDBs seat The Skyshredder and the Heart of Orgrimmar on formation bunnies 03 and 04 and
+        // name the summon spells of The Indomitable and The Impervious (78787 / 78818 "Summon Zep 1 / 2"); bunny 02 is
+        // the passenger without a rider, so it carries those two (MoP's choice).
+        if (Creature* ship = Board(GetCrew(transport, NPC_FORMATION_BUNNY_03), NPC_THE_SKYSHREDDER, 0))
+            ship->AddAura(SPELL_SOUND_ENGINE_LOOP_ZEP_3, ship);
+        // (a fleet summoned late, for a passenger who logged in aboard, comes without what has already gone)
+        if (node < NODE_THANDOL_SPAN)
+            if (Creature* ship = Board(GetCrew(transport, NPC_FORMATION_BUNNY_04), NPC_HEART_OF_ORGRIMMAR, 0))
+                ship->AddAura(SPELL_SOUND_ENGINE_LOOP, ship);
+
+        Creature* bunny = GetCrew(transport, NPC_FORMATION_BUNNY_02);
+        if (Creature* ship = Board(bunny, NPC_THE_INDOMITABLE, 0))
+        {
+            ship->AddAura(SPELL_SOUND_ENGINE_LOOP, ship);
+            // the dragons wait in the hidden seats (VehicleSeat flag 0x200) 0, 2, 4, 6 of vehicle 902
+            Board(ship, NPC_ZEPPELIN_EATER_3A, 0);
+            Board(ship, NPC_ZEPPELIN_EATER_3B, 2);
+            Board(ship, NPC_ZEPPELIN_EATER_3C, 4);
+            Board(ship, NPC_ZEPPELIN_EATER_3D, 6);
+        }
+        if (Creature* ship = Board(bunny, NPC_THE_IMPERVIOUS, 1))
+        {
+            ship->AddAura(SPELL_SOUND_ENGINE_LOOP_ZEP_2, ship);
+            Board(ship, NPC_ZEPPELIN_EATER, 0);        // hidden seat of vehicle 889
+        }
+
+        // The air support (seats as both TDBs); the squadrons' looks are their FX auras
+        bunny = node < NODE_HIGHLANDS_COAST ? GetCrew(transport, NPC_AIR_SUPPORT_BUNNY) : nullptr;
+        for (int8 seat : { int8(1), int8(6) })
+            if (Creature* squadron = Board(bunny, NPC_MAIN_AIR_SUPPORT_FLEET, seat))
+            {
+                squadron->AddAura(SPELL_LARGE_AIR_FLEET_FX, squadron);
+                squadron->AddAura(SPELL_SOUND_MAIN_SQUADRON, squadron);
+            }
+        for (int8 seat : { int8(2), int8(3) })
+            if (Creature* squadron = Board(bunny, NPC_AIR_SUPPORT_FLEET_LEFT, seat))
+            {
+                squadron->AddAura(SPELL_SMALL_AIR_FLEET_FX_LEFT, squadron);
+                squadron->AddAura(SPELL_SOUND_LEFT_SQUADRON, squadron);
+            }
+        for (int8 seat : { int8(4), int8(5) })
+            if (Creature* squadron = Board(bunny, NPC_AIR_SUPPORT_FLEET_RIGHT, seat))
+            {
+                squadron->AddAura(SPELL_SMALL_AIR_FLEET_FX_RIGHT, squadron);
+                squadron->AddAura(SPELL_SOUND_RIGHT_SQUADRON, squadron);
+            }
+
+        // Garrosh's Airship with the Warchief and, in its hidden seat, the dragon that will board it. That the Garrosh
+        // Formation Bunny carries it is MoP's (no TDB row).
+        if (node >= NODE_WARCHIEF)
+            return;
+        if (Creature* airship = Board(GetCrew(transport, NPC_GARROSH_FORMATION_BUNNY), NPC_GARROSHS_AIRSHIP, 1))
+        {
+            airship->AddAura(SPELL_GARROSH_AIRSHIP_FX, airship);
+            Board(airship, NPC_GARROSH_HELLSCREAM, 0);
+            Board(airship, NPC_ZEPPELIN_EATER_2, 1);
+        }
+    }
+
+    void Despawn(Transport* transport, uint32 entry, uint32 delay = 0)
+    {
+        std::vector<Creature*> found;
+        GetSummons(transport, entry, found);
+        for (Creature* creature : found)
+            creature->DespawnOrUnsummon(delay);
+    }
+
+    void DespawnSummons(Transport* transport)
+    {
+        for (ObjectGuid const& guid : _summons)
+            if (Creature* creature = ObjectAccessor::GetCreature(*transport, guid))
+                creature->DespawnOrUnsummon();
+        _summons.clear();
+    }
+
+    void ChangeSeat(Transport* transport, uint32 entry, int8 seat)
+    {
+        if (Creature* creature = GetSummon(transport, entry))
+            if (creature->GetVehicle())
+                creature->ChangeSeat(seat, false);
+    }
+
+    void Run(Transport* transport, TwilightSkies::Step const& step)
+    {
+        using namespace TwilightSkies;
+
+        Riders riders;
+        GetRiders(transport, riders);
+
+        switch (step.kind)
+        {
+            case STEP_TALK:
+            {
+                Creature* speaker = GetCrew(transport, step.a, step.side);
+                if (!speaker)
+                    speaker = GetSummon(transport, step.a);
+                // a creature's text reaches only players who share its phase (PlayerDistWorker): the passengers in 236
+                if (speaker && !riders.empty())
+                    sCreatureTextMgr->SendChat(speaker, uint8(step.b));
+                return;
+            }
+            case STEP_CAST:
+                if (Creature* caster = GetCrew(transport, step.a, step.side))
+                    caster->CastSpell(caster, step.b, true);
+                return;
+            default:
+                break;
+        }
+
+        switch (step.a)
+        {
+            case DO_LOAD_SCREEN:
+                // keeps phase 236 through the loading screen of the continent change (no pulse reaches a player there)
+                for (Player* rider : riders)
+                    rider->AddAura(SPELL_LOAD_SCREEN_PHASE_AURA, rider);
+                _baradinPending = true;
+                break;
+            case DO_FLEET:
+                _baradinPending = false;
+                if (!riders.empty() && !_fleet)
+                    SummonFleet(transport, CurrentNode(transport));
+                break;
+            case DO_HEART_TOO_LOW:
+                ChangeSeat(transport, NPC_HEART_OF_ORGRIMMAR, 2);      // vehicle 880: from seat 0 (z +8.5) to seat 2 (z -4)
+                break;
+            case DO_HEART_CRASH:
+                if (Creature* heart = GetSummon(transport, NPC_HEART_OF_ORGRIMMAR))
+                {
+                    heart->RemoveAurasDueToSpell(SPELL_SOUND_ENGINE_LOOP);
+                    heart->AddAura(SPELL_SPINNING_OUT_OF_CONTROL, heart);
+                    heart->CastSpell(heart, SPELL_SOUND_EXPLOSION, true);
+                    heart->DespawnOrUnsummon(2500);
+                }
+                break;
+            case DO_AIR_SUPPORT_VEERS_OFF:
+            {
+                std::vector<Creature*> squadrons;
+                GetSummons(transport, NPC_MAIN_AIR_SUPPORT_FLEET, squadrons);
+                for (Creature* squadron : squadrons)
+                {
+                    squadron->RemoveAurasDueToSpell(SPELL_LARGE_AIR_FLEET_FX);
+                    squadron->RemoveAurasDueToSpell(SPELL_SOUND_MAIN_SQUADRON);
+                    squadron->AddAura(SPELL_AIR_FLEET_VEERS_OFF, squadron);
+                    squadron->CastSpell(squadron, SPELL_SOUND_SQUADRON_VEER_AWAY, true);
+                }
+                squadrons.clear();
+                GetSummons(transport, NPC_AIR_SUPPORT_FLEET_LEFT, squadrons);
+                GetSummons(transport, NPC_AIR_SUPPORT_FLEET_RIGHT, squadrons);
+                for (Creature* squadron : squadrons)
+                    squadron->AddAura(SPELL_AIR_FLEET_VEERS_OFF, squadron);
+                break;
+            }
+            case DO_AIR_SUPPORT_GONE:
+                Despawn(transport, NPC_MAIN_AIR_SUPPORT_FLEET);
+                Despawn(transport, NPC_AIR_SUPPORT_FLEET_LEFT);
+                Despawn(transport, NPC_AIR_SUPPORT_FLEET_RIGHT);
+                break;
+            case DO_DRAGONS_ATTACK:
+                // out of the hidden seats onto the open ones beside them
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER_3A, 1);
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER_3B, 3);
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER_3C, 5);
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER_3D, 7);
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER, 1);
+                break;
+            case DO_CANNONS_FIRE:
+                if (riders.empty())
+                    break;
+                // Flak Barrage 87985 sends its missile at a channel's destination; the cannons have none, so each gets a
+                // point off its own side of the ship. The impact 79266 only hurts the caster's enemies and the cannons
+                // (faction 35) have none.
+                for (int8 side : { int8(1), int8(-1) })
+                    if (Creature* cannon = GetCrew(transport, NPC_AIR_DEFENSE_CANNON, side))
+                    {
+                        float const angle = cannon->GetOrientation() + frand(-0.5f, 0.5f);
+                        float const dist = frand(45.0f, 70.0f);
+                        cannon->CastSpell(cannon->GetPositionX() + dist * std::cos(angle), cannon->GetPositionY() + dist * std::sin(angle),
+                            cannon->GetPositionZ() + frand(10.0f, 30.0f), SPELL_FLAK_BARRAGE, true);
+                    }
+                break;
+            case DO_WARCHIEF_BOARDED:
+                ChangeSeat(transport, NPC_ZEPPELIN_EATER_2, 2);
+                break;
+            case DO_WARCHIEF_DOWN:
+                if (Creature* airship = GetSummon(transport, NPC_GARROSHS_AIRSHIP))
+                {
+                    airship->AddAura(SPELL_SPINNING_OUT_OF_CONTROL, airship);
+                    airship->CastSpell(airship, SPELL_SOUND_EXPLOSION, true);
+                }
+                Despawn(transport, NPC_GARROSH_HELLSCREAM, 4000);
+                Despawn(transport, NPC_ZEPPELIN_EATER_2, 4000);
+                Despawn(transport, NPC_GARROSHS_AIRSHIP, 4000);
+                break;
+            case DO_DEATHWING:
+                if (riders.empty())
+                    break;
+                if (Creature* bunny = GetCrew(transport, NPC_DEATHWING_RIDE_VEHICLE))
+                    if (Board(bunny, NPC_DEATHWING, 1))
+                        bunny->CastSpell(bunny, SPELL_SOUND_DEATHWING_AGGRO, true);
+                break;
+            case DO_DEATHWING_MOVES:
+                // both TDBs list him on seats 1, 2 and 3 of vehicle 1435: one rider seen on each
+                if (Creature* deathwing = GetSummon(transport, NPC_DEATHWING))
+                    ChangeSeat(transport, NPC_DEATHWING, deathwing->GetTransSeat() == 1 ? 2 : 3);
+                break;
+            case DO_DEATHWING_LEAVES:
+                Despawn(transport, NPC_DEATHWING);
+                break;
+            case DO_DRAKES_BOARD:
+                if (riders.empty())
+                    break;
+                if (Creature* bunny = GetCrew(transport, NPC_DRAKE_RIGGING_BUNNY))
+                {
+                    // seats as both TDBs; they fight whoever comes close
+                    for (int8 seat : { int8(1), int8(2) })
+                        if (Creature* drake = Board(bunny, NPC_TWILIGHT_DRAKE_SWARMER, seat))
+                            drake->SetReactState(REACT_AGGRESSIVE);
+                    bunny->CastSpell(bunny, SPELL_SOUND_DRAGON_ON_ZEPPELIN, true);
+                }
+                break;
+            case DO_OUT_OF_CONTROL:
+                if (Creature* bunny = GetCrew(transport, NPC_SOUND_BUNNY, -1))
+                {
+                    bunny->RemoveAurasDueToSpell(SPELL_SOUND_ZEP_AMBIENT);
+                    bunny->AddAura(SPELL_SOUND_OUT_OF_CONTROL_LOOP, bunny);
+                    bunny->AddAura(SPELL_SOUND_KLAXON_LOOP, bunny);
+                }
+                if (Creature* bunny = GetCrew(transport, NPC_EXPLOSION_BUNNY))
+                    bunny->AddAura(SPELL_SPINNING_OUT_OF_CONTROL, bunny);
+                break;
+            case DO_PARACHUTES:
+                if (riders.empty() || _parachutes)
+                    break;
+                _parachutes = true;
+                for (Position const& offset : ParachuteOffsets)
+                    if (TempSummon* parachute = transport->SummonPassenger(NPC_DECK_PARACHUTE, offset, TEMPSUMMON_TIMED_DESPAWN, nullptr, MINUTE * IN_MILLISECONDS))
+                    {
+                        // Transport::SummonPassenger gives the transport's phases, and the Spear has none
+                        parachute->SetPhaseId({ uint32(PHASE_SPEAR_OF_DUROTAR) }, true);
+                        _summons.push_back(parachute->GetGUID());
+                    }
+                break;
+            default:
+                break;
+        }
+    }
+
+    void Cleanup(Transport* transport)
+    {
+        using namespace TwilightSkies;
+
+        DespawnSummons(transport);
+        _queue.clear();
+        {
+            std::lock_guard<std::mutex> guard(JumpedGroupsLock);
+            JumpedGroups.clear();
+        }
+
+        if (Creature* bunny = GetCrew(transport, NPC_SOUND_BUNNY, -1))
+        {
+            bunny->RemoveAurasDueToSpell(SPELL_SOUND_ZEP_AMBIENT);
+            bunny->RemoveAurasDueToSpell(SPELL_SOUND_OUT_OF_CONTROL_LOOP);
+            bunny->RemoveAurasDueToSpell(SPELL_SOUND_KLAXON_LOOP);
+        }
+        if (Creature* bunny = GetCrew(transport, NPC_EXPLOSION_BUNNY))
+            bunny->RemoveAurasDueToSpell(SPELL_SPINNING_OUT_OF_CONTROL);
+
+        _fleet = false;
+        _gunners = false;
+        _parachutes = false;
+        _exploded = false;
+        _baradinPending = false;
+        _baradinWait = 0;
+    }
+
+    std::vector<Pending> _queue;
+    std::vector<ObjectGuid> _summons;
+    size_t _frame = 0;
+    uint32 _pulse = 1000;
+    uint32 _baradinWait = 0;           // > 0: Baradin Bay's steps are waiting for the first passenger
+    bool _frameKnown = false;
+    bool _fleet = false;
+    bool _gunners = false;
+    bool _parachutes = false;
+    bool _exploded = false;
+    bool _baradinPending = false;      // between the load screen and the fleet's own step at Baradin Bay
+    bool _lastNodeDone = false;        // the hooks before the teleport frames, once per round
+    bool _kalimdorDone = false;
+};
+
+// Emergency Rampless Debarkation Device 50368: Parachute Fling summons it beside the jumper and seats him on it
+// (SummonProperties 161, a vehicle; Spell::EffectSummonType makes the caster ride it). It has no path in any source: it
+// glides from wherever the jump was made down beside Admiral Stonefist, where Twilight Skies is handed in, and lets the
+// rider off (MoP's, landing spot adapted to Legion's Stonefist).
+struct npc_azshara_rampless_debarkation_device : public ScriptedAI
+{
+    // its one seat (VehicleSeat 9426, flags 0x4200800F) does not give control, so the rider does not charm it
+    npc_azshara_rampless_debarkation_device(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        if (!me->isSummon())
+            return;     // a world spawn of the entry (guid 152972 in the Twilight Highlands) is not a jump: left alone
+
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+    }
+
+    void PassengerBoarded(Unit* who, int8 /*seat*/, bool apply) override
+    {
+        using namespace TwilightSkies;
+
+        if (!me->isSummon())
+            return;
+
+        Player* player = who->ToPlayer();
+        if (!apply)
+        {
+            // Left early (a dismount in mid-air, death, a logout): the device goes, the jumper keeps a parachute
+            if (!_landed && player && player->IsAlive())
+                player->CastSpell(player, SPELL_PARACHUTE, true);
+            me->DespawnOrUnsummon(1);
+            return;
+        }
+
+        if (!player || _started)
+            return;
+        _started = true;
+        LeaveTransport(player);
+        player->CombatStop(true);       // the drakes in the rigging stay behind
+
+        // The credit is the spell's own second effect (an area around the jumper, players with the quest open); this
+        // only makes sure the jumper is not missed by it.
+        if (player->GetQuestStatus(QUEST_TWILIGHT_SKIES) == QUEST_STATUS_INCOMPLETE)
+            player->KilledMonsterCredit(NPC_TWILIGHT_SKIES_CREDIT);
+
+        Glide();
+        _timer = 250;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_started || _landed)
+            return;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 250;
+
+        Vehicle* kit = me->GetVehicleKit();
+        Unit* rider = kit ? kit->GetPassenger(0) : nullptr;
+
+        // the whole way down, not only at the landing: the Spear changes continent a few seconds after the jump and
+        // takes along every player it counts among its passengers. The device is its rider's minion, and
+        // Transport::RemovePassenger moves a player's controlled units beside him (WorldObject::SetTratsport), which
+        // ends the glide: it starts again from where the device now is.
+        if (rider && LeaveTransport(rider))
+        {
+            Glide();
+            return;
+        }
+
+        if (!me->movespline->Finalized())
+            return;
+
+        _landed = true;
+        if (rider)
+            rider->ExitVehicle();       // -> PassengerBoarded(false): despawn
+        else
+            me->DespawnOrUnsummon(1);
+    }
+
+private:
+    // A movement packet the client sent before it knew of the jump still names the Spear, and WorldSession::
+    // RelocateMover puts a player without a transport back on the one the packet names.
+    static bool LeaveTransport(Unit* rider)
+    {
+        Transport* transport = rider->GetTransport();
+        if (!transport)
+            return false;
+
+        transport->RemovePassenger(rider);
+        return true;
+    }
+
+    // One smooth curve, flying and uncompressed (the drop is some 130-240 yd: a packed path cannot hold it). The jump can
+    // be made anywhere on the last 800 yd of the Spear's path: two thirds of the way in a shallow glide, then down to a
+    // point above the landing from the side the jumper comes from. The speed grows with the distance so that no descent
+    // takes longer than about 18 s.
+    void Glide()
+    {
+        Position const& land = TwilightSkies::StonefistLanding;
+        float const dx = me->GetPositionX() - land.GetPositionX();
+        float const dy = me->GetPositionY() - land.GetPositionY();
+        float const dz = std::max(me->GetPositionZ() - land.GetPositionZ(), 0.0f);
+        float const flat = std::sqrt(dx * dx + dy * dy);
+        float const ux = flat > 1.0f ? dx / flat : 1.0f;
+        float const uy = flat > 1.0f ? dy / flat : 0.0f;
+        float const close = std::min(flat * 0.5f, 12.0f);
+
+        Movement::MoveSplineInit init(*me);
+        if (flat < 8.0f && dz < 8.0f)
+        {
+            // already above the landing (a glide started again near its end): straight down, no curve of points
+            // too close together
+            init.MoveTo(land.GetPositionX(), land.GetPositionY(), land.GetPositionZ(), false, true);
+            init.SetFly();
+            init.SetVelocity(16.0f);
+            init.Launch();
+            return;
+        }
+        init.Path().push_back(G3D::Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ()));
+        init.Path().push_back(G3D::Vector3(land.GetPositionX() + dx * 0.33f, land.GetPositionY() + dy * 0.33f, land.GetPositionZ() + dz * 0.6f));
+        init.Path().push_back(G3D::Vector3(land.GetPositionX() + ux * close, land.GetPositionY() + uy * close, land.GetPositionZ() + std::min(dz * 0.5f, 30.0f)));
+        init.Path().push_back(G3D::Vector3(land.GetPositionX(), land.GetPositionY(), land.GetPositionZ()));
+        init.SetFly();
+        init.SetUncompressed();
+        init.SetSmooth();
+        init.SetVelocity(std::min(std::max(std::sqrt(flat * flat + dz * dz) / 16.0f, 16.0f), 50.0f));
+        init.Launch();
+    }
+
+    uint32 _timer = 0;
+    bool _started = false;
+    bool _landed = false;
+};
+
+// Deck parachute 42603. Its click makes the clicker cast 79418 untriggered, which a mounted player cannot ("You are
+// mounted"). Unit::HandleSpellClick calls OnSpellClick after the cast: a mounted clicker who is still not on the device
+// is taken off his mount and casts it again, triggered.
+struct npc_azshara_deck_parachute : public ScriptedAI
+{
+    npc_azshara_deck_parachute(Creature* creature) : ScriptedAI(creature) { }
+
+    void OnSpellClick(Unit* clicker) override
+    {
+        Player* player = clicker->ToPlayer();
+        if (!player || !player->IsAlive() || !player->IsMounted() || TwilightSkies::IsOnTheDevice(player))
+            return;
+
+        player->Dismount();
+        player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        player->CastSpell(player, TwilightSkies::SPELL_PARACHUTE_FLING, true);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override { }
+};
+
+// 79418 / 94154 Parachute Fling. Map::SummonCreature makes the summon a passenger of its summoner's transport, and
+// Vehicle::AddPassenger leaves a boarding unit among its transport's passengers: the device would fly on with the
+// Spear, and the Spear would take the jumper back to Kalimdor at its next map change. So the jumper leaves the
+// zeppelin before the effects run (BeforeCast runs before Spell::SelectSpellTargets here), and the device, which has no
+// spell_target_position row, appears at him.
+class spell_azshara_parachute_fling : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_parachute_fling);
+
+    void LeaveTransport()
+    {
+        Unit* caster = GetCaster();
+        Transport* transport = caster ? caster->GetTransport() : nullptr;
+        if (!transport)
+            return;
+
+        transport->RemovePassenger(caster);
+
+        // the jumper's group follows him (the Spear's AI, within a second)
+        if (transport->GetEntry() == TwilightSkies::GO_THE_SPEAR_OF_DUROTAR)
+            if (Player* player = caster->ToPlayer())
+                if (Group const* group = player->GetGroup())
+                {
+                    std::lock_guard<std::mutex> guard(TwilightSkies::JumpedGroupsLock);
+                    if (std::find(TwilightSkies::JumpedGroups.begin(), TwilightSkies::JumpedGroups.end(), group->GetGUID()) == TwilightSkies::JumpedGroups.end())
+                        TwilightSkies::JumpedGroups.push_back(group->GetGUID());
+                }
+    }
+
+    void Register() override
+    {
+        BeforeCast += SpellCastFn(spell_azshara_parachute_fling::LeaveTransport);
+    }
+};
+
+// 85287 Transport Phase Aura is a party area aura (100 yd): carried by a passenger it would also give phase 236, and
+// with it the fleet, to a group member flying alongside. Only who stands on the Spear keeps it.
+class spell_azshara_transport_phase_aura_aboard : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_transport_phase_aura_aboard);
+
+    bool Aboard(Unit* target)
+    {
+        Transport const* transport = target->GetTransport();
+        return transport && transport->GetEntry() == TwilightSkies::GO_THE_SPEAR_OF_DUROTAR;
+    }
+
+    void Register() override
+    {
+        DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_azshara_transport_phase_aura_aboard::Aboard);
+    }
+};
+
+// --- S-Db end ---
+
 
 void AddSC_azshara()
 {
@@ -10073,4 +11271,10 @@ void AddSC_azshara()
     RegisterSpellScript(spell_azshara_chewing_out);
     RegisterCreatureAI(npc_azshara_bilgewater_foreman);
     RegisterCreatureAI(npc_azshara_smoot);
+    // --- S-Db: 28849 / 26388 Twilight Skies ---
+    RegisterGameObjectAI(go_azshara_spear_of_durotar);
+    RegisterCreatureAI(npc_azshara_rampless_debarkation_device);
+    RegisterCreatureAI(npc_azshara_deck_parachute);
+    RegisterSpellScript(spell_azshara_parachute_fling);
+    RegisterAuraScript(spell_azshara_transport_phase_aura_aboard);
 }
