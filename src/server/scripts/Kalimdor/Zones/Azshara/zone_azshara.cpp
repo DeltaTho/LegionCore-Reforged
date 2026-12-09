@@ -551,6 +551,144 @@ struct npc_azshara_agtor_bloodfist_gate : public ScriptedAI
 private:
     uint32 _seekTimer = AGTOR_SEEK_MS;
 };
+
+enum TalrendisAncient
+{
+    NPC_TALRENDIS_ANCIENT       = 35198,
+
+    SPELL_BUZZSAW               = 66811, // the Reprogrammed Shredder's key 1
+    SPELL_VICTORY_AURA          = 66993, // Quest Phase - Victory Aura: castable while dead, kill credit 35198 within 100 yd
+
+    FACTION_ANCIENT_FRIENDLY    = 35,    // his template faction (TDB 12.1)
+    FACTION_ANCIENT_HOSTILE     = 84,    // his Talrendis camp: hostile to the Horde
+    TEXT_ANCIENT_AGGRO          = 0,     // "Keep your machines away from me, $r! ..." (35481)
+
+    ANCIENT_CORPSE_DELAY_S      = 30,
+};
+
+// 35198 Talrendis Ancient (14155 Arborcide). Sourced (Wowhead 2010-11-26 [+83], 2011-01-15 [+9], 2010-12-17 reply,
+// 2010-11-27 [+9]; the wiki; TDB 12.1 faction 35, npcflag 1): he stands friendly on his spot and cannot be attacked; a
+// shredder that stands under him and uses Buzzsaw makes him turn, yell and fight (Boulder at 5-30 yd, Roots, Smash, the
+// howls: his SmartAI rows 1-5, kept, as both TDBs); he cannot move, so a pilot who backs off finishes him with grenades and
+// Fling Blade. After a lost or left fight he is friendly again. When he dies every player within 100 yd who still has
+// Arborcide unfinished is credited by his Victory Aura. Ours: turning on the first Buzzsaw hit or player damage, the yell
+// once per spawn life (a pilot who cut him and left could otherwise repeat it zone-wide), a 30 s corpse and 30 s respawn.
+// Legion before: hostile from the start (faction 14), greeting the player with his Alliance gossip line on aggro, Buzzsaw
+// could not hit him, nothing cast 66993, back after two minutes plus a two-minute corpse.
+struct npc_azshara_talrendis_ancient : public SmartAI
+{
+    explicit npc_azshara_talrendis_ancient(Creature* creature) : SmartAI(creature)
+    {
+        me->SetCorpseDelay(ANCIENT_CORPSE_DELAY_S);
+    }
+
+    void Reset() override
+    {
+        SmartAI::Reset();
+        me->SetCorpseDelay(ANCIENT_CORPSE_DELAY_S);
+        Calm();
+    }
+
+    void JustRespawned() override
+    {
+        _yelled = false;
+        SmartAI::JustRespawned();
+    }
+
+    void EnterEvadeMode() override
+    {
+        SmartAI::EnterEvadeMode();
+        Calm();
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spellInfo) override
+    {
+        SmartAI::SpellHit(caster, spellInfo);
+        if (spellInfo && spellInfo->Id == SPELL_BUZZSAW)
+            Wake(caster);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageTaken(attacker, damage, dmgType);
+        if (!_awake && attacker && attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+            Wake(attacker);
+    }
+
+    void JustDied(Unit* killer) override
+    {
+        SmartAI::JustDied(killer);
+        _awake = false;
+        me->CastSpell(me, SPELL_VICTORY_AURA, true);
+    }
+
+private:
+    void Wake(Unit* who)
+    {
+        if (_awake || !who || !me->IsAlive())
+            return;
+
+        Player* player = who->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player)
+            return;
+
+        _awake = true;
+        me->setFaction(FACTION_ANCIENT_HOSTILE);
+        if (!_yelled)
+        {
+            _yelled = true;
+            Talk(TEXT_ANCIENT_AGGRO, player->GetGUID());
+        }
+
+        if (me->IsValidAttackTarget(who))
+            AttackStart(who);
+        else
+            AttackStart(player);
+    }
+
+    void Calm()
+    {
+        if (me->isInCombat())
+            return;
+
+        _awake = false;
+        if (me->getFaction() != FACTION_ANCIENT_FRIENDLY)
+            me->setFaction(FACTION_ANCIENT_FRIENDLY);
+    }
+
+    bool _awake = false;
+    bool _yelled = false;
+};
+
+// 66993 Quest Phase - Victory Aura, cast by the dead Ancient. Both effects hit "units within 100 yd" with no conditions:
+// only players with Arborcide unfinished are kept (the killer and his group get the kill itself). Effect 0 is a one-hour
+// detect-invisibility aura for a phase this core builds from quest state; it is taken off again.
+class spell_azshara_victory_aura : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_victory_aura);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* object)
+        {
+            Player* player = object->ToPlayer();
+            return !player || player->GetQuestStatus(QUEST_ARBORCIDE) != QUEST_STATUS_INCOMPLETE;
+        });
+    }
+
+    void RemoveAura()
+    {
+        if (Unit* target = GetHitUnit())
+            target->RemoveAurasDueToSpell(GetSpellInfo()->Id);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_victory_aura::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_victory_aura::FilterTargets, EFFECT_1, TARGET_UNIT_DEST_AREA_ENTRY);
+        AfterHit += SpellHitFn(spell_azshara_victory_aura::RemoveAura);
+    }
+};
 } // namespace AzsharaRearGate
 
 // --- end S-A1e ---
@@ -563,5 +701,7 @@ void AddSC_azshara()
     new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_reprogramming>("spell_azshara_reprogramming");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_raider>("npc_azshara_talrendis_raider");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_agtor_bloodfist_gate>("npc_azshara_agtor_bloodfist_gate");
+    new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_ancient>("npc_azshara_talrendis_ancient");
+    new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_victory_aura>("spell_azshara_victory_aura");
     // --- end S-A1e ---
 }
