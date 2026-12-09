@@ -3732,6 +3732,13 @@ void SpellMgr::LoadSpellCustomAttr()
         spellInfo->GetMisc()->MiscData.Attributes[4] &= ~SPELL_ATTR4_TRIGGERED;
     });
 
+    // Silisthra's / Vesthra's Power Stone clicks (Sisters of the Sea): the DB2 flags them as not usable in combat,
+    // but the stone must be disabled while the sister is fighting you or the fight cannot be weakened
+    ApplySpellFix({68259, 68262}, [](SpellInfo* spellInfo)
+    {
+        spellInfo->GetMisc()->MiscData.Attributes[0] &= ~SPELL_ATTR0_CANT_USED_IN_COMBAT;
+    });
+
     // Spinning Crane Kick
     ApplySpellFix({101546}, [](SpellInfo* spellInfo)
     {
