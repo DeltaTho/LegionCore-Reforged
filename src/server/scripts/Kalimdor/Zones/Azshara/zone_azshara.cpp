@@ -5371,6 +5371,1588 @@ public:
     }
 };
 
+// --- S-C2: 14480 Extermination, 14484 Head of the Snake, 14485 Ticker Required, 14486 Handling the Goods (Gob Squad) ---
+
+// Azshara, Ruins of Eldarath: the Gob Squad (Gob Squad Flare 49629 / 69310) of Extermination 14480, Head of the Snake
+// 14484, Ticker Required 14485, Handling the Goods 14486 and Still Beating Heart 14487. Ported from MoP 5.4.8's
+// zone_azshara_c2.cpp onto Legion's API; what differs from MoP is said where it is done.
+//
+// Who holds what:
+//  - The squad exists while its owner carries Gob Squad Master Heartbeat 69555. The aura's script
+//    (spell_azshara_gob_squad_heartbeat) is the squad controller: it ticks once a second on the owner and ends the squad
+//    when its reason goes. Taking the aura off, by anything, sends the five away.
+//  - The five goblins (npc_azshara_gob_squad_member) only follow, fight and talk. As a second line each leaves by himself
+//    when his owner has carried no heartbeat for 3 s.
+//  - The flare (spell_azshara_gob_squad_flare) always starts from nothing: it takes the aura and every squad member the
+//    player still owns away first.
+//  - Threads: the item use (CMSG_USE_ITEM), the gossip choice and the quest abandon are handled on the world thread in
+//    this core (Opcodes.cpp: PROCESS_THREADUNSAFE) while the maps update on theirs; everything that touches the squad from
+//    there is handed to the player's own delayed events (Unit::Update, map thread).
+
+#include "CellImpl.h"
+#include "DB2Stores.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "Group.h"
+#include "EasternKingdoms/Zones/zone_hillsbrad_scene.h"   // TalkToPlayer: a line to one player only (Legion's creature_text has no personal range)
+#include <unordered_map>
+
+namespace AzsharaGobSquad
+{
+enum GobSquad
+{
+    QUEST_EXTERMINATION             = 14480,
+    QUEST_HEAD_OF_THE_SNAKE         = 14484,
+    QUEST_TICKER_REQUIRED           = 14485,
+    QUEST_HANDLING_THE_GOODS        = 14486,
+    QUEST_STILL_BEATING_HEART       = 14487,
+
+    NPC_TICKER                      = 36750,
+    NPC_PATCH                       = 36780,
+    NPC_VOLT                        = 36781,
+    NPC_NEWT                        = 36782,
+    NPC_GRIT                        = 36783,
+    NPC_RUNESTONE_BUNNY             = 36843,
+    NPC_SPITELASH_BATTLEMASTER      = 7885,
+    NPC_SPITELASH_ENCHANTRESS       = 7886,
+    NPC_SPITELASH_SERPENT_GUARD     = 6194,
+    NPC_SPITELASH_MYRMIDON          = 6196,
+
+    GO_SPITELASH_RUNESTONE          = 199333,
+
+    SPELL_SUMMON_GRIT               = 69309,
+    SPELL_SUMMON_PATCH              = 69311,
+    SPELL_SUMMON_NEWT               = 69312,
+    SPELL_SUMMON_VOLT               = 69313,
+    SPELL_SUMMON_TICKER             = 69314,
+    SPELL_MASTER_HEARTBEAT          = 69555,    // area aura (pet) on the owner, dummy, no duration: "the squad is with you"
+    SPELL_PARACHUTE                 = 76403,    // Cosmetic - Parachute (one dummy aura on self, no duration)
+
+    SPELL_VOLT_FLAMETHROWER         = 69359,
+    SPELL_VOLT_HOOKED_NET           = 69360,
+    SPELL_PATCH_HEAL_BOMB           = 69361,
+    SPELL_PATCH_SHOOT               = 69362,
+    SPELL_TICKER_AZSHARITE_GRENADE  = 69368,
+    SPELL_GRIT_SHOOT                = 69373,
+    SPELL_NEWT_SHOOT                = 69374,
+
+    SPELL_EXPLODING_RUNESTONE       = 69417,    // knockback within 10 yd of the caster (conditions: players on 14485)
+    SPELL_RUNESTONE_REMAINS         = 69418,    // 60 s visual on the caster
+    // 69432 Spitelash Runestone Credit is not cast: it credits the caster's master and his whole group at once
+
+    SUMMON_PROPERTIES_GOB_SQUAD     = 2541,     // of 69309-69314: Control ALLY, Title 0, Flags 0x70A (0x200: guardian)
+    DISPLAY_INVISIBLE_BUNNY         = 17200,    // Runestone Bunny's invisible display (its other one, 20570, is an imp)
+
+    ZONE_AZSHARA                    = 16,
+    MAP_KALIMDOR                    = 1,
+
+    // creature_text groups; 0-3 exist for all five
+    SAY_SPOT                        = 0,
+    SAY_KILL                        = 1,
+    SAY_MEDIC                       = 2,
+    SAY_GESTURE_REPLY               = 3,
+    SAY_PATCH_REPORT                = 4,
+    SAY_PATCH_ORDER                 = 5,
+    SAY_PATCH_READY                 = 6,
+    SAY_TICKER_ON_IT                = 4,
+    SAY_TICKER_ALMOST_DONE          = 5,
+    SAY_TICKER_SET                  = 6,
+    SAY_TICKER_DOWN                 = 7,        // ours: an emote for the owner alone
+
+    GOSSIP_MENU_PATCH               = 12253,
+    GOSSIP_OPTION_DISMISSED         = 0,        // menu 12253
+    GOSSIP_OPTION_HAND_GESTURES     = 1,
+
+    POINT_LANDED                    = 1,
+    POINT_PLANT                     = 2,
+};
+
+enum BarkType
+{
+    BARK_SPOT,
+    BARK_KILL,
+    BARK_MEDIC,
+    BARK_MAX
+};
+
+struct MemberInfo
+{
+    uint32 Entry;
+    uint32 SummonSpell;
+    float FollowAngle;      // around the owner: Patch and Grit at his sides, Newt and Volt behind them, Ticker last
+    float FollowDist;
+    float ChaseDist;        // 0: fights in melee
+};
+
+MemberInfo const Members[] =
+{
+    { NPC_GRIT,   SPELL_SUMMON_GRIT,   float(3 * M_PI / 2), 2.5f, 20.0f },
+    { NPC_PATCH,  SPELL_SUMMON_PATCH,  float(M_PI / 2),     2.5f, 18.0f },
+    { NPC_NEWT,   SPELL_SUMMON_NEWT,   float(3 * M_PI / 4), 4.0f, 25.0f },
+    { NPC_VOLT,   SPELL_SUMMON_VOLT,   float(5 * M_PI / 4), 4.0f, 0.0f  },
+    { NPC_TICKER, SPELL_SUMMON_TICKER, float(M_PI),         3.5f, 15.0f },
+};
+
+uint32 const SquadQuests[] =
+{
+    QUEST_EXTERMINATION, QUEST_HEAD_OF_THE_SNAKE, QUEST_TICKER_REQUIRED, QUEST_HANDLING_THE_GOODS, QUEST_STILL_BEATING_HEART
+};
+
+float const DROP_HEIGHT             = 18.0f;    // ours: no source gives the height or the time of the drop
+float const DROP_SPEED              = 8.0f;
+float const SQUAD_REJOIN_DISTANCE   = 70.0f;    // 69551 Teleport to Master (Min Range): 70-150 yd
+float const SQUAD_STUCK_DISTANCE    = 30.0f;    // ours: standing still this far from the owner, or out of his sight,
+uint32 const SQUAD_STUCK_TICKS      = 3;        //       for 3 s, a goblin is brought to him
+float const SQUAD_ASSIST_RANGE      = 40.0f;
+float const SQUAD_BASE_SPEED_RATE   = 1.14286f; // creature_template.speed_run of the five
+uint32 const SQUAD_TICK             = 1 * IN_MILLISECONDS;
+uint32 const SQUAD_BARK_COOLDOWN    = 30 * IN_MILLISECONDS;
+uint32 const SQUAD_CORPSE_TIME      = 10 * IN_MILLISECONDS;
+
+float const RUNESTONE_NOTICE_RANGE  = 20.0f;    // the owner this close to a runestone starts the event
+float const RUNESTONE_CLEAR_RANGE   = 30.0f;    // Wowhead: "clear the Naga from about 30 yards around the runestone"
+float const RUNESTONE_LEASH_RANGE   = 50.0f;    // the owner leaving the runestone further than this calls it off
+float const RUNESTONE_COLUMN_RANGE  = 4.0f;     // Legion's Runestone Bunnies of a stone stand within 4 yd (2D) of its axis
+uint32 const RUNESTONE_WALK_TIME    = 10 * IN_MILLISECONDS;
+uint32 const RUNESTONE_PLANT_TIME   = 15 * IN_MILLISECONDS; // ours: no source gives the time
+uint32 const RUNESTONE_FUSE_TIME    = 3 * IN_MILLISECONDS;
+uint32 const RUNESTONE_RETRY_TIME   = 3 * IN_MILLISECONDS;
+int32 const RUNESTONE_GONE_TIME     = 60;                   // seconds, as long as 69418 Runestone Remains Aura
+uint32 const RUNESTONE_DEFENDERS    = 3;                    // ours: no source gives the number
+uint32 const RUNESTONE_DEFENDER_TIME = 30 * IN_MILLISECONDS; // out of combat (TEMPSUMMON_TIMED_OR_DEAD_DESPAWN counts only then)
+
+MemberInfo const* GetMemberInfo(uint32 entry)
+{
+    for (MemberInfo const& info : Members)
+        if (info.Entry == entry)
+            return &info;
+    return nullptr;
+}
+
+// One of the five Eldarath quests in the log, finished or not (but the one being abandoned: Legion calls OnQuestAbandon
+// while that quest is still in the log)
+bool HasSquadQuest(Player* player, uint32 except = 0)
+{
+    for (uint32 quest : SquadQuests)
+    {
+        if (quest == except)
+            continue;
+
+        QuestStatus status = player->GetQuestStatus(quest);
+        if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_FAILED)
+            return true;
+    }
+    return false;
+}
+
+bool IsSquadQuest(uint32 quest)
+{
+    for (uint32 id : SquadQuests)
+        if (id == quest)
+            return true;
+    return false;
+}
+
+// Every squad member the unit owns, wherever on the map it stands (the owner's control list, Unit::GetAllMinionsByEntry,
+// not a grid search). A guardian goes into the list in Minion::InitStats (Unit::SetMinion) and leaves it in RemoveFromWorld.
+void GetSquad(Unit* owner, std::vector<Creature*>& squad, bool aliveOnly)
+{
+    for (MemberInfo const& info : Members)
+    {
+        std::list<Creature*> minions;
+        owner->GetAllMinionsByEntry(minions, info.Entry);
+        for (Creature* minion : minions)
+        {
+            if (!minion->IsInWorld())
+                continue;
+            if (aliveOnly && !minion->IsAlive())
+                continue;
+            squad.push_back(minion);
+        }
+    }
+}
+
+// Unsummons at once (no delayed event: a member left far behind is not updated)
+void DespawnSquadMembers(Unit* owner)
+{
+    std::vector<Creature*> squad;
+    GetSquad(owner, squad, false);
+    for (Creature* member : squad)
+        member->DespawnOrUnsummon();
+}
+
+// The end of a squad from the owner's side: the aura's removal sends the members away and calls off a planting; the
+// second call takes what a lost aura may have left behind. Map thread only.
+void EndSquad(Player* player)
+{
+    // The owned aura, not its application: a banished owner keeps the aura and loses the application for a while
+    player->RemoveOwnedAura(SPELL_MASTER_HEARTBEAT);
+    DespawnSquadMembers(player);
+}
+
+struct npc_azshara_gob_squad_member;
+npc_azshara_gob_squad_member* GetMemberAI(Creature* member);
+
+// 69555 - Gob Squad Master Heartbeat, on the squad's owner: the squad controller.
+// Ours: the client data names it and gives it no duration; what the retail script did with it is not known. Here it stands
+// for "this player has a squad out". A one-second tick on the owner
+//  - ends the squad when the owner is dead, off Kalimdor, outside Azshara, or carries none of the five quests any more
+//    (the aura also goes at death by itself; an abandon also comes through the PlayerScript below),
+//  - ends it when no member is left alive (also the case of an aura that came back from the character's save: the core
+//    saves it, Aura::CanBeSaved, and unsummons the squad at logout, Unit::RemoveFromWorld -> RemoveAllControlled),
+//  - brings members that fell more than 70 yd behind to the owner once he stands on the ground; while he flies or rides a
+//    flight path they wait where he left them, and while he sits in a vehicle they wait where they stand,
+//  - brings a member that has stood still for 3 s more than 30 yd from him or out of his sight,
+//  - runs the runestone event of Ticker Required.
+class spell_azshara_gob_squad_heartbeat : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_gob_squad_heartbeat);
+
+public:
+    // A line of the squad for its owner alone, at most one of each kind per 30 s for the whole squad
+    void Bark(BarkType type, Creature* speaker, Player* owner);
+
+    // The runestone Ticker is busy with (empty when he is not)
+    ObjectGuid GetRunestone() const { return _state != RUNESTONE_IDLE ? _stoneGUID : ObjectGuid::Empty; }
+
+private:
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = SQUAD_TICK;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/);
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/);
+    void RejoinStragglers(Player* owner, std::vector<Creature*> const& squad);
+
+    enum RunestoneState
+    {
+        RUNESTONE_IDLE,
+        RUNESTONE_WALK,     // Ticker walks to the stone
+        RUNESTONE_PLANT,    // Ticker works on the charge, the defenders come
+        RUNESTONE_FUSE,     // "Get clear!"
+    };
+
+    void UpdateRunestone(Player* owner, std::vector<Creature*> const& squad);
+    void TryStartRunestone(Player* owner, Creature* ticker, std::vector<Creature*> const& squad);
+    void SummonDefenders(Creature* ticker);
+    void Detonate(Player* owner, GameObject* stone);
+    void AbortRunestone(Player* owner);
+    bool TimerPassed();
+
+    RunestoneState _state = RUNESTONE_IDLE;
+    ObjectGuid _stoneGUID;
+    Position _plantPos;
+    uint32 _timer = 0;
+    uint32 _retryTimer = 0;
+    bool _halfWaySaid = false;
+    ObjectGuid _doneStoneTold;      // the finished runestone Patch has already answered at
+    ObjectGuid _failedStone;        // the runestone Ticker could not walk to; left alone until the owner has been away
+    std::vector<ObjectGuid> _defenders;
+
+    uint32 _barkCooldown[BARK_MAX] = { };
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic += AuraEffectCalcPeriodicFn(spell_azshara_gob_squad_heartbeat::CalcPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_azshara_gob_squad_heartbeat::OnPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_gob_squad_heartbeat::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Legion's Aura keeps its loaded scripts in a public list (SpellAuras.h, m_loadedScripts); MoP looked them up by name
+spell_azshara_gob_squad_heartbeat* GetController(Unit* owner)
+{
+    if (Aura* aura = owner->GetOwnedAura(SPELL_MASTER_HEARTBEAT))
+        for (AuraScript* script : aura->m_loadedScripts)
+            if (spell_azshara_gob_squad_heartbeat* controller = dynamic_cast<spell_azshara_gob_squad_heartbeat*>(script))
+                return controller;
+    return nullptr;
+}
+
+// 36783 Grit, 36780 Patch, 36782 Newt, 36781 Volt, 36750 Ticker - the Gob Squad at its owner's side.
+// Sourced (wiki, Wowhead quest and item comments): they parachute in at the flare, follow the player about, help him fight
+// the naga near him, talk, stay with him from one runestone to the next, and Patch dismisses the squad when told.
+// As Legion's core makes them (Map::SummonCreature with SummonProperties 2541 -> Guardian, Map.cpp:4270-4285): guardians
+// of the player at his level and of his faction (Minion::InitStats, Guardian::InitStats), owner = creator field, seen by
+// everybody; what they hit is tapped for the player (Creature::SetLootRecipient) and their kills are his. A class pet is
+// not touched (no summon slot, not a pet). The summon spells' area group 16 (Azshara) unsummons them outside the zone
+// (TempSummon::CheckLocation).
+// Ours:
+//  - Defensive: they never start a fight. They take on what attacks their owner or has him on its threat list, what their
+//    owner has selected and is fighting, and what attacks one of the squad; while the owner rides, only what has turned
+//    on themselves.
+//  - Who uses which of the squad's spells (the block 69359-69374) and how often; the damage is what the spells give.
+//  - Who says which of the unassigned lines (36681-36703); one line of a kind per 30 s for the whole squad. The fight lines
+//    (spotted, kill, hurt) go to the owner alone (TalkToPlayer). The landing, the runestone lines and the answers to the
+//    gestures are ordinary says.
+//  - Against an elite or a rare the squad's share-of-health spells count that health as an ordinary creature's of its
+//    level.
+//  - The drop: 18 yd under Cosmetic - Parachute 76403 at 8 yd a second.
+struct npc_azshara_gob_squad_member : public ScriptedAI
+{
+    npc_azshara_gob_squad_member(Creature* creature) : ScriptedAI(creature), _info(GetMemberInfo(creature->GetEntry())) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!_info || !summoner->IsPlayer())
+            return;
+
+        _ownerGUID = summoner->GetGUID();
+
+        // Guardian::InitStats left him aggressive (TemporarySummon.cpp:617): he would pull every pack the player passes
+        me->SetReactState(REACT_DEFENSIVE);
+
+        // A creature is updated only while a player is near it (about 90 yd); its owner can leave in one step (a hearthstone
+        // inside Azshara, a flight). Active, he keeps following; his lifetime does not rest on this (see the controller).
+        me->setActive(true);
+
+        // Guardian::InitStatsForLevel took the base health of the owner's level and left the template's HpMulti out
+        if (CreatureTemplate const* cinfo = me->GetCreatureTemplate())
+            if (cinfo->HpMulti > 0.0f && cinfo->HpMulti != 1.0f)
+            {
+                me->SetCreateHealth(uint32(me->GetCreateHealth() * cinfo->HpMulti));
+                me->UpdateMaxHealth();
+                me->SetFullHealth();
+            }
+
+        StartDrop();
+    }
+
+    Player* GetOwnerPlayer() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _ownerGUID);
+    }
+
+    bool IsDropping() const { return _dropping; }
+    bool IsBusy() const { return _dropping || _planting; }
+    bool IsHolding() const { return _holding; }
+
+    // His own fight: a victim or somebody attacking him. Not the bare combat flag, which he also carries for his owner's
+    // fights (Unit::SetInCombatState passes it to every controlled unit). A player's guardian has no threat list
+    // (Unit::CanHaveThreatList), so MoP's combat manager check becomes the attacker list.
+    bool IsFighting() const { return me->getVictim() || !me->getAttackers()->empty(); }
+
+    // What the player sees: the goblin hangs under a parachute above the flare and sinks to the ground.
+    // Creature::UpdateMovementFlags turns gravity back on at every update unless the movement data allows flight: the drop
+    // gives him a flight movement of his own (DisableGravity only: no flying pose) and takes it back on the ground.
+    void StartDrop()
+    {
+        float const ground = me->GetMap()->GetHeight(me->GetPhases(), me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), true, DROP_HEIGHT + 10.0f);
+        if (ground <= INVALID_HEIGHT || me->GetPositionZ() - ground < 3.0f)
+        {
+            Landed();
+            return;
+        }
+
+        _dropping = true;
+        _landPos.Relocate(me->GetPositionX(), me->GetPositionY(), ground + 0.1f, me->GetOrientation());
+        _dropTimer = uint32((me->GetPositionZ() - ground) / DROP_SPEED * IN_MILLISECONDS) + 1500;
+
+        me->SetFlightMovement(CreatureFlightMovementType::DisableGravity);
+        me->SetDisableGravity(true);
+        me->CastSpell(me, SPELL_PARACHUTE, true);
+
+        Movement::MoveSplineInit init(*me);
+        init.MoveTo(_landPos.GetPositionX(), _landPos.GetPositionY(), _landPos.GetPositionZ(), false);
+        init.SetVelocity(DROP_SPEED);
+        init.SetAnimation(AnimTier::Ground);
+        me->GetMotionMaster()->LaunchMoveSpline(std::move(init), POINT_LANDED, MOTION_SLOT_ACTIVE, EFFECT_MOTION_TYPE);
+    }
+
+    void Landed()
+    {
+        bool const dropped = _dropping;
+        _dropping = false;
+        me->RemoveAurasDueToSpell(SPELL_PARACHUTE);
+        me->SetFlightMovement(CreatureFlightMovementType::None);
+        me->SetDisableGravity(false);
+
+        // The spline did not bring him down in time: put him there
+        if (dropped && me->GetExactDist(&_landPos) > 2.0f)
+            me->NearTeleportTo(_landPos.GetPositionX(), _landPos.GetPositionY(), _landPos.GetPositionZ(), _landPos.GetOrientation());
+
+        if (me->GetEntry() == NPC_PATCH)
+            Talk(SAY_PATCH_REPORT);
+
+        FollowOwner();
+    }
+
+    // On the ground. The landing itself waits for the next UpdateAI: this is called from inside the movement generator
+    // (GenericMovementGenerator::MovementInform), whose finalization would drop a follow given here.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (_dropping && type == EFFECT_MOTION_TYPE && id == POINT_LANDED)
+            _dropTimer = 0;
+    }
+
+    void FollowOwner()
+    {
+        if (_holding)
+        {
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveIdle();
+            return;
+        }
+
+        if (Player* owner = GetOwnerPlayer())
+        {
+            // Unit::SetMinion re-spreads the stored follow angle of every minion on each new one: give the follow its own
+            me->SetFollowAngle(_info->FollowAngle);
+            me->GetMotionMaster()->Clear(false);
+            me->GetMotionMaster()->MoveFollow(owner, _info->FollowDist, _info->FollowAngle);
+        }
+    }
+
+    void KeepFollowing()
+    {
+        if (!_holding && !me->HasUnitState(UNIT_STATE_CASTING) && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            FollowOwner();
+    }
+
+    // From the controller: the owner flew off and is more than 70 yd away, or sits in a vehicle. He waits where he stands;
+    // Rejoin brings him when the owner has landed or got out.
+    void Hold()
+    {
+        if (_holding || IsBusy())
+            return;
+
+        _holding = true;
+        if (!me->getVictim())
+        {
+            me->StopMoving();
+            FollowOwner();
+        }
+    }
+
+    // From the controller: the owner is back within 70 yd
+    void Release()
+    {
+        if (!_holding)
+            return;
+
+        _holding = false;
+        if (!IsBusy() && !me->getVictim())
+            FollowOwner();
+    }
+
+    bool IsMoving() const { return me->isMoving() || !me->movespline->Finalized(); }
+
+    // From the controller, once a second while the owner is on the ground: has he stood still for 3 s away from the owner
+    // (more than 30 yd, or more than 10 yd and out of his sight)? Not while he fights something he can reach from where he
+    // stands.
+    bool IsStuck(Player* owner)
+    {
+        bool stuck = false;
+        if (!IsMoving() && !me->HasUnitState(UNIT_STATE_CASTING))
+        {
+            Unit* victim = me->getVictim();
+            if (!victim || !me->IsWithinDistInMap(victim, SQUAD_ASSIST_RANGE) || !me->IsWithinLOSInMap(victim))
+                stuck = me->GetExactDist(owner) > SQUAD_STUCK_DISTANCE || (me->GetExactDist(owner) > 10.0f && !me->IsWithinLOSInMap(owner));
+        }
+
+        _stuckTicks = stuck ? _stuckTicks + 1 : 0;
+        return _stuckTicks >= SQUAD_STUCK_TICKS;
+    }
+
+    // From the controller: the owner is on the ground and more than 70 yd away, or this goblin is stuck
+    void Rejoin(Player* owner)
+    {
+        _holding = false;
+        _stuckTicks = 0;
+        if (me->isInCombat() || me->getVictim())
+            EnterEvadeMode();
+
+        Position pos = owner->GetNearPosition(_info->FollowDist, _info->FollowAngle);
+        me->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), owner->GetOrientation());
+        FollowOwner();
+    }
+
+    // Ticker only. From the controller: walk to the runestone and stay out of every fight until told otherwise.
+    void StartPlant(Position const& pos)
+    {
+        _planting = true;
+        me->AttackStop();
+        me->InterruptNonMeleeSpells(false);
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MovePoint(POINT_PLANT, pos);
+    }
+
+    // What the player sees: Ticker stands at the stone, turned to it, working with both hands
+    void StartWork(GameObject* stone)
+    {
+        me->StopMoving();
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveIdle();
+        me->SetFacingToObject(stone);
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_USE_STANDING);
+    }
+
+    void StopPlant()
+    {
+        if (!_planting)
+            return;
+
+        _planting = false;
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_ONESHOT_NONE);
+        if (me->IsAlive())
+            FollowOwner();
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!who || !_info || IsBusy())
+            return;
+
+        // Riding past: only what has turned on him
+        if (Player* owner = GetOwnerPlayer())
+            if (owner->IsMounted() && who->getVictim() != me)
+                return;
+
+        bool const wasFighting = me->getVictim() != nullptr;
+
+        if (_info->ChaseDist > 0.0f)
+            AttackStartCaster(who, _info->ChaseDist);
+        else
+            ScriptedAI::AttackStart(who);
+
+        if (!wasFighting && me->getVictim())
+            Bark(BARK_SPOT);
+    }
+
+    // The owner's side ends the fight; CreatureAI's version would also follow the owner, at the core's spread angle, and
+    // Reset; this one keeps a planting Ticker or a dropping goblin where he is
+    void EnterEvadeMode() override
+    {
+        if (!_EnterEvadeMode())
+            return;
+
+        if (!IsBusy())
+            FollowOwner();
+    }
+
+    void KilledUnit(Unit* victim) override
+    {
+        if (victim->IsCreature())
+            Bark(BARK_KILL);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (me->HealthBelowPctDamaged(30, damage) && damage < me->GetHealth())
+            Bark(BARK_MEDIC);
+    }
+
+    // Ours: the share-of-health spells (69359, 69360, 69362, 69368, 69373) against an elite or a rare do what they would do
+    // to an ordinary creature of its level. Unscaled, the five take about 12 % of any health a second and Lord Kassarus
+    // (HpMulti 14, Classification 1) dies in ten seconds without his spines. Newt's shot is a plain 26 and stays.
+    // (The combat log still shows the spell's own number.)
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType damageType) override
+    {
+        if (damageType == DIRECT_DAMAGE || !damage || me->GetEntry() == NPC_NEWT)
+            return;
+
+        Creature* creature = victim->ToCreature();
+        if (!creature || creature->IsControlledByPlayer())
+            return;
+
+        CreatureTemplate const* cinfo = creature->GetCreatureTemplate();
+        if (cinfo->Classification != CREATURE_CLASSIFICATION_NORMAL && cinfo->HpMulti > 1.0f)
+            damage = std::max<uint32>(1, uint32(damage / cinfo->HpMulti));
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _dropping = false;
+        _planting = false;
+        _holding = false;
+
+        // Ticker Required cannot go on without Ticker: the owner is told, in his chat alone
+        if (me->GetEntry() == NPC_TICKER)
+            if (Player* owner = GetOwnerPlayer())
+                if (owner->GetQuestStatus(QUEST_TICKER_REQUIRED) == QUEST_STATUS_INCOMPLETE)
+                    TalkToPlayer(me, SAY_TICKER_DOWN, owner);
+
+        // The squad goes on without him; the next flare brings all five again
+        me->DespawnOrUnsummon(SQUAD_CORPSE_TIME);
+    }
+
+    void Bark(BarkType type)
+    {
+        if (Player* owner = GetOwnerPlayer())
+            if (spell_azshara_gob_squad_heartbeat* controller = GetController(owner))
+                controller->Bark(type, me, owner);
+    }
+
+    // Patch's menu belongs to his own player. The core has already sent the template's menu 12253 with its two orders
+    // (NPCHandler.cpp: PrepareGossipMenu, then the AI's sGossipHello); anybody else gets the greeting again without them
+    // (the options' conditions can only tell which Patch it is, not whose).
+    void sGossipHello(Player* player) override
+    {
+        if (me->GetEntry() != NPC_PATCH || player->GetGUID() == _ownerGUID)
+            return;
+
+        player->PlayerTalkClass->ClearMenus();
+        player->PlayerTalkClass->SendGossipMenu(player->GetGossipTextId(GOSSIP_MENU_PATCH, me), me->GetGUID());
+    }
+
+    // Patch's menu 12253: "Dismissed!" and "<Make a series of complicated hand gestures.>" (wiki: the first sends the squad
+    // away, the second does nothing). Ours: the gestures get one of the replies 36927-36935 from a random member. Only the
+    // squad's own player commands it. The core then closes the window (Player::OnGossipSelect, option type None with no
+    // action menu). The choice comes on the world thread: the squad is handled from the player's delayed events.
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        if (me->GetEntry() != NPC_PATCH || menuId != GOSSIP_MENU_PATCH)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+        if (player->GetGUID() != _ownerGUID)
+            return;
+
+        if (gossipListId == GOSSIP_OPTION_DISMISSED)
+        {
+            player->AddDelayedEvent(1, [player]() -> void
+            {
+                if (player->IsInWorld())
+                    EndSquad(player);
+            });
+        }
+        else if (gossipListId == GOSSIP_OPTION_HAND_GESTURES)
+        {
+            player->AddDelayedEvent(1, [player]() -> void
+            {
+                if (!player->IsInWorld())
+                    return;
+
+                std::vector<Creature*> squad;
+                GetSquad(player, squad, true);
+                std::vector<Creature*> speakers;
+                for (Creature* member : squad)
+                    if (npc_azshara_gob_squad_member* ai = GetMemberAI(member))
+                        if (!ai->IsBusy() && member->IsWithinDistInMap(player, 30.0f))
+                            speakers.push_back(member);
+
+                if (!speakers.empty())
+                    speakers[urand(0, speakers.size() - 1)]->AI()->Talk(SAY_GESTURE_REPLY);
+            });
+        }
+    }
+
+    // Has the unit the owner as its victim or on its threat list (MoP's IsInCombatWith): the owner's hostile references
+    static bool IsFightingOwner(Player* owner, Unit* unit)
+    {
+        if (unit->getVictim() == owner || owner->getVictim() == unit)
+            return true;
+
+        for (HostileReference* ref = owner->getHostileRefManager().getFirst(); ref; ref = ref->next())
+            if (ref->getSource() && ref->getSource()->getOwner() == unit)
+                return true;
+        return false;
+    }
+
+    // What he may take on, in this order: his victim until it dies or he evades; what attacks his owner or has him on its
+    // threat list (spells give an attacker no melee victim); what his owner has selected and is fighting; what attacks a
+    // squad mate; what attacks him. A mounted owner fights nothing, so then only the last.
+    Unit* SelectTarget(bool keepVictim) const
+    {
+        auto canFight = [this](Unit* target)
+        {
+            return target && target->IsInWorld() && target->IsAlive() && me->IsWithinDistInMap(target, SQUAD_ASSIST_RANGE) && me->IsValidAttackTarget(target);
+        };
+
+        if (keepVictim && canFight(me->getVictim()))
+            return me->getVictim();
+
+        Player* owner = GetOwnerPlayer();
+        if (owner && owner->IsAlive() && !owner->IsMounted())
+        {
+            for (Unit* attacker : *owner->getAttackers())
+                if (canFight(attacker))
+                    return attacker;
+
+            for (HostileReference* ref = owner->getHostileRefManager().getFirst(); ref; ref = ref->next())
+                if (ref->getSource())
+                    if (Unit* hater = ref->getSource()->getOwner())
+                        if (canFight(hater))
+                            return hater;
+
+            if (owner->isInCombat())
+                if (Unit* selected = ObjectAccessor::GetUnit(*owner, owner->GetSelection()))
+                    if (selected != owner && IsFightingOwner(owner, selected) && canFight(selected))
+                        return selected;
+
+            std::vector<Creature*> squad;
+            GetSquad(owner, squad, true);
+            for (Creature* mate : squad)
+                if (mate != me)
+                    for (Unit* attacker : *mate->getAttackers())
+                        if (canFight(attacker))
+                            return attacker;
+        }
+
+        for (Unit* attacker : *me->getAttackers())
+            if (canFight(attacker))
+                return attacker;
+
+        return nullptr;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_info)
+            return;
+
+        if (_dropping)
+        {
+            if (_dropTimer <= diff)
+                Landed();
+            else
+                _dropTimer -= diff;
+            return;
+        }
+
+        if (_checkTimer <= diff)
+        {
+            _checkTimer = SQUAD_TICK;
+
+            // The controller ends the squad; this is for a member that outlived it (a few ticks of grace: the flare gives
+            // the aura right after the summons)
+            Player* owner = GetOwnerPlayer();
+            if (!owner || !owner->IsInWorld() || !owner->GetOwnedAura(SPELL_MASTER_HEARTBEAT))
+            {
+                if (++_orphanTicks >= 3)
+                {
+                    me->DespawnOrUnsummon();
+                    return;
+                }
+            }
+            else
+            {
+                _orphanTicks = 0;
+
+                // Keeps up with a mounted owner; his own pace in a fight
+                float const rate = me->getVictim() ? SQUAD_BASE_SPEED_RATE : std::max(SQUAD_BASE_SPEED_RATE, owner->GetSpeedRate(MOVE_RUN) * 1.05f);
+                if (std::fabs(me->GetSpeedRate(MOVE_RUN) - rate) > 0.01f)
+                    me->SetSpeed(MOVE_RUN, rate);
+
+                if (!IsBusy() && !me->getVictim())
+                    if (Unit* target = SelectTarget(false))
+                        AttackStart(target);
+
+                // Between fights Patch patches up whoever is below 90 %, every 6 s
+                if (me->GetEntry() == NPC_PATCH && !IsBusy() && !me->getVictim())
+                {
+                    Tick(_abilityTimer[1], SQUAD_TICK);
+                    if (!_abilityTimer[1] && !me->HasUnitState(UNIT_STATE_CASTING))
+                        if (Unit* hurt = SelectHurtAlly(90.0f))
+                        {
+                            DoCast(hurt, SPELL_PATCH_HEAL_BOMB);
+                            _abilityTimer[1] = 6000;
+                        }
+                }
+            }
+        }
+        else
+            _checkTimer -= diff;
+
+        if (_planting)
+            return;
+
+        // Not UpdateVictim: the core's victim selection would fall back to the owner's victim and his pet's attackers
+        if (!me->isInCombat() && !me->getVictim())
+        {
+            KeepFollowing();
+            return;
+        }
+
+        Unit* target = SelectTarget(true);
+        if (target && target != me->getVictim())
+        {
+            AttackStart(target);
+            if (target != me->getVictim())
+                target = nullptr;       // refused: a mounted owner, an attack that cannot start
+        }
+
+        if (!target)
+        {
+            // Nothing of his to fight. With a victim that is the end of his fight. Without one he is only flagged: the core
+            // flags a player's guardians when the player enters combat (Unit::SetInCombatState passes it to m_Controlled).
+            // One that never got a fight of his own would carry it for good and never regenerate, so it is taken off here
+            // once nobody attacks him and the owner's fight is over. Not an evade: he keeps his follow.
+            if (me->getVictim())
+                EnterEvadeMode();
+            else
+            {
+                Player* owner = GetOwnerPlayer();
+                if (me->getAttackers()->empty() && (!owner || !owner->isInCombat()))
+                    me->ClearInCombat();
+                KeepFollowing();
+            }
+            return;
+        }
+
+        UpdateAbilities(diff, target);
+        DoMeleeAttackIfReady();
+    }
+
+    static void Tick(uint32& timer, uint32 diff)
+    {
+        timer = timer > diff ? timer - diff : 0;
+    }
+
+    void UpdateAbilities(uint32 diff, Unit* target)
+    {
+        Tick(_abilityTimer[0], diff);
+        Tick(_abilityTimer[1], diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        float const dist = me->GetDistance(target);
+
+        switch (me->GetEntry())
+        {
+            case NPC_GRIT:
+                if (!_abilityTimer[0] && dist >= 10.0f && dist <= 40.0f)
+                {
+                    DoCast(target, SPELL_GRIT_SHOOT);
+                    _abilityTimer[0] = 4000;
+                }
+                break;
+            case NPC_NEWT:
+                if (!_abilityTimer[0] && dist >= 10.0f && dist <= 70.0f)
+                {
+                    DoCast(target, SPELL_NEWT_SHOOT);
+                    _abilityTimer[0] = 3000;
+                }
+                break;
+            case NPC_PATCH:
+                if (!_abilityTimer[1])
+                {
+                    _abilityTimer[1] = 2000;
+                    if (Unit* hurt = SelectHurtAlly(50.0f))
+                    {
+                        DoCast(hurt, SPELL_PATCH_HEAL_BOMB);
+                        _abilityTimer[1] = 12000;
+                        break;
+                    }
+                }
+                if (!_abilityTimer[0] && dist <= 30.0f)
+                {
+                    DoCast(target, SPELL_PATCH_SHOOT);
+                    _abilityTimer[0] = 3500;
+                }
+                break;
+            case NPC_VOLT:
+                if (!_abilityTimer[0] && dist <= 10.0f && !target->HasAura(SPELL_VOLT_HOOKED_NET))
+                {
+                    DoCast(target, SPELL_VOLT_HOOKED_NET);
+                    _abilityTimer[0] = urand(14000, 18000);
+                }
+                else if (!_abilityTimer[1] && dist <= 6.0f && !WouldPull(me, 10.0f))
+                {
+                    DoCast(target, SPELL_VOLT_FLAMETHROWER);
+                    _abilityTimer[1] = urand(18000, 22000);
+                }
+                break;
+            case NPC_TICKER:
+                if (!_abilityTimer[0] && dist >= 5.0f && dist <= 30.0f && !WouldPull(target, 8.0f))
+                {
+                    DoCast(target, SPELL_TICKER_AZSHARITE_GRENADE);
+                    _abilityTimer[0] = urand(9000, 11000);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Volt's flamethrower and Ticker's grenade hit every enemy in their area: with a hostile creature there that is in no
+    // fight yet they are not used, or the squad would pull what its owner left alone (ours)
+    bool WouldPull(WorldObject* center, float range) const
+    {
+        std::list<Unit*> units;
+        Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(center, me, range);
+        Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(center, units, check);
+        center->VisitNearbyObject(range, searcher);
+        for (Unit* unit : units)
+            if (unit->IsCreature() && unit->IsAlive() && !unit->isInCombat() && me->IsHostileTo(unit) && me->IsValidAttackTarget(unit))
+                return true;
+        return false;
+    }
+
+    // Patch's Heal Bomb: the owner or a squad member below the given health (half, in a fight) within 30 yd, the worst off
+    // first
+    Unit* SelectHurtAlly(float below) const
+    {
+        Player* owner = GetOwnerPlayer();
+        if (!owner)
+            return nullptr;
+
+        Unit* hurt = nullptr;
+        float lowest = below;
+        auto consider = [&](Unit* unit)
+        {
+            if (unit->IsAlive() && unit->GetHealthPct() < lowest && me->IsWithinDistInMap(unit, 30.0f) && me->IsWithinLOSInMap(unit))
+            {
+                lowest = unit->GetHealthPct();
+                hurt = unit;
+            }
+        };
+
+        consider(owner);
+        std::vector<Creature*> squad;
+        GetSquad(owner, squad, true);
+        for (Creature* mate : squad)
+            consider(mate);
+        return hurt;
+    }
+
+private:
+    MemberInfo const* _info;
+    ObjectGuid _ownerGUID;
+    Position _landPos;
+    uint32 _dropTimer = 0;
+    uint32 _checkTimer = SQUAD_TICK;
+    uint32 _orphanTicks = 0;
+    uint32 _stuckTicks = 0;
+    uint32 _abilityTimer[2] = { 2000, 6000 };
+    bool _dropping = false;
+    bool _planting = false;
+    bool _holding = false;
+};
+
+npc_azshara_gob_squad_member* GetMemberAI(Creature* member)
+{
+    return member->IsAIEnabled ? dynamic_cast<npc_azshara_gob_squad_member*>(member->AI()) : nullptr;
+}
+
+void spell_azshara_gob_squad_heartbeat::Bark(BarkType type, Creature* speaker, Player* owner)
+{
+    if (type >= BARK_MAX || _barkCooldown[type] || !speaker->IsAlive())
+        return;
+
+    _barkCooldown[type] = SQUAD_BARK_COOLDOWN;
+    // MoP: creature_text TextRange 5. Legion has no text range: to the owner alone through TalkToPlayer
+    TalkToPlayer(speaker, type == BARK_SPOT ? SAY_SPOT : type == BARK_KILL ? SAY_KILL : SAY_MEDIC, owner);
+}
+
+void spell_azshara_gob_squad_heartbeat::OnPeriodic(AuraEffect const* /*aurEff*/)
+{
+    PreventDefaultAction();
+
+    // The area aura also reaches the owner's class pet (SPELL_EFFECT_APPLY_AREA_AURA_PET): only the owner's tick counts
+    Player* owner = GetTarget()->ToPlayer();
+    if (!owner || !owner->IsInWorld() || owner->GetGUID() != GetCasterGUID())
+        return;
+
+    if (!owner->IsAlive() || owner->GetMapId() != MAP_KALIMDOR || owner->GetZoneId() != ZONE_AZSHARA || !HasSquadQuest(owner))
+    {
+        Remove();
+        return;
+    }
+
+    std::vector<Creature*> squad;
+    GetSquad(owner, squad, true);
+    if (squad.empty())
+    {
+        // All five dead, or an aura that came back from the character's save without a squad
+        Remove();
+        return;
+    }
+
+    for (uint32& cooldown : _barkCooldown)
+        cooldown = cooldown > SQUAD_TICK ? cooldown - SQUAD_TICK : 0;
+
+    RejoinStragglers(owner, squad);
+    UpdateRunestone(owner, squad);
+}
+
+void spell_azshara_gob_squad_heartbeat::RejoinStragglers(Player* owner, std::vector<Creature*> const& squad)
+{
+    // Not into the air, into a vehicle or to a place the client has not confirmed yet. A flying owner (a flying mount, a
+    // flight path) is not run after either: left more than 70 yd behind they wait and are brought when he has landed. An
+    // owner in a vehicle (the gyrocopter, a mortar, the rocketway) is waited for where they stand and joined, on foot or
+    // brought, when he gets out.
+    bool const flying = owner->IsFlying() || owner->isInFlight();
+    bool const riding = owner->GetVehicle() != nullptr;
+    bool const noTeleport = flying || riding || owner->IsFalling() || owner->IsBeingTeleported();
+
+    for (Creature* member : squad)
+    {
+        npc_azshara_gob_squad_member* ai = GetMemberAI(member);
+        if (!ai || ai->IsBusy() || member->GetMap() != owner->GetMap())
+            continue;
+
+        bool const behind = member->GetExactDist(owner) > SQUAD_REJOIN_DISTANCE;
+        if (riding || (flying && behind))
+            ai->Hold();
+        else if (behind)
+        {
+            if (!noTeleport)
+                ai->Rejoin(owner);
+        }
+        else
+        {
+            ai->Release();
+            if (!noTeleport && ai->IsStuck(owner))
+                ai->Rejoin(owner);
+        }
+    }
+}
+
+// The aura left the owner: death, the flare used again, "Dismissed!", the controller's own checks, the PlayerScript, or
+// anything else that takes it off. The five go at once in every case. At logout and on leaving the map the core has
+// already unsummoned the squad (Unit::RemoveFromWorld -> RemoveAllControlled) and the owner is no longer in the world.
+// Not an end: the aura staying while its application is taken off for a while. That happens to an area aura while its
+// owner is banished (UnitAura::FillTargetMap gives it no targets under UNIT_STATE_ISOLATED, SpellAuras.cpp:3585); the tick
+// rests then and goes on afterwards. The pet's application ending (out of the 12 yd, dismissed) is not an end either.
+void spell_azshara_gob_squad_heartbeat::AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+{
+    Player* owner = GetTarget()->ToPlayer();
+    if (!owner || !owner->IsInWorld() || owner->GetGUID() != GetCasterGUID())
+        return;
+
+    if (!GetAura()->IsRemoved() && owner->IsAlive() && owner->HasUnitState(UNIT_STATE_ISOLATED)
+        && GetTargetApplication()->GetRemoveMode() != AURA_REMOVE_BY_DEATH)
+        return;
+
+    AbortRunestone(owner);
+    DespawnSquadMembers(owner);
+}
+
+// Ticker Required 14485: the runestone event.
+// Sourced (Wowhead 2010-11-23 and its reply, 2011-11-20, 2013-07-12; the wiki's quest page): with the squad out, go to a
+// Spitelash Runestone; the squad waits until the naga within about 30 yd of it are dead; Patch orders ("Ticker, blow this
+// thing."), Ticker answers "On it.", sets the charge ("Almost done.", "It's set. Get clear!") while naga come to defend
+// the stone - their kills count for Extermination -; the stone blows up and counts. Three runestones.
+// From the spell data: 69417 Exploding Runestone (knockback 10 yd, explosion), 69418 Runestone Remains Aura (60 s).
+// "Bring Ticker into the ruins and cover him as he sets up bombs at 3 of the Spitelash Runestones" (the quest's log text),
+// "then head for the next one" (2013-07-12): three different stones. A stone a player has had counted is remembered for
+// him (below) and does not start the event for him again; Patch says "Lead the way." there.
+// Ours: the distances that start and call off the event, 15 s of work, three Spitelash Battlemasters 22-28 yd out that go
+// for Ticker, the 3 s fuse; a blown stone is gone for the minute its remains smoke and closed to everybody for that time,
+// as it is while another squad's Ticker works on it; any of the ten runestones serves (nine have Runestone Bunnies in
+// Legion; at the one at 3210,-5353 a bunny is summoned for the explosion).
+// Legion-only: only naga the owner can see count as "not cleared" (C1 gives the mortar valley's Myrmidons 6196 an
+// invisibility that only the mortar quests detect; 12 of them stand within 30 yd of the runestone at 3277,-5256).
+
+// The runestones each character has had counted for Ticker Required: character guid -> gameobject spawn guids. Kept here
+// and not on the controller, which goes with every flare, death and "Dismissed!". Cleared when the quest is abandoned. It
+// outlives a logout; a server restart loses it, after which the stones already counted would serve again for what is left
+// of the three. A rewarded quest cannot be taken again, so its record is never read again. Map threads and the world
+// thread (the abandon) use it.
+static std::mutex DoneRunestonesLock;
+static std::unordered_map<ObjectGuid::LowType, std::vector<uint64>> DoneRunestones;
+
+static bool IsRunestoneDone(Player* player, GameObject* stone)
+{
+    std::lock_guard<std::mutex> guard(DoneRunestonesLock);
+    auto itr = DoneRunestones.find(player->GetGUID().GetCounter());
+    if (itr == DoneRunestones.end())
+        return false;
+    return std::find(itr->second.begin(), itr->second.end(), stone->GetDBTableGUIDLow()) != itr->second.end();
+}
+
+static void SetRunestoneDone(Player* player, GameObject* stone)
+{
+    std::lock_guard<std::mutex> guard(DoneRunestonesLock);
+    std::vector<uint64>& done = DoneRunestones[player->GetGUID().GetCounter()];
+    if (std::find(done.begin(), done.end(), stone->GetDBTableGUIDLow()) == done.end())
+        done.push_back(stone->GetDBTableGUIDLow());
+}
+
+static void ClearDoneRunestones(Player* player)
+{
+    std::lock_guard<std::mutex> guard(DoneRunestonesLock);
+    DoneRunestones.erase(player->GetGUID().GetCounter());
+}
+
+bool spell_azshara_gob_squad_heartbeat::TimerPassed()
+{
+    if (_timer > SQUAD_TICK)
+    {
+        _timer -= SQUAD_TICK;
+        return false;
+    }
+    _timer = 0;
+    return true;
+}
+
+// The Runestone Bunnies of a stone: the column up its axis and the one on the ground beside it
+static void GetRunestoneBunnies(GameObject* stone, std::vector<Creature*>& bunnies)
+{
+    std::list<Creature*> nearby;
+    stone->GetCreatureListWithEntryInGrid(nearby, NPC_RUNESTONE_BUNNY, 20.0f);
+    for (Creature* bunny : nearby)
+        if (bunny->IsAlive() && bunny->GetExactDist2d(stone) <= RUNESTONE_COLUMN_RANGE)
+            bunnies.push_back(bunny);
+}
+
+static bool IsRunestoneInRemains(GameObject* stone)
+{
+    std::vector<Creature*> bunnies;
+    GetRunestoneBunnies(stone, bunnies);
+    for (Creature* bunny : bunnies)
+        if (bunny->HasAura(SPELL_RUNESTONE_REMAINS))
+            return true;
+    return false;
+}
+
+// Another squad's Ticker at work on this stone
+static bool IsRunestoneTaken(GameObject* stone, Player* owner)
+{
+    std::list<Creature*> tickers;
+    stone->GetCreatureListWithEntryInGrid(tickers, NPC_TICKER, RUNESTONE_LEASH_RANGE + 10.0f);
+    for (Creature* ticker : tickers)
+    {
+        if (!ticker->IsAlive() || ticker->GetOwnerGUID() == owner->GetGUID())
+            continue;
+
+        if (Unit* other = ticker->GetOwner())
+            if (spell_azshara_gob_squad_heartbeat* controller = GetController(other))
+                if (controller->GetRunestone() == stone->GetGUID())
+                    return true;
+    }
+    return false;
+}
+
+// Naga the owner could fight around the stone: alive and seen by him (an invisible Myrmidon cannot be cleared)
+static bool HasNagaNear(GameObject* stone, Player* owner)
+{
+    for (uint32 entry : { uint32(NPC_SPITELASH_BATTLEMASTER), uint32(NPC_SPITELASH_ENCHANTRESS), uint32(NPC_SPITELASH_SERPENT_GUARD), uint32(NPC_SPITELASH_MYRMIDON) })
+    {
+        std::list<Creature*> naga;
+        stone->GetCreatureListWithEntryInGrid(naga, entry, RUNESTONE_CLEAR_RANGE);
+        for (Creature* creature : naga)
+            if (creature->IsAlive() && owner->canSeeOrDetect(creature))
+                return true;
+    }
+    return false;
+}
+
+void spell_azshara_gob_squad_heartbeat::UpdateRunestone(Player* owner, std::vector<Creature*> const& squad)
+{
+    Creature* ticker = nullptr;
+    for (Creature* member : squad)
+        if (member->GetEntry() == NPC_TICKER)
+            ticker = member;
+
+    if (_state == RUNESTONE_IDLE)
+    {
+        if (_retryTimer > SQUAD_TICK)
+            _retryTimer -= SQUAD_TICK;
+        else
+        {
+            _retryTimer = 0;
+            if (ticker)
+                TryStartRunestone(owner, ticker, squad);
+        }
+        return;
+    }
+
+    npc_azshara_gob_squad_member* tickerAI = ticker ? GetMemberAI(ticker) : nullptr;
+    GameObject* stone = ObjectAccessor::GetGameObject(*owner, _stoneGUID);
+
+    // Called off: the quest abandoned (or finished by a group member's stone), the stone gone, and, until the charge is
+    // set, Ticker dead or gone or the owner off. After "Get clear!" the owner is meant to run and the charge needs nobody.
+    if (!stone || !stone->isSpawned() || owner->GetQuestStatus(QUEST_TICKER_REQUIRED) != QUEST_STATUS_INCOMPLETE
+        || (_state != RUNESTONE_FUSE && (!tickerAI || !owner->IsWithinDistInMap(stone, RUNESTONE_LEASH_RANGE))))
+    {
+        AbortRunestone(owner);
+        return;
+    }
+
+    switch (_state)
+    {
+        case RUNESTONE_WALK:
+        {
+            bool const arrived = ticker->GetExactDist(&_plantPos) <= 3.0f;
+            if (!arrived && !TimerPassed())
+                break;
+
+            if (!arrived && ticker->GetExactDist(&_plantPos) > 10.0f)
+            {
+                // He could not get there (a stone he cannot path to): not tried again, and the two lines not said again,
+                // until the owner has been away from it
+                _failedStone = _stoneGUID;
+                AbortRunestone(owner);
+                break;
+            }
+
+            tickerAI->StartWork(stone);
+            SummonDefenders(ticker);
+            _state = RUNESTONE_PLANT;
+            _timer = RUNESTONE_PLANT_TIME;
+            _halfWaySaid = false;
+            break;
+        }
+        case RUNESTONE_PLANT:
+            if (!_halfWaySaid && _timer <= RUNESTONE_PLANT_TIME / 2)
+            {
+                _halfWaySaid = true;
+                ticker->AI()->Talk(SAY_TICKER_ALMOST_DONE);
+            }
+
+            if (!TimerPassed())
+                break;
+
+            ticker->AI()->Talk(SAY_TICKER_SET);
+            tickerAI->StopPlant();
+            _state = RUNESTONE_FUSE;
+            _timer = RUNESTONE_FUSE_TIME;
+            break;
+        case RUNESTONE_FUSE:
+            if (!TimerPassed())
+                break;
+
+            Detonate(owner, stone);
+            break;
+        default:
+            break;
+    }
+}
+
+void spell_azshara_gob_squad_heartbeat::TryStartRunestone(Player* owner, Creature* ticker, std::vector<Creature*> const& squad)
+{
+    if (owner->GetQuestStatus(QUEST_TICKER_REQUIRED) != QUEST_STATUS_INCOMPLETE || owner->IsMounted() || owner->GetVehicle())
+        return;
+
+    npc_azshara_gob_squad_member* tickerAI = GetMemberAI(ticker);
+    if (!tickerAI || tickerAI->IsBusy() || !ticker->IsWithinDistInMap(owner, 30.0f))
+        return;
+
+    // The nearest runestone that stands and has not counted for this player yet
+    std::list<GameObject*> stones;
+    owner->GetGameObjectListWithEntryInGrid(stones, GO_SPITELASH_RUNESTONE, RUNESTONE_NOTICE_RANGE);
+    GameObject* stone = nullptr;
+    GameObject* doneStone = nullptr;
+    bool failedInRange = false;
+    for (GameObject* candidate : stones)
+    {
+        if (!candidate->isSpawned())
+            continue;
+
+        if (candidate->GetGUID() == _failedStone)
+        {
+            failedInRange = true;
+            continue;
+        }
+
+        GameObject*& best = IsRunestoneDone(owner, candidate) ? doneStone : stone;
+        if (!best || owner->GetExactDist(candidate) < owner->GetExactDist(best))
+            best = candidate;
+    }
+
+    if (!failedInRange)
+        _failedStone.Clear();
+
+    // A fight of the squad's own, not the combat flag: a goblin carries that for his owner's fights too
+    bool fighting = owner->isInCombat();
+    for (Creature* member : squad)
+        if (npc_azshara_gob_squad_member* ai = GetMemberAI(member))
+            fighting |= ai->IsFighting();
+
+    if (!stone)
+    {
+        // Only a stone that has counted already: Patch says so, once per visit, instead of the squad standing silent
+        if (!doneStone)
+            _doneStoneTold.Clear();
+        else if (doneStone->GetGUID() != _doneStoneTold && !fighting)
+        {
+            _doneStoneTold = doneStone->GetGUID();
+            for (Creature* member : squad)
+                if (member->GetEntry() == NPC_PATCH && member->IsAIEnabled && member->IsWithinDistInMap(owner, 30.0f))
+                    member->AI()->Talk(SAY_PATCH_READY);
+        }
+        return;
+    }
+
+    if (IsRunestoneInRemains(stone) || IsRunestoneTaken(stone, owner))
+        return;
+
+    // "The Gob Squad will just stand there waiting until you do": no fight going on and no naga left around the stone
+    if (fighting || HasNagaNear(stone, owner))
+        return;
+
+    // Ticker's place: the Runestone Bunny that stands on the ground beside the stone (the others are on its axis); at a
+    // stone without bunnies, 2 yd from it on the owner's side
+    std::vector<Creature*> bunnies;
+    GetRunestoneBunnies(stone, bunnies);
+    Creature* ground = nullptr;
+    float off = 0.5f;
+    for (Creature* bunny : bunnies)
+        if (bunny->GetExactDist2d(stone) > off)
+        {
+            off = bunny->GetExactDist2d(stone);
+            ground = bunny;
+        }
+
+    if (ground)
+        _plantPos = ground->GetPosition();
+    else
+    {
+        float const angle = stone->GetAngle(owner);
+        float const x = stone->GetPositionX() + 2.0f * std::cos(angle);
+        float const y = stone->GetPositionY() + 2.0f * std::sin(angle);
+        float z = owner->GetMap()->GetHeight(owner->GetPhases(), x, y, owner->GetPositionZ() + 2.0f);
+        if (z <= INVALID_HEIGHT || std::fabs(z - owner->GetPositionZ()) > 10.0f)
+            z = owner->GetPositionZ();
+        _plantPos.Relocate(x, y, z, 0.0f);
+    }
+
+    _stoneGUID = stone->GetGUID();
+    _state = RUNESTONE_WALK;
+    _timer = RUNESTONE_WALK_TIME;
+
+    for (Creature* member : squad)
+        if (member->GetEntry() == NPC_PATCH && member->IsAIEnabled)
+            member->AI()->Talk(SAY_PATCH_ORDER);
+
+    ticker->AI()->Talk(SAY_TICKER_ON_IT);
+    tickerAI->StartPlant(_plantPos);
+}
+
+// What the player sees: three Spitelash Battlemasters come running from 22-28 yd out and go for Ticker
+void spell_azshara_gob_squad_heartbeat::SummonDefenders(Creature* ticker)
+{
+    float const start = frand(0.0f, float(2 * M_PI));
+    for (uint32 i = 0; i < RUNESTONE_DEFENDERS; ++i)
+    {
+        // GetFirstCollisionPosition takes the angle from the facing: Ticker faces the stone, which is all the same here
+        Position pos = ticker->GetFirstCollisionPosition(frand(22.0f, 28.0f), start + i * float(2 * M_PI / RUNESTONE_DEFENDERS));
+        TempSummon* defender = ticker->SummonCreature(NPC_SPITELASH_BATTLEMASTER, pos, TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, RUNESTONE_DEFENDER_TIME);
+        if (!defender)
+            continue;
+
+        _defenders.push_back(defender->GetGUID());
+        if (defender->IsAIEnabled)
+            defender->AI()->AttackStart(ticker);
+    }
+}
+
+// What the player sees: the stone goes up (players on the quest within 10 yd are thrown back) and is gone, its remains
+// smoke for a minute, then it stands again; the quest counts one runestone, for the owner and for the group members with
+// him who have not had this stone counted before. The defenders still alive fight on; one that is out of combat for 30 s
+// leaves.
+void spell_azshara_gob_squad_heartbeat::Detonate(Player* owner, GameObject* stone)
+{
+    std::vector<Creature*> bunnies;
+    GetRunestoneBunnies(stone, bunnies);
+    if (bunnies.empty())
+    {
+        // The runestone without a bunny (3210,-5353 in Legion): a bunny for the explosion, gone after the remains
+        Position pos = stone->GetPosition();
+        pos.m_positionZ += 2.0f;
+        if (TempSummon* bunny = stone->SummonCreature(NPC_RUNESTONE_BUNNY, pos, TEMPSUMMON_TIMED_DESPAWN, 65 * IN_MILLISECONDS))
+        {
+            bunny->SetDisplayId(DISPLAY_INVISIBLE_BUNNY);
+            bunnies.push_back(bunny);
+        }
+    }
+
+    // One knockback, from the bunny on the ground beside the stone (the one furthest off its axis); the remains on all
+    Creature* blast = nullptr;
+    for (Creature* bunny : bunnies)
+        if (!blast || bunny->GetExactDist2d(stone) > blast->GetExactDist2d(stone))
+            blast = bunny;
+
+    for (Creature* bunny : bunnies)
+    {
+        if (bunny == blast)
+            bunny->CastSpell(bunny, SPELL_EXPLODING_RUNESTONE, true);
+        bunny->CastSpell(bunny, SPELL_RUNESTONE_REMAINS, true);
+    }
+
+    // The credit, player by player: the owner and the group members with him who have the quest open and have not had this
+    // stone counted. Spitelash Runestone Credit 69432 is not cast for it: it credits the caster's master and his whole
+    // group at once, also a member whose own squad already blew this stone.
+    std::vector<Player*> credited;
+    credited.push_back(owner);
+    if (Group* group = owner->GetGroup())
+    {
+        for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+            if (Player* member = itr->getSource())
+                if (member != owner && member->IsInMap(owner) && member->IsAtGroupRewardDistance(owner))
+                    credited.push_back(member);
+    }
+
+    for (Player* player : credited)
+    {
+        if (player->GetQuestStatus(QUEST_TICKER_REQUIRED) != QUEST_STATUS_INCOMPLETE || IsRunestoneDone(player, stone))
+            continue;
+
+        SetRunestoneDone(player, stone);
+        player->KilledMonsterCredit(NPC_RUNESTONE_BUNNY);
+    }
+
+    std::vector<Creature*> squad;
+    GetSquad(owner, squad, true);
+    for (Creature* member : squad)
+        if (npc_azshara_gob_squad_member* ai = GetMemberAI(member))
+            if (member->GetEntry() == NPC_PATCH && !ai->IsFighting())
+                member->AI()->Talk(SAY_PATCH_READY);
+
+    // The stone is gone while its remains smoke (a bunny summoned above stays its 65 s)
+    stone->SetRespawnTime(RUNESTONE_GONE_TIME);
+    stone->SetLootState(GO_JUST_DEACTIVATED);
+
+    _defenders.clear();
+    _stoneGUID.Clear();
+    _state = RUNESTONE_IDLE;
+    _retryTimer = RUNESTONE_RETRY_TIME;
+}
+
+// No credit; Ticker comes back to the squad; a defender that is in no fight goes, one that is fighting is left to it and
+// leaves 30 s after its fight
+void spell_azshara_gob_squad_heartbeat::AbortRunestone(Player* owner)
+{
+    if (_state == RUNESTONE_IDLE)
+        return;
+
+    _state = RUNESTONE_IDLE;
+    _stoneGUID.Clear();
+    _retryTimer = RUNESTONE_RETRY_TIME;
+
+    if (!owner->IsInWorld() || owner->GetMapId() != MAP_KALIMDOR)
+    {
+        // The defenders leave by themselves, 30 s after their fight
+        _defenders.clear();
+        return;
+    }
+
+    std::vector<Creature*> squad;
+    GetSquad(owner, squad, false);
+    for (Creature* member : squad)
+        if (member->GetEntry() == NPC_TICKER)
+            if (npc_azshara_gob_squad_member* ai = GetMemberAI(member))
+                ai->StopPlant();
+
+    for (ObjectGuid const& guid : _defenders)
+    {
+        Creature* defender = ObjectAccessor::GetCreature(*owner, guid);
+        if (!defender || !defender->IsAlive() || defender->GetEntry() != NPC_SPITELASH_BATTLEMASTER)
+            continue;
+
+        if (defender->isInCombat() || defender->getVictim())
+            continue;
+
+        defender->DespawnOrUnsummon();
+    }
+    _defenders.clear();
+}
+
+// The squad comes down at the flare: the old one goes first, five guardians are made as their spells make them, only in
+// the air above the flare instead of on the ground, and the heartbeat goes on the owner. Map thread (a delayed event).
+static void CallSquad(Player* player, Position const& spot)
+{
+    SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(SUMMON_PROPERTIES_GOB_SQUAD);
+    if (!properties || !player->IsInWorld() || !player->IsAlive() || player->GetMapId() != MAP_KALIMDOR)
+        return;
+
+    // Whatever is left of an earlier squad goes first: with or without its aura, near or far, alive or dead
+    EndSquad(player);
+
+    uint32 index = 0;
+    for (MemberInfo const& info : Members)
+    {
+        float const angle = float(2 * M_PI / 5) * index++;
+        float const x = spot.GetPositionX() + 2.5f * std::cos(angle);
+        float const y = spot.GetPositionY() + 2.5f * std::sin(angle);
+        float ground = player->GetMap()->GetHeight(player->GetPhases(), x, y, spot.GetPositionZ() + 2.0f);
+        if (ground <= INVALID_HEIGHT || std::fabs(ground - spot.GetPositionZ()) > 6.0f)
+            ground = spot.GetPositionZ();
+
+        // Under a roof or an arch there is no sky to come from: he appears at the spot
+        bool const openSky = player->GetMap()->isInLineOfSight(x, y, ground + 2.0f, x, y, ground + DROP_HEIGHT, player->GetPhases(), VMAP::ModelIgnoreFlags::Nothing);
+        float const z = openSky ? ground + DROP_HEIGHT : ground + 0.5f;
+
+        Position pos;
+        pos.Relocate(x, y, z, 0.0f);
+        pos.SetOrientation(pos.GetAngle(player));
+        if (!player->GetMap()->SummonCreature(info.Entry, pos, properties, 0, player, ObjectGuid::Empty, info.SummonSpell))
+            TC_LOG_ERROR("scripts", "Gob Squad: creature %u could not be summoned for player %s", info.Entry, player->GetGUID().ToString().c_str());
+    }
+
+    player->CastSpell(player, SPELL_MASTER_HEARTBEAT, true);
+}
+
+// 69310 - Gob Squad Flare (item 49629, the start item of the five Eldarath quests)
+// "Signals the Gob Squad to parachute in and come to your aid": a flare on the ground within 30 yd, castable in the Ruins
+// of Eldarath only (the spell's area group 2003 = {1221}; not inside the Temple of Zin-Malor). Its dummy effect had no
+// handler and the five summons 69309 / 69311-69314 no caster (Legion's own stand-in, an override of this spell's effects
+// in hotfixes_legion summoning the Bilgewater Harbor five through made-up spells, is removed with this script).
+// What the player sees: flare smoke at the spot (effect 0, 20 s), five goblins come down on parachutes around it, Patch
+// reports.
+// Ours: using the flare with a squad out replaces it (sourced only as "summon the Squad again"); a player without one of the
+// five quests in his log gets no squad.
+class spell_azshara_gob_squad_flare : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_gob_squad_flare);
+
+    SpellCastResult CheckCast()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || !HasSquadQuest(player))
+            return SPELL_FAILED_DONT_REPORT;
+        return SPELL_CAST_OK;
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        WorldLocation const* dest = GetExplTargetDest();
+        if (!player || !dest)
+            return;
+
+        // The item is used on the world thread in this core (CMSG_USE_ITEM is PROCESS_THREADUNSAFE): the summons and the
+        // removal of an old squad are made on the map thread, at the player's next update
+        Position const spot(dest->GetPositionX(), dest->GetPositionY(), dest->GetPositionZ());
+        player->AddDelayedEvent(1, [player, spot]() -> void
+        {
+            CallSquad(player, spot);
+        });
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_gob_squad_flare::CheckCast);
+        OnEffectHit += SpellEffectFn(spell_azshara_gob_squad_flare::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// The owner's side of the squad's lifetime at the moment it happens: the last of the five quests abandoned. The controller's
+// tick sees a hand-in, a zone change and a login with a saved heartbeat a second later (Legion calls OnQuestAbandon only on
+// a real abandon, with the quest still in the log, QuestHandler.cpp; its quest-reward hook for players is never called).
+// The runestones counted for Ticker Required are forgotten when that quest is abandoned. The abandon comes on the world
+// thread: the squad is handled from the player's delayed events.
+class player_azshara_gob_squad : public PlayerScript
+{
+public:
+    player_azshara_gob_squad() : PlayerScript("player_azshara_gob_squad") { }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (!quest || !IsSquadQuest(quest->GetQuestId()))
+            return;
+
+        uint32 const questId = quest->GetQuestId();
+        if (questId == QUEST_TICKER_REQUIRED)
+            ClearDoneRunestones(player);
+
+        player->AddDelayedEvent(1, [player, questId]() -> void
+        {
+            if (player->IsInWorld() && !HasSquadQuest(player, questId))
+                EndSquad(player);
+        });
+    }
+};
+} // namespace AzsharaGobSquad
+// --- end S-C2 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -5433,4 +7015,13 @@ void AddSC_azshara()
     RegisterAuraScript(spell_azshara_heart_of_arkkoroc);
     RegisterCreatureAI(npc_azshara_heart_of_arkkoroc);
     new player_azshara_heart_carry();
+    // --- S-C2: 14480 Extermination, 14484 Head of the Snake, 14485 Ticker Required, 14486 Handling the Goods (Gob Squad) ---
+    {
+        using namespace AzsharaGobSquad;
+        RegisterCreatureAI(npc_azshara_gob_squad_member);
+        RegisterAuraScript(spell_azshara_gob_squad_heartbeat);
+        RegisterSpellScript(spell_azshara_gob_squad_flare);
+        new player_azshara_gob_squad();
+    }
+    // --- end S-C2 ---
 }
