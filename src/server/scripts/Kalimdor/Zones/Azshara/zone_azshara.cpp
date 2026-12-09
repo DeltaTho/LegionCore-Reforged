@@ -1818,16 +1818,25 @@ struct npc_azshara_vile_splash : public SmartAI
 // counts them only while he is alive and out of combat (TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, TempSummon::Update), and goes
 // with his corpse. Legion's own smart_scripts rows (run, step out, yell at his summoner, attack him, Searing Strike and
 // Boiling Burn) run as before. Ours: no source says what became of a Lord at 90 s.
+// The type is set on the first AI tick, not in IsSummonedBy: WorldObject::SummonCreature (Object.cpp:3004) puts the
+// spell's type back after Map::SummonCreature, and with it InitSummon -> IsSummonedBy, has returned. Creature::Update
+// runs UpdateAI (Creature.cpp:1160) before TempSummon::Update reads the type, so the first tick already counts this way.
 struct npc_azshara_scalding_water_lord : public SmartAI
 {
     npc_azshara_scalding_water_lord(Creature* creature) : SmartAI(creature) { }
 
-    void IsSummonedBy(Unit* summoner) override
-    {
-        if (TempSummon* summon = me->ToTempSummon())
-            summon->SetTempSummonType(TEMPSUMMON_TIMED_OR_DEAD_DESPAWN);
+    bool _summonTypeSet = false;
 
-        SmartAI::IsSummonedBy(summoner);
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_summonTypeSet)
+        {
+            _summonTypeSet = true;
+            if (TempSummon* summon = me->ToTempSummon())
+                summon->SetTempSummonType(TEMPSUMMON_TIMED_OR_DEAD_DESPAWN);
+        }
+
+        SmartAI::UpdateAI(diff);
     }
 };
 
