@@ -11179,7 +11179,162 @@ class spell_azshara_transport_phase_aura_aboard : public AuraScript
     }
 };
 
+// Loudspeaker 47206 on the roof of the Southern Rocketway Terminus: "Zeppelin arrival in six minutes" down to one, and
+// between the announcements Hobart Grapplehammer and Assistant Greely show off the Spear of Durotar. The roof's six
+// actors stand in phase 236 (phase_definitions 16/50: at the terminus with Twilight Skies under way), and a creature's
+// text reaches only players in its phase here, so the lines are plain creature texts.
+namespace TwilightSkies
+{
+    enum PreFlight
+    {
+        NPC_HOBART_GRAPPLEHAMMER    = 47209,
+        NPC_ASSISTANT_GREELY        = 47208,
+        NPC_TERMINUS_CANNON         = 47210,
+
+        WHO_LOUDSPEAKER             = 0,
+        WHO_HOBART,
+        WHO_GREELY,
+        WHO_CANNON,
+
+        COUNTDOWN_LENGTH            = 6 * MINUTE * IN_MILLISECONDS,
+        COUNTDOWN_LATE              = 4 * IN_MILLISECONDS      // a line older than this is not said any more
+    };
+
+    struct PreFlightLine
+    {
+        uint8 minute;       // 0 = "arrival in six minutes" .. 5 = "in one minute"
+        uint8 who;
+        uint8 group;        // creature_text group = broadcast_text id - 47302 / 47308 / 47336
+        bool together;      // said with the line before it
+    };
+
+    // broadcast_text 47302-47356: each speaker's lines in id order, interleaved as the players of 2010 wrote the scene
+    // down. The first line of a minute is the Loudspeaker's; the others share the rest of the minute evenly (MoP's).
+    PreFlightLine const PreFlightLines[] =
+    {
+        { 0, WHO_LOUDSPEAKER, 0, false }, { 0, WHO_HOBART, 0, false }, { 0, WHO_HOBART, 1, false }, { 0, WHO_HOBART, 2, false },
+        { 0, WHO_GREELY, 0, false }, { 0, WHO_HOBART, 3, false },
+
+        { 1, WHO_LOUDSPEAKER, 1, false }, { 1, WHO_HOBART, 4, false }, { 1, WHO_GREELY, 1, false }, { 1, WHO_HOBART, 5, false },
+        { 1, WHO_HOBART, 6, false }, { 1, WHO_GREELY, 2, false }, { 1, WHO_HOBART, 7, false }, { 1, WHO_HOBART, 8, false },
+        { 1, WHO_GREELY, 3, false },
+
+        { 2, WHO_LOUDSPEAKER, 2, false }, { 2, WHO_GREELY, 4, false }, { 2, WHO_HOBART, 9, false }, { 2, WHO_GREELY, 5, false },
+        { 2, WHO_HOBART, 10, false }, { 2, WHO_GREELY, 6, false }, { 2, WHO_HOBART, 11, false }, { 2, WHO_GREELY, 7, false },
+
+        { 3, WHO_LOUDSPEAKER, 3, false }, { 3, WHO_HOBART, 12, false }, { 3, WHO_HOBART, 13, false }, { 3, WHO_GREELY, 8, false },
+        { 3, WHO_HOBART, 14, false }, { 3, WHO_GREELY, 9, false }, { 3, WHO_HOBART, 15, false }, { 3, WHO_GREELY, 10, false },
+
+        { 4, WHO_LOUDSPEAKER, 4, false }, { 4, WHO_HOBART, 16, false }, { 4, WHO_HOBART, 17, false }, { 4, WHO_GREELY, 11, false },
+        { 4, WHO_HOBART, 18, false }, { 4, WHO_GREELY, 12, false }, { 4, WHO_HOBART, 19, false }, { 4, WHO_GREELY, 13, false },
+        { 4, WHO_CANNON, 0, false }, { 4, WHO_CANNON, 0, true }, { 4, WHO_CANNON, 0, true }, { 4, WHO_HOBART, 20, false }, { 4, WHO_GREELY, 14, false }, { 4, WHO_GREELY, 15, false },
+        { 4, WHO_GREELY, 16, false },
+
+        { 5, WHO_LOUDSPEAKER, 5, false }, { 5, WHO_HOBART, 21, false }, { 5, WHO_HOBART, 22, false }, { 5, WHO_GREELY, 17, false },
+        { 5, WHO_HOBART, 23, false }, { 5, WHO_HOBART, 24, false }, { 5, WHO_GREELY, 18, false }, { 5, WHO_HOBART, 25, false },
+        { 5, WHO_HOBART, 26, false }, { 5, WHO_GREELY, 19, false }, { 5, WHO_HOBART, 27, false }, { 5, WHO_GREELY, 20, true }
+    };
+
+    uint32 const PreFlightLineCount = sizeof(PreFlightLines) / sizeof(PreFlightLines[0]);
+}
+
+struct npc_azshara_spear_loudspeaker : public ScriptedAI
+{
+    npc_azshara_spear_loudspeaker(Creature* creature) : ScriptedAI(creature)
+    {
+        using namespace TwilightSkies;
+
+        // when each line is said, in ms from "arrival in six minutes"
+        uint32 perMinute[6] = { };
+        for (PreFlightLine const& line : PreFlightLines)
+            if (line.who != WHO_LOUDSPEAKER && !line.together)
+                ++perMinute[line.minute];
+
+        uint32 slot = 0;
+        for (uint32 i = 0; i < PreFlightLineCount; ++i)
+        {
+            PreFlightLine const& line = PreFlightLines[i];
+            uint32 const start = line.minute * MINUTE * IN_MILLISECONDS;
+            if (line.who == WHO_LOUDSPEAKER)
+            {
+                slot = 0;
+                _at[i] = start;
+            }
+            else if (line.together)
+                _at[i] = _at[i - 1] + 1500;
+            else
+                _at[i] = start + 6000 + slot++ * (51000 / perMinute[line.minute]);
+        }
+    }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        using namespace TwilightSkies;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 1000;
+
+        if (!SpearDockKnown.load())
+            return;
+
+        // The Spear's AI publishes its next arrival every second. A wrapped difference is "far away".
+        uint32 const toDock = SpearDockAt.load() - getMSTime();
+        if (toDock > uint32(COUNTDOWN_LENGTH))
+        {
+            _next = 0;      // docked, or more than six minutes out
+            return;
+        }
+
+        uint32 const elapsed = COUNTDOWN_LENGTH - toDock;
+        for (; _next < PreFlightLineCount && _at[_next] <= elapsed; ++_next)
+            if (elapsed - _at[_next] <= uint32(COUNTDOWN_LATE))
+                Say(PreFlightLines[_next]);
+    }
+
+private:
+    void Say(TwilightSkies::PreFlightLine const& line)
+    {
+        using namespace TwilightSkies;
+
+        Creature* speaker = me;
+        switch (line.who)
+        {
+            case WHO_HOBART: speaker = me->FindNearestCreature(NPC_HOBART_GRAPPLEHAMMER, 40.0f); break;
+            case WHO_GREELY: speaker = me->FindNearestCreature(NPC_ASSISTANT_GREELY, 40.0f); break;
+            case WHO_CANNON: speaker = me->FindNearestCreature(NPC_TERMINUS_CANNON, 40.0f); break;
+            default: break;
+        }
+        if (!speaker)
+            return;
+
+        if (line.who == WHO_CANNON)
+        {
+            // "Observe!": Flak Barrage over the sea, at a point of its own (see the Spear's cannons)
+            float const angle = speaker->GetOrientation() + frand(-0.3f, 0.3f);
+            speaker->CastSpell(speaker->GetPositionX() + 55.0f * std::cos(angle), speaker->GetPositionY() + 55.0f * std::sin(angle),
+                speaker->GetPositionZ() + 30.0f, SPELL_FLAK_BARRAGE, true);
+            return;
+        }
+
+        sCreatureTextMgr->SendChat(speaker, line.group);
+    }
+
+    uint32 _at[sizeof(TwilightSkies::PreFlightLines) / sizeof(TwilightSkies::PreFlightLines[0])] = { };
+    uint32 _timer = 1000;
+    uint32 _next = 0;
+};
+
 // --- S-Db end ---
+
 
 
 void AddSC_azshara()
@@ -11277,4 +11432,5 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_deck_parachute);
     RegisterSpellScript(spell_azshara_parachute_fling);
     RegisterAuraScript(spell_azshara_transport_phase_aura_aboard);
+    RegisterCreatureAI(npc_azshara_spear_loudspeaker);
 }
