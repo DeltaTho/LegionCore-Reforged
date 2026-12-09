@@ -4056,9 +4056,78 @@ class spell_azshara_stone_detection_rephase : public AuraScript
     }
 };
 
+enum BearsHead
+{
+    AREA_BEARS_HEAD                 = 1224,     // AreaGroup 2103 of Death? 69812, Death? 2 94606 and Safe Fall 82655
+    SPELL_SAFE_FALL                 = 82655,    // safe fall 999, 10 min, castable in Bear's Head only
+    QUEST_XYLEMS_ASYLUM             = 14299,
+    SPELL_ARCANE_PORTAL             = 66827,    // the Waning Sanity portals' teleport to the summit (section S-B2a's destination row)
+};
+
+// Safe Fall 82655 in Bear's Head. Sourced: players who drop off the plateau live - "If you fall off when you're transported,
+// there is a portal at the base of the mountain ... that will take you up to the top" (Wowhead 14299, 2012-12-22), "if you
+// simply jump off the cliff and land in the area where Azuregos is you won't take even 1hp of fall damage" (14389,
+// 2010-11-29); the spell is limited to Bear's Head (AreaGroup 2103) and lasts ten minutes, and the only cast in the data is
+// the Fall to Death Portal's.
+// Ours (as on MoP): a spell_area row casts it on everybody who enters Bear's Head, whatever his quests, and this script casts
+// it again when it runs out or is clicked off there, since spell_area is not read again while the player stays in the area.
+// Legion: Xylem's Tower is area 8495 in 7.3.5 (a WMO area inside Bear's Head, outside AreaGroup 2103): the aura drops there
+// (Player::UpdateAreaDependentAuras, remove mode default: no re-cast) and spell_area gives it back on stepping out.
+class spell_azshara_bears_head_safe_fall : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_bears_head_safe_fall);
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        AuraRemoveMode const removeMode = GetTargetApplication()->GetRemoveMode();
+        if (removeMode != AURA_REMOVE_BY_EXPIRE && removeMode != AURA_REMOVE_BY_CANCEL)
+            return;
+
+        Player* player = GetTarget()->ToPlayer();
+        if (!player)
+            return;
+
+        // Not from inside the aura's own removal; run in the player's next update (map thread). A cast outside Bear's Head fails.
+        player->AddDelayedEvent(1, [player]()
+        {
+            if (player->IsInWorld() && player->GetAreaId() == AREA_BEARS_HEAD && !player->HasAura(SPELL_SAFE_FALL))
+                player->CastSpell(player, SPELL_SAFE_FALL, true);
+        });
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_bears_head_safe_fall::HandleRemove, EFFECT_0, SPELL_AURA_SAFE_FALL, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Xylem's Asylum 14299 abandoned on the plateau: the phase of both Xylem's Retreat portals and of Waning Sanity on the hub
+// goes with the quest, and the only giver is Xylem's Image at the summit. The player is sent there (ours, as on MoP)
+// by the spell Waning Sanity casts.
+// Legion: OnQuestAbandon runs while the quest is still in the log; the cast waits for the player's own update.
+class player_azshara_xylems_asylum_abandon : public PlayerScript
+{
+public:
+    player_azshara_xylems_asylum_abandon() : PlayerScript("player_azshara_xylems_asylum_abandon") { }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (!quest || quest->GetQuestId() != QUEST_XYLEMS_ASYLUM)
+            return;
+
+        player->AddDelayedEvent(1, [player]()
+        {
+            if (player->IsInWorld() && player->IsAlive() && player->GetAreaId() == AREA_BEARS_HEAD)
+                player->CastSpell(player, SPELL_ARCANE_PORTAL, true);
+        });
+    }
+};
+
 static void AddScriptsB3()
 {
     RegisterAuraScript(spell_azshara_stone_detection_rephase);
+    RegisterAuraScript(spell_azshara_bears_head_safe_fall);
+    new player_azshara_xylems_asylum_abandon();
 }
 } // namespace AzuregosRefuge
 // --- end S-B3 ---
