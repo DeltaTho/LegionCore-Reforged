@@ -1,0 +1,12 @@
+-- Azshara: Hobart offers The Terrible Tinkers of the Ruined Reaches after Befriending Giants, not on the first visit.
+--
+-- What the player sees: Hobart Grapplehammer 36379 at the Rocketway Terminus offers 14383 once Befriending Giants 14377
+-- is handed in to Assistant Greely, together with Greely's Azsharite Experiment Number One 14385 (both are done at the
+-- Ruined Reaches).
+-- Sources: Wowhead comment on 14383, 2011-03-07 [+19]: "Becomes available immediately after finishing the 'Befriending
+-- the Giants' quest from Assistant Greely nearby. Make sure you accept the Azsharite Experiment Number One from Greely
+-- when accepting this" (MoP research evidence\quest_14383.md). QuestLineXQuest line 500 (7.3.5): 14370 34, 14371 35,
+-- 14377 36, 14385 37, 14383 38, 14388 39; the line is a flat order (parallel quests such as 14484-14480 also follow
+-- one another), so it places 14383 after 14377 and does not make 14385 its prerequisite.
+-- Changes quest_template_addon 14383 PrevQuestID 0 -> 14377 (Legion's row; MoP had none either).
+UPDATE `quest_template_addon` SET `PrevQuestID` = 14377 WHERE `ID` = 14383 AND `PrevQuestID` = 0;
