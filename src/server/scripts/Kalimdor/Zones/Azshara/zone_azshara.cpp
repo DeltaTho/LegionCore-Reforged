@@ -3198,8 +3198,6 @@ static void AddScriptsB2a()
 // its IsTrialTarget, WhisperTrialInstructions and spell_azshara_trial_stack_credit (68189 and 69862 are bound to it in SQL).
 
 #include "Map.h"
-#include "SpellAuraEffects.h"
-#include "TemporarySummon.h"
 #include <algorithm>
 #include <limits>
 
@@ -4022,6 +4020,49 @@ static void AddScriptsB2bFrost()
 } // namespace XylemTrials
 // --- end S-B2b ---
 
+// --- S-B3: 14299 Xylem's Asylum, 14389 Wasn't It Obvious?, 14390 Easy is Boring, 14391 Turning the Tables ---
+// Ported from MoP 5.4.8's zone_azshara_b3.cpp (final state of). Its
+// comments mark what is sourced and what is ours; the Legion points are marked "Legion". Everything lives in namespace
+// AzuregosRefuge, registered from AddScriptsB3().
+
+
+namespace AzuregosRefuge
+{
+// 68694 - See Shadow Portal, 68695 - See Fire Portal, 68696 - See Frost Portal (the portal stones at the summit, section S-B2a)
+// Xylem's Retreat 201606 stands on the trial portals' spot and shows in phase 2270, given by phase_definitions 16/30 to a
+// player with Xylem's Asylum taken, complete or rewarded and without a stone's detection: one portal at a time, the last
+// choice stands (MoP; a stone click hides the retreat, Xylem's greeting gives it back by taking the detections off).
+// Legion: PhaseMgr recalculates the definitions on quest, area and zone changes, not when an aura comes or goes, so without
+// this the retreat would stay (or stay away) until the next quest or area change. This tells the player's next update to
+// recalculate and resend his phases, as PhaseMgr::NotifyConditionChanged does for a quest. It covers the stone click, Xylem's
+// SmartAI removing the detections and leaving the summit (the spells' AreaGroup 1843) alike.
+class spell_azshara_stone_detection_rephase : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_stone_detection_rephase);
+
+    void Rephase(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+        {
+            player->NeedPhaseRecalculate = true;
+            player->NeedPhaseUpdate = true;
+        }
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_azshara_stone_detection_rephase::Rephase, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_stone_detection_rephase::Rephase, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+static void AddScriptsB3()
+{
+    RegisterAuraScript(spell_azshara_stone_detection_rephase);
+}
+} // namespace AzuregosRefuge
+// --- end S-B3 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -4066,4 +4107,7 @@ void AddSC_azshara()
     XylemTrials::AddScriptsB2bFrost();
     XylemTrials::AddScriptsB2bShadow();
     // --- end S-B2b ---
+    // --- S-B3: 14299 Xylem's Asylum, 14389-14391 the spirit world ---
+    AzuregosRefuge::AddScriptsB3();
+    // --- end S-B3 ---
 }
