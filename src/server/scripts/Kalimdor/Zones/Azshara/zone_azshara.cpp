@@ -7837,6 +7837,573 @@ struct npc_azshara_tower_seat : public NullCreatureAI
     }
 };
 
+enum FadeToBlack
+{
+    NPC_KATRANA                     = 36638,
+    NPC_MALICION                    = 36649,
+    NPC_KALECGOS                    = 36689,
+
+    SPELL_TWILIGHT_BARRIER          = 69135,    // -50 % damage taken, 20 s
+    SPELL_FLAME_BURST_TRIGGER       = 69114,    // missile at the target's place, lands as 69115
+    SPELL_FLAME_BURST_AREA          = 69115,    // Malicion's flame patch: knock-back (sql: players only), 40 s dummy patch
+    SPELL_FLAME_BURST_FIRE          = 88596,    // its fire, 10 damage a tick to Malicion's enemies
+
+    SPELL_RIDE_VEHICLE              = 43671,    // the captive's ride on Malicion (vehicle 571, seat 6746)
+    SPELL_FROSTFIRE_BREATH          = 69841,    // Kalecgos's (SmartAI), condition: Malicion only
+    SPELL_MALICION_KILL_CREDIT      = 69853,    // KILL_CREDIT2 36649, castable while dead; sql condition: players
+
+    SAY_KATRANA_AGGRO               = 0,        // 36908 "You've come seeking your death? Happy to oblige."
+    SAY_MALICION_CAPTIVE            = 0,        // 36897 "You may have saved Azuregos, $r, but your life ends here."
+
+    // SetData(0, <value>), Katrana -> Malicion
+    DATA_MALICION_GRAB              = 1,        // Katrana died: the grab and Kalecgos
+    DATA_MALICION_LIFT_OFF          = 2,        // Katrana fights: up over the altar, watching, breathing flames
+    DATA_MALICION_STAND_DOWN        = 4,        // Katrana does not fight: back to the ground
+
+    POINT_MALICION_WATCH            = 1,
+    POINT_MALICION_SWOOP            = 2,
+    POINT_MALICION_CARRY            = 3,
+
+    MALICION_GRAB_TIME_LIMIT        = 90000,
+    MALICION_SIGNAL_TIME_LIMIT      = 15000,    // watching without a word from Katrana (she signals every 5 s)
+    MALICION_COMBAT_CHECK_TIME      = 1000,
+    MALICION_CORPSE_DELAY           = 60,       // seconds
+    MALICION_WAIT_FOR_KATRANA       = 600,      // seconds; his respawn while she is dead: she brings him back sooner
+
+    KATRANA_FLAME_CHECK_TIME        = 500,
+    KATRANA_LIFT_OFF_TIME           = 5000,
+    KATRANA_STAND_DOWN_TIME         = 10000
+};
+
+float const MalicionSignalRange = 80.0f;        // his watch point is 16 yd above her; a fight can drag her a long way
+float const MalicionPairRange   = 150.0f;       // the two looking for each other's corpse or empty spawn
+float const MalicionCombatRange = 100.0f;       // an attacker further away than this is let go
+
+// 36638 - Twilight Lord Katrana
+// What the player sees (Fade to Black 24467; Wowhead 2012-05-19, 2012-01-18, 2013-06-02, wiki; as MoP): pulling
+// Katrana or Malicion starts both: she yells "You've come seeking your death? Happy to oblige." and fights, and Malicion lifts
+// off and watches from over the altar. Below 60 % health she raises a Twilight Barrier now and then; when she stands in one of
+// the fire patches Malicion breathes at her attackers the barrier is gone at once ("dragging her through his flames"). When she
+// dies, to anyone, Malicion comes down for a player (npc_azshara_malicion below).
+// Replaces Legion's three SmartAI rows (aggro line, barrier at 60 %, SetData 1 1 to Malicion on death). MoP's own: how close
+// to a patch counts (its radius plus 1.5 yd); that Malicion goes back to the ground within ten seconds when she is not
+// fighting; the 80 yd her death reaches him over; the pair's respawn: she is never there without him (when she appears or is
+// pulled a dead Malicion is brought back; when she dies while he is dead, his respawn waits for hers).
+// Legion: no JustAppeared hook here, so the pair is looked at on her first update after a spawn, respawn or evade (Reset).
+struct npc_azshara_twilight_lord_katrana : public ScriptedAI
+{
+    npc_azshara_twilight_lord_katrana(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _barrierTimer = 0;
+        _flameTimer = KATRANA_FLAME_CHECK_TIME;
+        _liftOffTimer = KATRANA_LIFT_OFF_TIME;
+        _standDownTimer = KATRANA_STAND_DOWN_TIME;
+        _pairCheck = true;
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        Talk(SAY_KATRANA_AGGRO);
+        // Killed by hand a moment ago: he is back for her fight
+        BringMalicion();
+        SignalMalicion(DATA_MALICION_LIFT_OFF);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (me->FindNearestCreature(NPC_MALICION, MalicionSignalRange))
+            SignalMalicion(DATA_MALICION_GRAB);
+        else if (Creature* malicion = me->FindNearestCreature(NPC_MALICION, MalicionPairRange, false))
+            malicion->SetRespawnTime(MALICION_WAIT_FOR_KATRANA);    // not back before her
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_pairCheck)
+        {
+            _pairCheck = false;
+            BringMalicion();
+        }
+
+        if (!UpdateVictim())
+        {
+            // Not fighting: Malicion has nothing to watch
+            if (_standDownTimer <= diff)
+            {
+                _standDownTimer = KATRANA_STAND_DOWN_TIME;
+                if (!me->isInCombat())
+                    SignalMalicion(DATA_MALICION_STAND_DOWN);
+            }
+            else
+                _standDownTimer -= diff;
+            return;
+        }
+
+        // Malicion lands again when everyone he burned is gone; while she fights he belongs over the altar
+        if (_liftOffTimer <= diff)
+        {
+            _liftOffTimer = KATRANA_LIFT_OFF_TIME;
+            SignalMalicion(DATA_MALICION_LIFT_OFF);
+        }
+        else
+            _liftOffTimer -= diff;
+
+        if (_flameTimer <= diff)
+        {
+            _flameTimer = KATRANA_FLAME_CHECK_TIME;
+            if (me->HasAura(SPELL_TWILIGHT_BARRIER) && IsInMalicionsFlames())
+                me->RemoveAurasDueToSpell(SPELL_TWILIGHT_BARRIER);
+        }
+        else
+            _flameTimer -= diff;
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (me->HealthBelowPct(60))
+        {
+            if (_barrierTimer <= diff)
+            {
+                DoCast(me, SPELL_TWILIGHT_BARRIER);
+                _barrierTimer = urand(28000, 32000);
+            }
+            else
+                _barrierTimer -= diff;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void BringMalicion()
+    {
+        if (me->FindNearestCreature(NPC_MALICION, MalicionPairRange))
+            return;
+
+        if (Creature* malicion = me->FindNearestCreature(NPC_MALICION, MalicionPairRange, false))
+            malicion->Respawn(true);
+    }
+
+    void SignalMalicion(uint32 value)
+    {
+        if (Creature* malicion = me->FindNearestCreature(NPC_MALICION, MalicionSignalRange))
+            if (malicion->IsAIEnabled)
+                malicion->AI()->SetData(0, value);
+    }
+
+    bool IsInMalicionsFlames() const
+    {
+        Creature* malicion = me->FindNearestCreature(NPC_MALICION, MalicionSignalRange);
+        if (!malicion)
+            return false;
+
+        std::list<DynamicObject*> patches;
+        malicion->GetDynObjectList(patches, SPELL_FLAME_BURST_AREA);
+        malicion->GetDynObjectList(patches, SPELL_FLAME_BURST_FIRE);
+        for (DynamicObject* patch : patches)
+            if (me->GetExactDist(patch) <= patch->GetRadius() + 1.5f)
+                return true;
+
+        return false;
+    }
+
+    uint32 _barrierTimer = 0;
+    uint32 _flameTimer = KATRANA_FLAME_CHECK_TIME;
+    uint32 _liftOffTimer = KATRANA_LIFT_OFF_TIME;
+    uint32 _standDownTimer = KATRANA_STAND_DOWN_TIME;
+    bool _pairCheck = true;
+};
+
+Position const MalicionWatchPos   = { 4764.37f, -7325.12f, 142.045f, 0.0f };    // over the altar (MoP's, from his old script)
+Position const MalicionCarryPos   = { 4782.98f, -7319.07f, 135.516f, 0.0f };    // MoP's
+Position const KalecgosSummonPos  = { 4730.54f, -7317.54f, 150.84f, 0.0f };     // MoP's, from his old script
+
+// 36649 - Malicion
+// What the player sees (Fade to Black 24467; sources at Katrana above): pulled, or when Katrana is, he lifts off and watches
+// from over the altar, breathing a fire patch at the nearest player every 9-12 s. When Katrana dies he swoops on the living
+// player closest to her, carries him off in front of where he started and says "You may have saved Azuregos, $r, but your
+// life ends here."; Kalecgos arrives, yells "I don't think so, little wyrm." and kills him with one Frostfire Breath; every
+// player near has the kill; Kalecgos becomes Kalec, says "And so it is done." and takes the quest for two minutes (Kalecgos'
+// SmartAI rows, sql 2026_12_30_30).
+// He never fights: AttackStart does nothing, he has no victim and never chases. He can be fought: a hit puts him in combat,
+// he dies to enough damage and his death by anyone's hand gives the same kill to every player near (69853) and ends the scene.
+// Being in combat on the ground is what starts the scene: he sends Katrana at whoever hit him and lifts off from the next
+// update. While he watches or carries, an evade is refused unless the script asks for it.
+// MoP's own: the timings; the 40 yd of the flames and the 60 yd of the grab; "closest to Katrana" among living players; the 90 s
+// after which a grab that did not end in his death is given up; standing down after 15 s without a signal from Katrana; his
+// corpse lies 60 s and he returns with Katrana, or by himself 120 s after his death while she lives.
+// Legion (ours, this port): no combat manager, so an attacker further than 100 yd is taken off his threat list (which ends
+// that player's combat with him); his flames' knock-back puts a player in combat with him (no spell_custom_attribute table
+// here to stop it, and it was M6 on MoP): that lasts until the scene ends, he stands down or the player is 100 yd away. He
+// flies by Legion's own movement row (Flight 1): the take-off turns his gravity off before each flight so its spline is a
+// flight. No DamageModifier column: he never swings.
+struct npc_azshara_malicion : public ScriptedAI
+{
+    npc_azshara_malicion(Creature* creature) : ScriptedAI(creature)
+    {
+        // Combat begun while he rises would take a point in the air for his home
+        if (CreatureData const* data = creature->GetCreatureData())
+            _homePos.Relocate(data->posX, data->posY, data->posZ, data->orientation);
+        else
+            _homePos = creature->GetHomePosition();
+        creature->SetCorpseDelay(MALICION_CORPSE_DELAY);
+    }
+
+    void Reset() override
+    {
+        _state = STATE_GROUND;
+        _stepTime = 0;
+        _grabTime = 0;
+        _flameTimer = 0;
+        _signalTime = 0;
+        _liftOff = false;
+        _captiveGUID.Clear();
+        me->SetCorpseDelay(MALICION_CORPSE_DELAY);
+        RemoveFlames();
+        me->SetReactState(REACT_AGGRESSIVE);
+        ClearClickFlag();
+    }
+
+    // He attacks nobody, in any state: no victim, no chase to replace his flights
+    void AttackStart(Unit* /*who*/) override { }
+
+    void SetData(uint32 id, uint32 value) override
+    {
+        if (id != 0 || !me->IsAlive())
+            return;
+
+        switch (value)
+        {
+            case DATA_MALICION_LIFT_OFF:
+                // From the next update, never from inside the call that pulled her or him
+                if (_state == STATE_GROUND)
+                    _liftOff = true;
+                else if (_state == STATE_WATCH)
+                    _signalTime = 0;
+                break;
+            case DATA_MALICION_STAND_DOWN:
+                if (_state == STATE_WATCH)
+                    StandDown();
+                break;
+            case DATA_MALICION_GRAB:
+                if (_state == STATE_GROUND || _state == STATE_WATCH)
+                    StartGrab();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void EnterEvadeMode() override
+    {
+        // Watching or carrying: only the script sends him home
+        if (_state == STATE_GROUND || _standingDown)
+            ScriptedAI::EnterEvadeMode();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_MALICION_CARRY && _state == STATE_CARRY)
+            Speak();
+    }
+
+    void SpellHit(Unit* /*caster*/, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_FROSTFIRE_BREATH && me->IsAlive())
+            me->Kill(me);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        // His death ends the captive's ride; then the kill for every player near, the captive among them
+        if (Vehicle* kit = me->GetVehicleKit())
+            kit->RemoveAllPassengers();
+        ClearClickFlag();
+        me->CastSpell(me, SPELL_MALICION_KILL_CREDIT, true);
+        RemoveFlames();
+        me->SetDisableGravity(false);
+        me->GetMotionMaster()->MoveFall();
+
+        // Katrana dead: she brings him back when she returns. While she lives he returns by himself (60 s corpse + 60 s spawn
+        // time), or at once when she is pulled
+        if (!me->FindNearestCreature(NPC_KATRANA, MalicionPairRange) && me->FindNearestCreature(NPC_KATRANA, MalicionPairRange, false))
+            me->SetRespawnTime(MALICION_WAIT_FOR_KATRANA);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        // An attacker who left is let go; the others stay in combat with him until the scene ends
+        if (_combatTimer <= diff)
+        {
+            _combatTimer = MALICION_COMBAT_CHECK_TIME;
+            if (me->isInCombat())
+                LetGoOfLeavers();
+        }
+        else
+            _combatTimer -= diff;
+
+        switch (_state)
+        {
+            case STATE_GROUND:
+                if (me->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
+                    ClearClickFlag();     // put back by CreatureAI::EnterEvadeMode's Vehicle::Reset after Reset ran
+
+                if (me->IsInEvadeMode())
+                    return;
+
+                // Either pull starts both: hit himself, he sends Katrana at whoever did it, and her fight lifts him off
+                if (me->isInCombat())
+                {
+                    std::list<HostileReference*>& threats = me->getThreatManager().getThreatList();
+                    if (threats.empty())
+                    {
+                        // Nobody left to burn: back to his spot
+                        EnterEvadeMode();
+                        return;
+                    }
+
+                    if (Creature* katrana = me->FindNearestCreature(NPC_KATRANA, MalicionSignalRange))
+                    {
+                        if (!katrana->isInCombat() && !katrana->IsInEvadeMode() && katrana->IsAIEnabled)
+                            if (Unit* puller = threats.front()->getTarget())
+                                if (katrana->IsValidAttackTarget(puller))
+                                    katrana->AI()->AttackStart(puller);
+
+                        if (katrana->isInCombat())
+                            _liftOff = true;
+                    }
+                }
+
+                if (_liftOff)
+                    LiftOff();
+                return;
+            case STATE_WATCH:
+                _signalTime += diff;
+                if (_signalTime >= MALICION_SIGNAL_TIME_LIMIT)
+                {
+                    // Katrana is gone, dead out of reach or silent: nothing to watch
+                    StandDown();
+                    return;
+                }
+
+                // Knocked or pulled off his way, or the flight replaced: back to the watch point
+                if (me->GetExactDist(&MalicionWatchPos) > 2.0f && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE)
+                    FlyTo(POINT_MALICION_WATCH, MalicionWatchPos);
+
+                if (_flameTimer <= diff)
+                {
+                    _flameTimer = urand(9000, 12000);
+                    if (Player* target = SelectPlayer(me, 40.0f))
+                        me->CastSpell(target, SPELL_FLAME_BURST_TRIGGER, true);
+                }
+                else
+                    _flameTimer -= diff;
+                return;
+            default:
+                break;
+        }
+
+        // The grab
+        _stepTime += diff;
+        _grabTime += diff;
+        if (_grabTime >= MALICION_GRAB_TIME_LIMIT)
+        {
+            // Kalecgos did not kill him
+            StandDown();
+            return;
+        }
+
+        switch (_state)
+        {
+            case STATE_SWOOP:
+                if (_stepTime >= 1000)
+                    Seize();
+                break;
+            case STATE_CARRY:
+                if (_stepTime >= 15000)     // the point was not reported
+                    Speak();
+                break;
+            case STATE_SPEAK:
+                if (_stepTime >= 2000)
+                {
+                    me->SummonCreature(NPC_KALECGOS, KalecgosSummonPos, TEMPSUMMON_MANUAL_DESPAWN);
+                    SetState(STATE_AWAIT_KALECGOS);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    enum MalicionState
+    {
+        STATE_GROUND,           // at his spawn
+        STATE_WATCH,            // over the altar while Katrana fights
+        STATE_SWOOP,            // down on the captive
+        STATE_CARRY,            // with him to the carry point
+        STATE_SPEAK,            // his line
+        STATE_AWAIT_KALECGOS    // until the breath
+    };
+
+    void SetState(MalicionState state)
+    {
+        _state = state;
+        _stepTime = 0;
+    }
+
+    void RemoveFlames()
+    {
+        me->RemoveDynObject(SPELL_FLAME_BURST_AREA);
+        me->RemoveDynObject(SPELL_FLAME_BURST_FIRE);
+    }
+
+    // His vehicle kit (VehicleId 571) sets the spellclick npc flag at install and whenever his seat empties (Vehicle.cpp
+    // Install / RemovePassenger), and he has no npc_spellclick_spells row: a click cursor that does nothing (as MoP's C8 fix)
+    void ClearClickFlag()
+    {
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    // Legion has no combat manager: a target taken off the threat list is out of combat with him (HostileRefManager)
+    void LetGoOfLeavers()
+    {
+        std::list<Unit*> leavers;
+        for (HostileReference* ref : me->getThreatManager().getThreatList())
+            if (Unit* target = ref->getTarget())
+                if (target->GetExactDist(me) > MalicionCombatRange)
+                    leavers.push_back(target);
+
+        for (Unit* target : leavers)
+            me->DeleteFromThreatList(target);
+    }
+
+    // A flight, not a walk through the air: the gravity goes before the spline is made (MoveSplineInit flies a levitating
+    // unit); his movement row (Flight 1) keeps it off while he is above the ground
+    void FlyTo(uint32 pointId, Position const& pos)
+    {
+        me->SetDisableGravity(true);
+        me->GetMotionMaster()->MovePoint(pointId, pos, false);
+    }
+
+    void TakeOff()
+    {
+        _liftOff = false;
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetWalk(false);
+    }
+
+    void LiftOff()
+    {
+        SetState(STATE_WATCH);
+        _flameTimer = urand(5000, 7000);
+        _signalTime = 0;
+        TakeOff();
+        FlyTo(POINT_MALICION_WATCH, MalicionWatchPos);
+    }
+
+    // Home, landed, the scene ready again
+    void StandDown()
+    {
+        if (Vehicle* kit = me->GetVehicleKit())
+            kit->RemoveAllPassengers();
+        ClearClickFlag();
+
+        // No patch burns on after the scene
+        RemoveFlames();
+        me->SetHomePosition(_homePos);
+        _standingDown = true;
+        ScriptedAI::EnterEvadeMode();
+        _standingDown = false;
+    }
+
+    void StartGrab()
+    {
+        SetState(STATE_SWOOP);
+        _grabTime = 0;
+        TakeOff();
+
+        // "Whoever is closest to her" (Wowhead 2013-06-02); chosen once
+        Creature* katrana = me->FindNearestCreature(NPC_KATRANA, MalicionSignalRange, false);
+        Player* captive = SelectPlayer(katrana ? static_cast<WorldObject*>(katrana) : me, 60.0f);
+        if (!captive)
+            return;
+
+        _captiveGUID = captive->GetGUID();
+        FlyTo(POINT_MALICION_SWOOP, Position(captive->GetPositionX(), captive->GetPositionY(), captive->GetPositionZ() + 3.0f));
+    }
+
+    void Seize()
+    {
+        Player* captive = ObjectAccessor::GetPlayer(*me, _captiveGUID);
+        if (!captive || !captive->IsAlive() || captive->GetExactDist(me) > 60.0f)
+        {
+            // Dead or gone in that second: the next one
+            captive = SelectPlayer(me, 60.0f);
+            _captiveGUID = captive ? captive->GetGUID() : ObjectGuid::Empty;
+        }
+
+        // Triggered: not refused to a casting player; off his mount first (Unit::EnterVehicle's own rule)
+        if (captive)
+        {
+            captive->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            captive->CastSpell(me, SPELL_RIDE_VEHICLE, true);
+        }
+
+        SetState(STATE_CARRY);
+        FlyTo(POINT_MALICION_CARRY, MalicionCarryPos);
+    }
+
+    void Speak()
+    {
+        SetState(STATE_SPEAK);
+        Player* captive = ObjectAccessor::GetPlayer(*me, _captiveGUID);
+        if (captive)
+            me->SetFacingToObject(captive);
+        Talk(SAY_MALICION_CAPTIVE, captive ? captive->GetGUID() : ObjectGuid::Empty);
+    }
+
+    // The living player closest to the reference point, no further than range from Malicion
+    Player* SelectPlayer(WorldObject* reference, float range) const
+    {
+        Player* best = nullptr;
+        float bestDist = 0.0f;
+        Map::PlayerList const& players = me->GetMap()->GetPlayers();
+        for (Map::PlayerList::const_iterator itr = players.begin(); itr != players.end(); ++itr)
+        {
+            Player* player = itr->getSource();
+            if (!player || !player->IsInWorld() || !player->IsAlive() || player->isGameMaster() || !player->InSamePhase(me))
+                continue;
+
+            if (player->GetExactDist(me) > range)
+                continue;
+
+            float dist = player->GetExactDist(reference);
+            if (!best || dist < bestDist)
+            {
+                best = player;
+                bestDist = dist;
+            }
+        }
+
+        return best;
+    }
+
+    Position _homePos;
+    ObjectGuid _captiveGUID;
+    MalicionState _state = STATE_GROUND;
+    uint32 _stepTime = 0;
+    uint32 _grabTime = 0;
+    uint32 _flameTimer = 0;
+    uint32 _signalTime = 0;
+    uint32 _combatTimer = MALICION_COMBAT_CHECK_TIME;
+    bool _liftOff = false;          // asked to lift off: done from UpdateAI
+    bool _standingDown = false;
+};
+
 } // namespace azshara_c3e
 
 // --- end S-C3e ---
@@ -7916,5 +8483,7 @@ void AddSC_azshara()
     new GenericCreatureScript<azshara_c3e::npc_azshara_slinky_sharpshiv>("npc_azshara_slinky_sharpshiv");
     new GenericCreatureScript<azshara_c3e::npc_azshara_tower_seat>("npc_azshara_tower_seat");
     new azshara_c3e::player_azshara_tower_login();
+    new GenericCreatureScript<azshara_c3e::npc_azshara_twilight_lord_katrana>("npc_azshara_twilight_lord_katrana");
+    new GenericCreatureScript<azshara_c3e::npc_azshara_malicion>("npc_azshara_malicion");
     // --- end S-C3e ---
 }
