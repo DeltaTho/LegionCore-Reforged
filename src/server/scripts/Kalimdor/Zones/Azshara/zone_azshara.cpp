@@ -3192,6 +3192,461 @@ static void AddScriptsB2a()
 } // namespace XylemTrials
 // --- end S-B2a ---
 
+// --- S-B2b: Xylem's trials - 24478 The Trial of Frost, 24479 The Trial of Shadow ---
+// Ported from MoP 5.4.8's zone_azshara_b2.cpp (final state of). Its comments mark what is
+// sourced and what is ours; the Legion points are marked "Legion". Reopens namespace XylemTrials of block S-B2a above and uses
+// its IsTrialTarget, WhisperTrialInstructions and spell_azshara_trial_stack_credit (68189 and 69862 are bound to it in SQL).
+
+#include "Map.h"
+#include "SpellAuraEffects.h"
+#include "TemporarySummon.h"
+#include <algorithm>
+#include <limits>
+
+namespace XylemTrials
+{
+enum XylemTrialsFrost
+{
+    SPELL_SEE_QUEST_INVIS_1             = 68653,
+
+    // 24478 The Trial of Frost
+    SPELL_CHILLED_GROUND                = 66757,
+    SPELL_ROTATE_360                    = 66730,
+    SPELL_FROST_BURST                   = 66743,
+    NPC_EYE_OF_FROST                    = 35064,
+    NPC_EYE_OF_FROST_BEAM_BUNNY         = 35065,
+    CHILLED_GROUND_INTERVAL             = 118000,
+    FROSTBURN_REACH_HEIGHT              = 4
+};
+
+// 68653 - See Quest Invis 1
+// Given by spell_area on the frost and the shadow platform. It lands when a player arrives, so it starts the Image's instruction
+// lines (broadcast texts 50222-50226 on the frost platform, 50209 "touch the altar" on the shadow platform); each series is only
+// said in its own area, and once a visit (ours): not again after a relog or a step out of the area's edge and back, but again
+// when he comes back from elsewhere.
+// Legion: the map object updater runs distant parts of map 1 in parallel (Map.cpp), so the set is locked
+
+static std::mutex trialInstructionsLock;
+static std::set<std::pair<ObjectGuid, uint32>> trialInstructionsTold;
+
+static bool IsFirstTrialInstruction(Player const* player, uint32 series)
+{
+    std::lock_guard<std::mutex> guard(trialInstructionsLock);
+    return trialInstructionsTold.insert(std::make_pair(player->GetGUID(), series)).second;
+}
+
+// He has left the platform: on his next visit the lines are said again
+static void ForgetTrialInstructions(Player const* player)
+{
+    std::lock_guard<std::mutex> guard(trialInstructionsLock);
+    trialInstructionsTold.erase(trialInstructionsTold.lower_bound(std::make_pair(player->GetGUID(), uint32(0))),
+        trialInstructionsTold.upper_bound(std::make_pair(player->GetGUID(), std::numeric_limits<uint32>::max())));
+}
+
+class spell_azshara_trial_arrival : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_trial_arrival);
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld())
+            return;
+
+        uint32 areaId = player->GetAreaId();
+        if (areaId == AREA_TRIAL_OF_FROST && IsFirstTrialInstruction(player, NPC_IMAGE_OF_XYLEM_FROST))
+            WhisperTrialInstructions(player, NPC_IMAGE_OF_XYLEM_FROST, 0, 5, AREA_TRIAL_OF_FROST);
+        else if (areaId == AREA_TRIAL_OF_SHADOW && IsFirstTrialInstruction(player, NPC_IMAGE_OF_XYLEM_SHADOW))
+            WhisperTrialInstructions(player, NPC_IMAGE_OF_XYLEM_SHADOW, 0, 1, AREA_TRIAL_OF_SHADOW);
+    }
+
+    // The aura goes when he leaves the area (spell_area). A logout is not a departure
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (player && player->IsInWorld() && player->GetSession() && !player->GetSession()->PlayerLogout())
+            ForgetTrialInstructions(player);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_azshara_trial_arrival::HandleApply, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_trial_arrival::HandleRemove, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 24478 The Trial of Frost
+
+struct EyeOfFrostBeam
+{
+    uint64 eyeSpawnId;
+    uint64 beamSpawnId;
+};
+
+// Which Beam Bunny circles which Eye of Frost (Legion spawn guids; MoP 311489/245234, 311496/245235, 311497/4101950)
+static EyeOfFrostBeam const eyeOfFrostBeams[] =
+{
+    { 770420, 147002530 },
+    { 770421, 147002531 },
+    { 770422, 147002532 }
+};
+
+// Beam Aura 01 / 02 / 03 and the Beam Dummy each one triggers
+static uint32 const beamAuras[3][2] =
+{
+    { 69032, 66764 },
+    { 69033, 69025 },
+    { 69036, 69026 }
+};
+
+// 35064 - Eye of Frost
+// Three spheres. Each keeps Chilled Ground (66757, 120 s) under itself and, through its aura 66730, breathes Frostburn (66731: a
+// cone of 8 degrees, 18 yd) every half second. Frostburn's own visual, drawn along the Eye's facing, is the stream of frost:
+// nothing else in the id block shows anything (66730, the Beam Auras and the Beam Dummies have no visual). The Eye's Beam Bunny
+// 35065 runs a circle round it, one turn in 9.5 s ("they turn slightly faster than you can run around them"); the Eye turns
+// to it, a little ahead of it ("it hits a little ahead of its graphic"), and each turn is sent to the clients as a facing
+// move, so that the stream is seen to sweep.
+// Sourced: the spells, the bunnies' sniffed circles. Ours: that the cone follows the bunny, and the lead of 7 degrees.
+// Legion: a refused tick of a periodic aura ends it (Spell::prepare sets the duration to 0), and an addon aura only comes back
+// at an evade, which the Eye never has: Rotate 360 is put back if it is gone
+struct npc_azshara_eye_of_frost : public ScriptedAI
+{
+    npc_azshara_eye_of_frost(Creature* creature) : ScriptedAI(creature), _chillTimer(0), _turnTimer(0), _lastAngle(0.0f), _lead(0.0f),
+        _tickFacing(0.0f), _hasTick(false), _pairingReported(false) { }
+
+    // How far the Eye has turned since its last Frostburn (radians, counter-clockwise positive); 0 before the first one
+    float TurnedSinceLastFrostburn() const
+    {
+        if (!_hasTick)
+            return 0.0f;
+
+        float turned = Position::NormalizeOrientation(me->GetOrientation() - _tickFacing);
+        return turned > float(M_PI) ? turned - 2.0f * float(M_PI) : turned;
+    }
+
+    void FrostburnCast()
+    {
+        _tickFacing = me->GetOrientation();
+        _hasTick = true;
+    }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        _chillTimer = 0;
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_chillTimer <= diff)
+        {
+            _chillTimer = CHILLED_GROUND_INTERVAL;
+            me->CastSpell(me, SPELL_CHILLED_GROUND, true);
+        }
+        else
+            _chillTimer -= diff;
+
+        if (_turnTimer > diff)
+        {
+            _turnTimer -= diff;
+            return;
+        }
+
+        _turnTimer = 250;
+
+        // Frostburn puts the Eye in combat with whom it burns. It never fights: dropped at once, so that players can mount
+        if (me->isInCombat())
+            me->CombatStop();
+
+        if (!me->HasAura(SPELL_ROTATE_360))
+            me->AddAura(SPELL_ROTATE_360, me);
+
+        Creature* beam = ObjectAccessor::GetCreature(*me, _beamGUID);
+        if (!beam || !beam->IsAlive())
+        {
+            // The bunny whose circle is round this Eye, by spawn: another Eye's bunny can pass nearer than its own
+            uint64 beamSpawnId = 0;
+            for (EyeOfFrostBeam const& pair : eyeOfFrostBeams)
+                if (pair.eyeSpawnId == me->GetDBTableGUIDLow())
+                    beamSpawnId = pair.beamSpawnId;
+
+            beam = nullptr;
+            std::list<Creature*> beams;
+            me->GetCreatureListWithEntryInGrid(beams, NPC_EYE_OF_FROST_BEAM_BUNNY, 40.0f);
+            for (Creature* candidate : beams)
+                if (candidate->IsAlive() && candidate->GetDBTableGUIDLow() == beamSpawnId)
+                    beam = candidate;
+
+            if (!beam)
+            {
+                // Spawn ids changed: say so once and take the nearest bunny
+                if (!_pairingReported)
+                {
+                    _pairingReported = true;
+                    TC_LOG_ERROR("scripts", "npc_azshara_eye_of_frost: Eye of Frost (spawn " UI64FMTD ") has no Beam Bunny of spawn " UI64FMTD ", using the nearest", me->GetDBTableGUIDLow(), beamSpawnId);
+                }
+
+                beam = me->FindNearestCreature(NPC_EYE_OF_FROST_BEAM_BUNNY, 20.0f);
+            }
+
+            _beamGUID = beam ? beam->GetGUID() : ObjectGuid::Empty;
+            if (!beam)
+                return;
+
+            // The beam itself is the bunny's aura, which ticks every two minutes and not as it lands: draw it now
+            for (uint32 const* aura : { beamAuras[0], beamAuras[1], beamAuras[2] })
+                if (beam->HasAura(aura[0]))
+                    beam->CastSpell(beam, aura[1], true);
+
+            _lastAngle = me->GetAngle(beam);
+        }
+
+        float angle = me->GetAngle(beam);
+        float turned = Position::NormalizeOrientation(angle - _lastAngle);
+        if (turned > float(M_PI))
+            turned -= 2.0f * float(M_PI);
+
+        if (turned > 0.005f)
+            _lead = 0.12f;
+        else if (turned < -0.005f)
+            _lead = -0.12f;
+
+        _lastAngle = angle;
+        me->SetFacingTo(Position::NormalizeOrientation(angle + _lead));
+    }
+
+private:
+    uint32 _chillTimer;
+    uint32 _turnTimer;
+    float _lastAngle;
+    float _lead;
+    float _tickFacing;
+    bool _hasTick;
+    bool _pairingReported;
+    ObjectGuid _beamGUID;
+};
+
+// 66764, 69025, 69026 - Eye of Frost Beam Dummy 01, 02, 03
+// The beam a Beam Bunny draws to "a nearby" Eye of Frost: the nearest one, which on part of a circle is another bunny's Eye. The
+// bunny's own Eye is given
+class spell_azshara_eye_of_frost_beam : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_eye_of_frost_beam);
+
+    void SelectOwnEye(WorldObject*& target)
+    {
+        Creature* caster = GetCaster()->ToCreature();
+        if (!caster)
+            return;
+
+        uint64 eyeSpawnId = 0;
+        for (EyeOfFrostBeam const& pair : eyeOfFrostBeams)
+            if (pair.beamSpawnId == caster->GetDBTableGUIDLow())
+                eyeSpawnId = pair.eyeSpawnId;
+
+        std::list<Creature*> eyes;
+        caster->GetCreatureListWithEntryInGrid(eyes, NPC_EYE_OF_FROST, 40.0f);
+        for (Creature* eye : eyes)
+            if (eye->IsAlive() && eye->GetDBTableGUIDLow() == eyeSpawnId)
+                target = eye;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_azshara_eye_of_frost_beam::SelectOwnEye, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
+// 66731 - Frostburn
+// The stream of an Eye of Frost: 20 damage (effect 0) and the loss of a stack (effect 1, a forced cast of 69888), both for the
+// "enemies" in a cone of 8 degrees and 18 yd, twice a second. The Eye turns 19 degrees between two casts, so the cone as it
+// stands at each cast would burn a standing player on every pass or on none, by where he stands. Everything the stream has
+// passed over since the last cast is taken instead: the arc from the cone's leading edge then to its leading edge now, so that
+// each pass burns once. Players only: their pets were burned too. The stream runs along the ground, and a player in the air
+// is over it: "you can use the rune traps to jump over them as they rotate by". The arc and the 4 yd are ours
+class spell_azshara_frostburn : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_frostburn);
+
+    void SelectSwept(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+
+        Creature* eye = GetCaster()->ToCreature();
+        npc_azshara_eye_of_frost* eyeAI = eye ? dynamic_cast<npc_azshara_eye_of_frost*>(eye->AI()) : nullptr;
+        if (!eyeAI)
+            return;
+
+        float const half = 4.0f * float(M_PI) / 180.0f;
+        float turned = eyeAI->TurnedSinceLastFrostburn();
+
+        // Standing still, the first cast or a jump of the facing: the cone itself
+        float from = -half;
+        float to = half;
+        if (turned > 0.01f && turned < 1.2f)
+        {
+            from = half - turned;
+            to = half;
+        }
+        else if (turned < -0.01f && turned > -1.2f)
+        {
+            from = -half;
+            to = -half - turned;
+        }
+
+        std::list<Player*> players;
+        eye->GetPlayerListInGrid(players, 18.0f);
+        for (Player* player : players)
+        {
+            if (!IsTrialTarget(player) || !player->IsWithinDist3d(eye, 18.0f))
+                continue;
+
+            float ground = player->GetMap()->GetHeight(player->GetPhases(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+            if (ground > INVALID_HEIGHT && player->GetPositionZ() - ground > float(FROSTBURN_REACH_HEIGHT))
+                continue;
+
+            // The player's bearing from the Eye's facing now, counter-clockwise positive
+            float bearing = Position::NormalizeOrientation(eye->GetAngle(player) - eye->GetOrientation());
+            if (bearing > float(M_PI))
+                bearing -= 2.0f * float(M_PI);
+
+            if (bearing >= from && bearing <= to)
+                targets.push_back(player);
+        }
+    }
+
+    void HandleAfterCast()
+    {
+        if (Creature* eye = GetCaster()->ToCreature())
+            if (npc_azshara_eye_of_frost* eyeAI = dynamic_cast<npc_azshara_eye_of_frost*>(eye->AI()))
+                eyeAI->FrostburnCast();
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_frostburn::SelectSwept, EFFECT_0, TARGET_UNIT_CONE_ENEMY_24);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_frostburn::SelectSwept, EFFECT_1, TARGET_UNIT_CONE_ENEMY_24);
+        AfterCast += SpellCastFn(spell_azshara_frostburn::HandleAfterCast);
+    }
+};
+
+// 68189 - Essence of Ice
+// Cast for an orb, by a trigger standing on it, at the player who came within 2 yd. Its aura takes every player within 5 yd
+// of the orb; the orbs are shared and players compete for them (Wowhead 24478 2010-11-26), so an orb is one player's: the
+// nearest, who is the one the orb picked
+class spell_azshara_essence_of_ice : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_essence_of_ice);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (targets.size() <= 1)
+            return;
+
+        Unit* orb = GetCaster();
+        WorldObject* taker = targets.front();
+        for (WorldObject* target : targets)
+            if (orb->GetExactDistSq(target) < orb->GetExactDistSq(taker))
+                taker = target;
+
+        targets.clear();
+        targets.push_back(taker);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_essence_of_ice::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+    }
+};
+
+// 69888 - Cancel Frost Credit Application
+// Cast by a player Frostburn hit: one stack of Essence of Ice is lost
+class spell_azshara_cancel_frost_credit : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_cancel_frost_credit);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        if (Unit* target = GetHitUnit())
+            target->RemoveAuraFromStack(SPELL_ESSENCE_OF_ICE);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_cancel_frost_credit::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 35076 - Frost Burst Bunny
+// Summoned for 4 s by a Frost Rune a player stepped on (66746): it bursts at once (66743) and flings whoever is within 4 yd into
+// the air. The rune's spell is cast for it with the player as the original caster and summon properties 61 make a guardian, so the
+// bunny is that player's guardian for its 4 s: it is rooted so that it does not follow him, and bursts as it appears.
+// Legion: IsSummonedBy runs only while the summoner exists; the quarter-second timer bursts it otherwise
+struct npc_azshara_frost_burst_bunny : public ScriptedAI
+{
+    npc_azshara_frost_burst_bunny(Creature* creature) : ScriptedAI(creature), _burstTimer(250), _burst(false) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        Burst();
+    }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_burst)
+            return;
+
+        if (_burstTimer > diff)
+        {
+            _burstTimer -= diff;
+            return;
+        }
+
+        Burst();
+    }
+
+private:
+    void Burst()
+    {
+        if (_burst)
+            return;
+
+        _burst = true;
+        me->SetReactState(REACT_PASSIVE);
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        me->CastSpell(me, SPELL_FROST_BURST, true);
+    }
+
+    uint32 _burstTimer;
+    bool _burst;
+};
+
+static void AddScriptsB2bFrost()
+{
+    RegisterAuraScript(spell_azshara_trial_arrival);
+    RegisterCreatureAI(npc_azshara_eye_of_frost);
+    RegisterSpellScript(spell_azshara_eye_of_frost_beam);
+    RegisterSpellScript(spell_azshara_frostburn);
+    RegisterSpellScript(spell_azshara_essence_of_ice);
+    RegisterSpellScript(spell_azshara_cancel_frost_credit);
+    RegisterCreatureAI(npc_azshara_frost_burst_bunny);
+}
+} // namespace XylemTrials
+// --- end S-B2b ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -3232,4 +3687,7 @@ void AddSC_azshara()
     // --- S-B2a: Xylem's trials - portals, 14296 Watch Your Step, 14300 The Trial of Fire ---
     XylemTrials::AddScriptsB2a();
     // --- end S-B2a ---
+    // --- S-B2b: Xylem's trials - 24478 The Trial of Frost, 24479 The Trial of Shadow ---
+    XylemTrials::AddScriptsB2bFrost();
+    // --- end S-B2b ---
 }
