@@ -2106,6 +2106,7 @@ private:
 #include "GameObjectAI.h"
 #include "MoveSpline.h"
 #include "SpellAuras.h"
+#include "QuestDef.h"
 #include "WorldSession.h"
 #include <map>
 #include <mutex>
@@ -2292,11 +2293,407 @@ class spell_azshara_trial_stack_credit : public SpellScript
 
 
 
+// 14296 Watch Your Step
+
+enum XylemTrialsClimb
+{
+    QUEST_WATCH_YOUR_STEP               = 14296,
+    SPELL_ENERGIZED                     = 68613,
+    SPELL_ARCANE_DETONATION_TRIGGER     = 68606,
+    SPELL_ARCANE_DETONATION             = 68602,
+    SPELL_ARCANE_PUZZLE_CREDIT_FORCE    = 68681,
+    NPC_ARCANE_DETONATION               = 36295,
+    GO_LATENT_ENERGY                    = 195367,
+    GO_LATENT_ENERGY_2                  = 196407,
+    SPAWN_ARCANE_CREDIT_BUNNY_SUMMIT    = 147002509,
+    ENERGIZED_STACKS_NEEDED             = 6,
+    ENERGY_PAD_ARMING_MIN               = 800,
+    ENERGY_PAD_ARMING_MAX               = 1600,
+    ARCANE_DETONATION_LIFETIME          = 4500,
+    TEXT_SUMMIT_CONGRATULATION          = 0
+};
+
+struct EnergyPadLanding
+{
+    uint64 padSpawnId;
+    float x, y, z;
+    float arc;
+};
+
+// Where each Latent Energy pad throws the player: onto the ledge of the next pad, 12 to 26 yd short of it, with that ledge's
+// Energy Conduit on the way ("the conduits are stationary on some of the platform between where you land and where you take
+// off", "keep running toward the next jump pad and click the conduits on the way"). The points are ours (no source gives
+// them): level ground for 3 yd around, a walk to the pad without a step, the conduit 5 to 8 yd ahead and within 4 yd of the
+// straight line. The order is ours too: the twelve pads alternate between the two templates (195367 casts Energy Jump, 196407
+// Energy Jump 2) and wind once and three quarters round the pinnacle. Pad 25960513 stands on a slope with no level ground at
+// its height within 30 yd: its landing is the gentlest spot beside it (28 degrees), 3.4 yd from the pad. Heights are the
+// terrain's; arc is the top of the flight above the straight line, the least that clears the terrain by 1.5 yd.
+// Legion: keyed by the Legion spawn of each pad (MoP spawn in the comment); the water pad 35183 is Legion's own sniffed row
+static EnergyPadLanding const energyPadLandings[] =
+{
+    { 35183,    4840.95f, -6441.34f,  19.7f, 17.0f }, // MoP 183663, in the water -> the first ledge: the Image, conduit 35098, 32 yd to pad 25960507
+    { 25960507, 4853.96f, -6502.41f,  26.3f, 12.0f }, // MoP 183662 -> conduit 35120 -> pad 25960514 (16 yd)
+    { 25960514, 4894.67f, -6541.92f,  32.1f, 11.0f }, // MoP 183664 -> pad 25960508 (15 yd)
+    { 25960508, 4944.67f, -6545.52f,  38.1f, 12.0f }, // MoP 183665 -> conduit 35122 -> pad 25960512 (26 yd)
+    { 25960512, 4991.37f, -6496.10f,  63.4f, 20.0f }, // MoP 183655 -> pad 25960504 (16 yd)
+    { 25960504, 4992.52f, -6439.27f,  83.3f, 17.0f }, // MoP 183659 -> conduit 35100 -> pad 25960511 (21 yd)
+    { 25960511, 4932.40f, -6406.51f,  89.2f, 12.0f }, // MoP 183654 -> pad 25960505 (14 yd)
+    { 25960505, 4902.54f, -6434.17f, 121.2f, 22.0f }, // MoP 183660 -> the slope beside pad 25960513 (3.4 yd)
+    { 25960513, 4886.25f, -6471.94f, 108.6f, 14.0f }, // MoP 183656 -> conduit 35099 -> pad 25960506 (15 yd)
+    { 25960506, 4935.55f, -6503.29f, 121.6f, 17.0f }, // MoP 183661 -> pad 25960510 (12 yd)
+    { 25960510, 4971.07f, -6474.85f, 134.3f, 14.0f }, // MoP 183653 -> conduit 35123 -> pad 25960509 (15 yd)
+    { 25960509, 4940.07f, -6458.68f, 161.0f, 19.0f }  // MoP 183666 -> the summit, beside Xylem's Image
+};
+
+// 66860 - Energy Jump, 68583 - Energy Jump 2
+// Cast by the player a Latent Energy pad caught (the pad is a trap: every second it makes the nearest player within its reach
+// cast this). The jump's destination is "a nearby entry" with nothing to say which; Legion lands it on the pad's trigger
+// (Spell::SelectImplicitNearbyTargets takes the explicit unit target, EffectForceCast sets the trigger), a hop on the spot:
+// the pad he stands on names the landing instead.
+// "Pause next to or on them, it takes them just a sec to activate"; "running over it wrecked it": a pad's catch only arms it
+// for the players standing on it, and its next catch, a second later, throws those it had armed. Everybody within the pad's
+// 3 yd is taken at each catch, not only the nearest player the trap picked, so that several climbers on one pad are armed
+// and thrown together. The trap's own one second arming (startDelay) is applied by the core to owned traps only
+class spell_azshara_energy_jump : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_energy_jump);
+
+    struct ArmedPad
+    {
+        uint64 padSpawnId;
+        uint32 time;
+    };
+
+    // Was this player armed by the same pad at its last catch? If not he is armed now.
+    // Legion: a map's objects can be updated by several threads (Map.cpp's object updater), so the table is locked
+    static bool IsArmed(Unit const* climber, uint64 padSpawnId)
+    {
+        static std::map<ObjectGuid, ArmedPad> armed;
+        static std::mutex armedLock;
+        std::lock_guard<std::mutex> guard(armedLock);
+
+        uint32 now = getMSTime();
+        std::map<ObjectGuid, ArmedPad>::iterator itr = armed.find(climber->GetGUID());
+        if (itr != armed.end() && itr->second.padSpawnId == padSpawnId)
+        {
+            uint32 waited = getMSTimeDiff(itr->second.time, now);
+            if (waited < ENERGY_PAD_ARMING_MIN)
+                return false;
+
+            if (waited <= ENERGY_PAD_ARMING_MAX)
+            {
+                armed.erase(itr);
+                return true;
+            }
+        }
+
+        if (armed.size() > 200)
+            armed.clear();
+
+        armed[climber->GetGUID()] = { padSpawnId, now };
+        return false;
+    }
+
+    void HandleJump(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Unit* caster = GetCaster();
+
+        GameObject* pad = nullptr;
+        for (uint32 entry : { GO_LATENT_ENERGY, GO_LATENT_ENERGY_2 })
+            if (GameObject* go = caster->FindNearestGameObject(entry, 8.0f))
+                if (!pad || caster->GetExactDistSq(go) < caster->GetExactDistSq(pad))
+                    pad = go;
+
+        if (!pad)
+            return;
+
+        EnergyPadLanding const* landing = nullptr;
+        for (EnergyPadLanding const& candidate : energyPadLandings)
+            if (candidate.padSpawnId == pad->GetDBTableGUIDLow())
+                landing = &candidate;
+
+        if (!landing)
+            return;
+
+        std::list<Player*> climbers;
+        caster->GetPlayerListInGrid(climbers, 8.0f);
+        for (Player* climber : climbers)
+        {
+            if (!IsTrialTarget(climber) || climber->isInFlight() || !climber->movespline->Finalized() || climber->GetExactDist(pad) > 3.0f)
+                continue;
+
+            if (!IsArmed(climber, landing->padSpawnId))
+                continue;
+
+            // About two seconds in the air
+            float dist = climber->GetExactDist2d(landing->x, landing->y);
+            float speedXY = std::max(15.0f, std::min(dist / 2.0f, 35.0f));
+            float speedZ = std::sqrt(2.0f * float(Movement::gravity) * landing->arc);
+            climber->GetMotionMaster()->MoveJump(Position(landing->x, landing->y, landing->z), speedXY, speedZ);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch += SpellEffectFn(spell_azshara_energy_jump::HandleJump, EFFECT_0, SPELL_EFFECT_JUMP_DEST);
+    }
+};
+
+// 68612 - Arcane Detonation Targetting
+// Every 5 s from each Arcane Detonation Bunny, at the players within 30 yd: the bunny sends a missile (68606) to where each one
+// stands, and an Arcane Detonation (68601) appears there. One orb for each climber at each pulse; an orb is gone before the
+// next pulse (npc_azshara_arcane_detonation), so a bunny never has more of them than it has climbers.
+// Legion: 68612 has a missile speed and the bunny is friendly (faction 35); Spell.cpp evades only negative spells there, and
+// this dummy is positive (SpellInfo::_IsPositiveEffect)
+class spell_azshara_arcane_detonation_targetting : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_arcane_detonation_targetting);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* target) { return !IsTrialTarget(target->ToPlayer()); });
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        if (Unit* target = GetHitUnit())
+            GetCaster()->CastSpell(target, SPELL_ARCANE_DETONATION_TRIGGER, true);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_arcane_detonation_targetting::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_arcane_detonation_targetting::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 36295 - Arcane Detonation
+// The orb that falls where a climber stood. It only waits: its aura 67921 pulses every 2 s (below). Ours: an orb that caught
+// nobody on its second pulse is gone after 4.5 s instead of the summon's 60 s. The landing spots are the same for everybody,
+// and an orb left lying on one would blast the next climber as he touched down, which no source describes.
+// Legion: the lifetime is counted by the AI itself (IsSummonedBy runs only when the summoner is still there)
+struct npc_azshara_arcane_detonation : public ScriptedAI
+{
+    npc_azshara_arcane_detonation(Creature* creature) : ScriptedAI(creature), _lifetime(ARCANE_DETONATION_LIFETIME) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        damage = 0;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_lifetime)
+            return;
+
+        if (_lifetime > diff)
+        {
+            _lifetime -= diff;
+            return;
+        }
+
+        _lifetime = 0;
+        me->DespawnOrUnsummon();
+    }
+
+private:
+    uint32 _lifetime;
+};
+
+// 67926 - Arcane Detection Pulse
+// Every 2 s from an Arcane Detonation: a player within 10 yd sets it off (68602), once, and it is gone. The 2 s are the time a
+// climber has to move on. The pulse's own targets are every unit within 10 yd (an area of "entries"; the conditions table
+// narrows it to players): the script looks for a living player who is not a game master itself.
+// The same pulse is the Arcane Charge's (35762, Renewable Resource 14250), which looks for Balboa and must never go off on a
+// player: only the trial's orb is handled here
+class spell_azshara_arcane_detection_pulse : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_arcane_detection_pulse);
+
+    void HandleAfterCast()
+    {
+        Creature* caster = GetCaster()->ToCreature();
+        if (!caster || caster->GetEntry() != NPC_ARCANE_DETONATION || !caster->IsAlive())
+            return;
+
+        std::list<Player*> players;
+        caster->GetPlayerListInGrid(players, 10.0f);
+        for (Player* player : players)
+        {
+            if (!IsTrialTarget(player))
+                continue;
+
+            caster->CastSpell(caster, SPELL_ARCANE_DETONATION, true);
+            caster->DespawnOrUnsummon(500);
+            return;
+        }
+    }
+
+    void Register() override
+    {
+        AfterCast += SpellCastFn(spell_azshara_arcane_detection_pulse::HandleAfterCast);
+    }
+};
+
+// 68602 - Arcane Detonation
+// 47 to 52 damage, a knockback (24 / 18) and 20 s of safe fall for whoever is within 8 yd: "hurl you into the waters below".
+// All three effects take every unit within 8 yd (an area of "entries", which looks at no faction): pets, other orbs and game
+// masters too. The conditions table narrows it to players; the living players in reach are taken by hand here
+class spell_azshara_arcane_detonation : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_arcane_detonation);
+
+    void SelectPlayers(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+
+        std::list<Player*> players;
+        GetCaster()->GetPlayerListInGrid(players, 8.0f);
+        for (Player* player : players)
+            if (IsTrialTarget(player))
+                targets.push_back(player);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_arcane_detonation::SelectPlayers, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_arcane_detonation::SelectPlayers, EFFECT_1, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_arcane_detonation::SelectPlayers, EFFECT_2, TARGET_UNIT_DEST_AREA_ENTRY);
+    }
+};
+
+// Standing at the top with all six charges and the quest still open: not flying, not falling and not still in the last pad's
+// arc ("didn't turn yellow until I actually landed")
+static bool HasFinishedTheClimb(Player const* player)
+{
+    return IsTrialTarget(player)
+        && player->GetQuestStatus(QUEST_WATCH_YOUR_STEP) == QUEST_STATUS_INCOMPLETE
+        && player->GetAuraCount(SPELL_ENERGIZED) >= ENERGIZED_STACKS_NEEDED
+        && !player->IsFlying() && !player->IsFalling() && player->movespline->Finalized();
+}
+
+// 36408 - Arcane Credit Bunny
+// Four stand at the summit. Three are the glow of the portal stones; the one beside Xylem's Image (spawn 147002509, MoP
+// 311456) is the end of the climb: once a second it casts 68681 while somebody within 20 yd has earned it (the second is ours)
+struct npc_azshara_arcane_credit_bunny : public ScriptedAI
+{
+    npc_azshara_arcane_credit_bunny(Creature* creature) : ScriptedAI(creature), _timer(1 * IN_MILLISECONDS) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (me->GetDBTableGUIDLow() != SPAWN_ARCANE_CREDIT_BUNNY_SUMMIT)
+            return;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = 1 * IN_MILLISECONDS;
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 20.0f);
+        for (Player* player : players)
+        {
+            if (HasFinishedTheClimb(player))
+            {
+                me->CastSpell(me, SPELL_ARCANE_PUZZLE_CREDIT_FORCE, true);
+                return;
+            }
+        }
+    }
+
+private:
+    uint32 _timer;
+};
+
+// 68681 - Arcane Puzzle Credit Forcecast
+// Makes the players within 20 yd of the summit bunny cast 68650 (credit) on themselves. The credit spell carries no check of its
+// own: only those who landed at the top with six charges of Energized are let through. Zoey, then Xylem's Image congratulate
+// the climber by name (Legion: said aloud as their creature_text rows are, not to him alone as on MoP)
+class spell_azshara_arcane_puzzle_credit_forcecast : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_arcane_puzzle_credit_forcecast);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* target) { return !HasFinishedTheClimb(target->ToPlayer()); });
+    }
+
+    void HandleForceCast(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetHitPlayer();
+        if (!player)
+            return;
+
+        if (Creature* zoey = player->FindNearestCreature(NPC_ZOEY_WIZZLESPARK, 50.0f))
+            zoey->AI()->Talk(TEXT_SUMMIT_CONGRATULATION, player->GetGUID());
+
+        player->AddDelayedEvent(3 * IN_MILLISECONDS, [player]()
+        {
+            if (!player->IsInWorld() || !player->GetSession() || player->GetSession()->PlayerLogout())
+                return;
+
+            if (Creature* xylem = player->FindNearestCreature(NPC_IMAGE_OF_XYLEM_SUMMIT, 50.0f))
+                xylem->AI()->Talk(TEXT_SUMMIT_CONGRATULATION, player->GetGUID());
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_arcane_puzzle_credit_forcecast::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_arcane_puzzle_credit_forcecast::HandleForceCast, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
+    }
+};
+
+// 14296 - Watch Your Step
+// Taken from the Image at the foot of the pinnacle, who then explains the climb (broadcast texts 50228-50232).
+// Legion: quest_template_addon has no ScriptName; the PlayerScript hook runs for every accept with a giver, a shared one too
+class player_azshara_watch_your_step : public PlayerScript
+{
+public:
+    player_azshara_watch_your_step() : PlayerScript("player_azshara_watch_your_step") { }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_WATCH_YOUR_STEP && player->GetAreaId() == AREA_ARCANE_PINNACLE)
+            WhisperTrialInstructions(player, NPC_IMAGE_OF_XYLEM_BASE, 0, 5, AREA_ARCANE_PINNACLE);
+    }
+};
+
 static void AddScriptsB2a()
 {
     RegisterSpellScript(spell_azshara_see_trial_portal);
     RegisterGameObjectAI(go_azshara_trial_portal);
     RegisterSpellScript(spell_azshara_trial_stack_credit);
+    RegisterSpellScript(spell_azshara_energy_jump);
+    RegisterSpellScript(spell_azshara_arcane_detonation_targetting);
+    RegisterCreatureAI(npc_azshara_arcane_detonation);
+    RegisterSpellScript(spell_azshara_arcane_detection_pulse);
+    RegisterSpellScript(spell_azshara_arcane_detonation);
+    RegisterCreatureAI(npc_azshara_arcane_credit_bunny);
+    RegisterSpellScript(spell_azshara_arcane_puzzle_credit_forcecast);
+    new player_azshara_watch_your_step();
 }
 } // namespace XylemTrials
 // --- end S-B2a ---
