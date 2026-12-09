@@ -4363,6 +4363,524 @@ static void AddScriptsB3()
 } // namespace AzuregosRefuge
 // --- end S-B3 ---
 
+// --- S-B4e: 14423 Dozercism, 24436 Halo Drops, 14308 / 14310 Fireliminator ---
+
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
+#include "Player.h"
+#include "SmartAI.h"
+#include "SpellInfo.h"
+#include "SpellScript.h"
+#include "Vehicle.h"
+
+enum AzsharaAirbornePriests
+{
+    NPC_AZ_CLUBNIKS_DOZER               = 35526,
+    NPC_AZ_AIRBORNE_GOBLIN_PRIEST       = 36552,
+
+    SPELL_AZ_COSMETIC_PARACHUTE         = 56093,    // aura 4 dummy, permanent, its own visual (MoP: the Dozercism priest's addon aura)
+    SPELL_AZ_MECHANICAL_DIFFICULTIES    = 67685,    // the idle dozer's stun (template addon)
+
+    // Clubnik's Dozer SmartAI (sql 2026_12_29_70): idle = stunned by 67685 at its default faction; data 1 1 = the priest is
+    // aboard (heard only while a priest is inbound); enraged = faction 14 until its reset restores the default one
+    AZ_DOZER_FACTION_ENRAGED            = 14,
+    AZ_DOZER_TARGET_LIST_FLARE_USER     = 1,
+    AZ_DOZER_DATA_PRIEST_ABOARD         = 1,
+};
+
+// Slow Fall's terminal velocity, yd/s: how fast a priest comes down under his parachute (MoP's figure)
+static float const AzPriestDescentSpeed = 7.0f;
+// Dozercism: where the sniffed parachute path of the priest touched the ground (MoP's research); he is summoned at the same
+// x, y at z 164.439 (the dozer's SmartAI, sql 2026_12_29_70), 10 yd from the dozer
+static Position const AzDozercismLanding = { 2900.53f, -5027.48f, 127.281f, 5.67f };
+
+// The descent both priests share. A creature summoned in the air without a Flight row in creature_template_movement has its
+// gravity flags put back every update (Creature::UpdateMovementFlags), so the priest is not taken off gravity: he comes down
+// on a flying spline at Slow Fall's speed under the parachute, as the Lost Isles paratroopers do (lost_isles.cpp, 25024),
+// and is an ordinary ground creature when it ends. He is an active object for his whole short life (a summon beyond a
+// player's view range would hang frozen in the air), never fights and cannot be fought.
+struct npc_azshara_airborne_priest_base : public ScriptedAI
+{
+    npc_azshara_airborne_priest_base(Creature* creature) : ScriptedAI(creature) { }
+
+    void InitializeAI() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        summonerGUID = summoner->GetGUID();
+        if (!OnSummoned(summoner))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        me->setActive(true);
+        landing = GetLandingPosition();
+        if (me->GetPositionZ() - landing.GetPositionZ() < 1.0f)
+        {
+            Land();
+            return;
+        }
+
+        me->CastSpell(me, SPELL_AZ_COSMETIC_PARACHUTE, true);
+        descentLimit = uint32((me->GetPositionZ() - landing.GetPositionZ()) / AzPriestDescentSpeed * IN_MILLISECONDS) + 5000;
+        Descend();
+        descending = true;
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        descending = false;
+        landedTimer = 0;
+        events.Reset();
+        me->DespawnOrUnsummon(10000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (descending)
+        {
+            descentTime += diff;
+            if (me->movespline->Finalized())
+            {
+                // something stopped the flight short of the ground: float on down, unless it has taken far too long
+                if (me->GetExactDist(&landing) > 2.0f && descentTime < descentLimit)
+                    Descend();
+                else
+                    Land();
+            }
+            return;
+        }
+
+        // the landing may have teleported him in this tick: what turns or moves him waits for a later update
+        if (landedTimer)
+        {
+            if (landedTimer <= diff)
+            {
+                landedTimer = 0;
+                OnLanded();
+            }
+            else
+                landedTimer -= diff;
+            return;
+        }
+
+        events.Update(diff);
+        while (uint32 eventId = events.ExecuteEvent())
+            HandleEvent(eventId);
+    }
+
+protected:
+    // false: the summon makes no sense (wrong summoner), leave at once
+    virtual bool OnSummoned(Unit* summoner) = 0;
+    virtual Position GetLandingPosition() const = 0;
+    virtual void OnLanded() = 0;
+    virtual void HandleEvent(uint32 eventId) = 0;
+
+    Player* GetPlayer(ObjectGuid guid) const
+    {
+        Player* player = guid ? ObjectAccessor::GetPlayer(*me, guid) : nullptr;
+        return player && player->IsInWorld() ? player : nullptr;
+    }
+
+    EventMap events;
+    ObjectGuid summonerGUID;
+
+private:
+    void Descend()
+    {
+        me->GetMotionMaster()->MoveIdle();
+        Movement::MoveSplineInit init(*me);
+        init.MoveTo(landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ(), false, true);
+        init.SetFly();
+        init.SetVelocity(AzPriestDescentSpeed);
+        init.Launch();
+    }
+
+    void Land()
+    {
+        descending = false;
+        me->RemoveAurasDueToSpell(SPELL_AZ_COSMETIC_PARACHUTE);
+        // the flight was cut short: he is not left hanging in the air (the facing goes with the teleport)
+        if (me->GetExactDist(&landing) > 2.0f)
+        {
+            me->StopMoving();
+            me->NearTeleportTo(landing.GetPositionX(), landing.GetPositionY(), landing.GetPositionZ(), me->GetOrientation());
+        }
+        me->SetHomePosition(landing);
+        landedTimer = 300;
+    }
+
+    Position landing;
+    bool descending = false;
+    uint32 descentTime = 0;
+    uint32 descentLimit = 0;
+    uint32 landedTimer = 0;
+};
+
+// Clubnik's Dozer's state, read from outside its SmartAI (this core's SmartAI has no phase accessor)
+static bool AzDozerIsIdle(Creature* dozer)
+{
+    return dozer->IsAlive() && !dozer->IsInEvadeMode() && !dozer->isInCombat() && dozer->HasAura(SPELL_AZ_MECHANICAL_DIFFICULTIES)
+        && dozer->getFaction() != AZ_DOZER_FACTION_ENRAGED;
+}
+
+static bool AzDozerIsEnraged(Creature* dozer)
+{
+    return dozer->IsAlive() && !dozer->IsInEvadeMode() && dozer->getFaction() == AZ_DOZER_FACTION_ENRAGED;
+}
+
+// Airdrop a Priest 68007 (Blessed Flaregun 49350, quest 14423). The flare is refused, not spent, when no dozer can take a
+// priest: none in range ("Out of range"), or the one there is busy ("You can't do that right now") - enraged, walking home,
+// dead, or a priest of an earlier flare still about, alive or dead. The dozer's phase is not readable from here: a priest near
+// an idle dozer stands for "priest inbound", which also keeps the dozer's "summon despawned" row honest (that event cannot
+// tell one priest from another).
+class spell_azshara_airdrop_a_priest : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_airdrop_a_priest);
+
+    SpellCastResult CheckDozer()
+    {
+        std::list<Creature*> dozers;
+        GetCaster()->GetCreatureListWithEntryInGrid(dozers, NPC_AZ_CLUBNIKS_DOZER, GetSpellInfo()->GetMaxRange(false));
+        if (dozers.empty())
+            return SPELL_FAILED_OUT_OF_RANGE;
+
+        for (Creature* dozer : dozers)
+        {
+            if (!AzDozerIsIdle(dozer))
+                continue;
+
+            // FindNearestCreature's last argument is the alive state that must match: false finds only corpses
+            if (dozer->FindNearestCreature(NPC_AZ_AIRBORNE_GOBLIN_PRIEST, 100.0f, true) || dozer->FindNearestCreature(NPC_AZ_AIRBORNE_GOBLIN_PRIEST, 100.0f, false))
+                continue;
+
+            return SPELL_CAST_OK;
+        }
+
+        return SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_airdrop_a_priest::CheckDozer);
+    }
+};
+
+// Airborne Goblin Priest 36552 (quest 14423 Dozercism). Clubnik's Dozer summons him when the Blessed Flaregun's flare reaches
+// it while it is idle (its SmartAI, sql 2026_12_29_70) and keeps the flare's user in its target list 1.
+// Sourced (MoP research: wiki, Wowhead 2013-08-02, broadcast texts 36503-36514): he parachutes in beside the dozer, greets the
+// player by name, walks up to it, says two more lines and gets on the dozer, which only then becomes enraged and attackable;
+// he bangs on it with a pickaxe and shouts the exorcism while it jumps about; if it is still alive after "I could use a little
+// help here?" he dies and the dozer can still be killed for the credit; the lines of a win and of a reset.
+// Ours (MoP's): the gaps between the lines, who tells whom (he tells the dozer he is aboard; he watches it for its death and
+// its reset), that nothing can attack him, that he sends an enraged dozer home when it has had nobody to fight for 3 s, the
+// mining emote state as the pickaxe, and the hops (every 4-7 s a 4-7 yd jump in a random direction while it fights). Not
+// built, no spell id found: the cone of fire the wiki mentions.
+struct npc_azshara_airborne_goblin_priest : public npc_azshara_airborne_priest_base
+{
+    npc_azshara_airborne_goblin_priest(Creature* creature) : npc_azshara_airborne_priest_base(creature) { }
+
+    enum
+    {
+        SAY_GREETING            = 0,    // 36503, to the flare's user ($n, $g)
+        SAY_GHOST               = 1,    // 36504
+        SAY_EXORCISM            = 2,    // 36505
+        SAY_LIVE_ONE            = 3,    // 36506
+        SAY_CAST_OUT            = 4,    // 36507
+        SAY_POWER_TOOLS         = 5,    // 36508
+        SAY_HOLY_FIRE           = 6,    // 36509
+        SAY_HELP                = 7,    // 36514
+        SAY_WON_1               = 8,    // 36511
+        SAY_WON_2               = 9,    // 36512
+        SAY_RESET               = 10,   // 36513
+
+        EVENT_GREETING          = 1,
+        EVENT_WALK,
+        EVENT_GHOST,
+        EVENT_EXORCISM,
+        EVENT_BOARD,
+        EVENT_LIVE_ONE,
+        EVENT_CAST_OUT,
+        EVENT_POWER_TOOLS,
+        EVENT_HOLY_FIRE,
+        EVENT_HELP,
+        EVENT_DIE,
+        EVENT_WATCH_DOZER,
+        EVENT_WON_2,
+        EVENT_LEAVE,
+
+        POINT_DOZER             = 1,
+
+        WATCH_INTERVAL          = 500,
+        IDLE_CHECKS_BEFORE_HOME = 6,    // an enraged dozer with nobody to fight for 3 s goes home
+    };
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        // beside the dozer: the next line follows at once
+        if (type == POINT_MOTION_TYPE && id == POINT_DOZER && walking)
+        {
+            walking = false;
+            events.RescheduleEvent(EVENT_GHOST, 500);
+        }
+    }
+
+protected:
+    bool OnSummoned(Unit* summoner) override
+    {
+        return summoner->GetTypeId() == TYPEID_UNIT && summoner->GetEntry() == NPC_AZ_CLUBNIKS_DOZER;
+    }
+
+    Position GetLandingPosition() const override
+    {
+        return AzDozercismLanding;
+    }
+
+    void OnLanded() override
+    {
+        events.ScheduleEvent(EVENT_GREETING, 200);
+    }
+
+    void HandleEvent(uint32 eventId) override
+    {
+        switch (eventId)
+        {
+            case EVENT_GREETING:
+                // the line names the flare's user ($n): it is not said when he is gone
+                if (Player* player = GetFlareUser())
+                {
+                    me->SetFacingToObject(player);
+                    Talk(SAY_GREETING, player->GetGUID());
+                }
+                events.ScheduleEvent(EVENT_WALK, 3500);
+                break;
+            case EVENT_WALK:
+                WalkToDozer();
+                break;
+            case EVENT_GHOST:
+                walking = false;
+                if (Creature* dozer = GetDozer())
+                    me->SetFacingToObject(dozer);
+                Talk(SAY_GHOST);
+                events.ScheduleEvent(EVENT_EXORCISM, 4000);
+                break;
+            case EVENT_EXORCISM:
+                Talk(SAY_EXORCISM);
+                events.ScheduleEvent(EVENT_BOARD, 3000);
+                break;
+            case EVENT_BOARD:
+                Board();
+                break;
+            case EVENT_LIVE_ONE:
+                Talk(SAY_LIVE_ONE);
+                events.ScheduleEvent(EVENT_CAST_OUT, 5000);
+                break;
+            case EVENT_CAST_OUT:
+                Talk(SAY_CAST_OUT);
+                events.ScheduleEvent(EVENT_POWER_TOOLS, 5000);
+                break;
+            case EVENT_POWER_TOOLS:
+                Talk(SAY_POWER_TOOLS);
+                events.ScheduleEvent(EVENT_HOLY_FIRE, 5000);
+                break;
+            case EVENT_HOLY_FIRE:
+                Talk(SAY_HOLY_FIRE);
+                events.ScheduleEvent(EVENT_HELP, 6000);
+                break;
+            case EVENT_HELP:
+                Talk(SAY_HELP);
+                events.ScheduleEvent(EVENT_DIE, 4000);
+                break;
+            case EVENT_DIE:
+                // the dozer outlived the exorcism: it goes on fighting and can still be killed for the credit
+                events.Reset();
+                Dismount();
+                me->Kill(me);
+                break;
+            case EVENT_WATCH_DOZER:
+                WatchDozer();
+                break;
+            case EVENT_WON_2:
+                Talk(SAY_WON_2);
+                events.ScheduleEvent(EVENT_LEAVE, 4000);
+                break;
+            case EVENT_LEAVE:
+                me->DespawnOrUnsummon();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    Creature* GetDozer() const
+    {
+        Creature* dozer = ObjectAccessor::GetCreature(*me, summonerGUID);
+        return dozer && dozer->IsInWorld() ? dozer : nullptr;
+    }
+
+    // the player whose flare called the priest: the dozer's SmartAI stored him when the flare hit
+    Player* GetFlareUser()
+    {
+        if (!flareUserGUID)
+        {
+            Creature* dozer = GetDozer();
+            SmartAI* dozerAI = dozer && dozer->IsAIEnabled ? dynamic_cast<SmartAI*>(dozer->AI()) : nullptr;
+            if (dozerAI)
+            {
+                if (ObjectList* stored = dozerAI->GetScript()->ResolveTargetList(AZ_DOZER_TARGET_LIST_FLARE_USER))
+                {
+                    for (WorldObject* object : *stored)
+                    {
+                        if (object->GetTypeId() == TYPEID_PLAYER)
+                        {
+                            flareUserGUID = object->GetGUID();
+                            break;
+                        }
+                    }
+                    delete stored;
+                }
+            }
+        }
+
+        return GetPlayer(flareUserGUID);
+    }
+
+    // "He walks up to the bulldozer": to its side, on the line he stands on
+    void WalkToDozer()
+    {
+        Creature* dozer = GetDozer();
+        float const gap = dozer ? dozer->GetObjectSize() + 2.0f : 0.0f;
+        if (!dozer || me->GetExactDist2d(dozer->GetPositionX(), dozer->GetPositionY()) <= gap + 1.0f)
+        {
+            events.ScheduleEvent(EVENT_GHOST, 500);
+            return;
+        }
+
+        float const angle = dozer->GetAngle(me);
+        float x = dozer->GetPositionX() + gap * std::cos(angle);
+        float y = dozer->GetPositionY() + gap * std::sin(angle);
+        float z = dozer->GetPositionZ();
+        me->UpdateGroundPositionZ(x, y, z);
+        me->SetWalk(true);
+        me->GetMotionMaster()->MovePoint(POINT_DOZER, x, y, z);
+        walking = true;
+        // the line waits for his arrival (MovementInform); this is the net under a move that never reports
+        events.ScheduleEvent(EVENT_GHOST, 6000);
+    }
+
+    void Dismount()
+    {
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, 0);
+        if (me->GetVehicle())
+            me->ExitVehicle();
+    }
+
+    void Board()
+    {
+        Creature* dozer = GetDozer();
+        SmartAI* dozerAI = dozer && dozer->IsAIEnabled ? dynamic_cast<SmartAI*>(dozer->AI()) : nullptr;
+        // still the stunned dozer that waits for him (vehicle 528 has one seat, 6106: not CAN_CONTROL, so the dozer keeps its
+        // SmartAI while he rides)
+        if (!dozerAI || !AzDozerIsIdle(dozer) || !dozer->GetVehicleKit() || !dozer->GetVehicleKit()->HasEmptySeat(0))
+        {
+            Leave(SAY_RESET);
+            return;
+        }
+
+        me->EnterVehicle(dozer, 0, true);
+        // "banging it with a pickaxe"
+        me->SetUInt32Value(UNIT_FIELD_EMOTE_STATE, EMOTE_STATE_WORK_MINING);
+        jumpTimer = urand(2000, 4000);
+        // its SmartAI drops the stun and the immunity, turns hostile, emotes and goes for the flare's user. It hears this only
+        // while a priest is inbound (phase 3): an idle dozer that did not turn was not waiting for him
+        dozerAI->SetData(AZ_DOZER_DATA_PRIEST_ABOARD, AZ_DOZER_DATA_PRIEST_ABOARD);
+        if (!AzDozerIsEnraged(dozer))
+        {
+            Leave(SAY_RESET);
+            return;
+        }
+
+        events.ScheduleEvent(EVENT_LIVE_ONE, 2000);
+        events.ScheduleEvent(EVENT_WATCH_DOZER, WATCH_INTERVAL);
+    }
+
+    // the possessed dozer jumps about under its rider; the chase is taken up again when it lands
+    void BuckDozer(Creature* dozer)
+    {
+        if (dozer->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_JUMPING) || !dozer->getVictim())
+            return;
+
+        Position spot = dozer->GetFirstCollisionPosition(frand(4.0f, 7.0f), frand(0.0f, 2.0f * float(M_PI)));
+        dozer->GetMotionMaster()->MoveJump(spot, 12.0f, 8.0f);
+    }
+
+    void WatchDozer()
+    {
+        Creature* dozer = GetDozer();
+        if (!dozer || !dozer->IsAlive())
+        {
+            // killed while the priest lives
+            events.Reset();
+            Dismount();
+            Talk(SAY_WON_1);
+            events.ScheduleEvent(EVENT_WON_2, 4000);
+            return;
+        }
+
+        if (!AzDozerIsEnraged(dozer))
+        {
+            // it reset: green and stunned again, the flare works again
+            Leave(SAY_RESET);
+            return;
+        }
+
+        if (dozer->isInCombat())
+        {
+            idleChecks = 0;
+            if (jumpTimer <= WATCH_INTERVAL)
+            {
+                BuckDozer(dozer);
+                jumpTimer = urand(4000, 7000);
+            }
+            else
+                jumpTimer -= WATCH_INTERVAL;
+        }
+        else if (++idleChecks >= IDLE_CHECKS_BEFORE_HOME)
+        {
+            // enraged with nobody to fight (the flare's user died or left): its evade and reset restore the idle state
+            if (dozer->IsAIEnabled)
+                dozer->AI()->EnterEvadeMode();
+            Leave(SAY_RESET);
+            return;
+        }
+
+        events.ScheduleEvent(EVENT_WATCH_DOZER, WATCH_INTERVAL);
+    }
+
+    void Leave(uint8 text)
+    {
+        events.Reset();
+        Dismount();
+        Talk(text);
+        events.ScheduleEvent(EVENT_LEAVE, 4000);
+    }
+
+    bool walking = false;
+    uint32 jumpTimer = 0;
+    uint32 idleChecks = 0;
+    ObjectGuid flareUserGUID;
+};
+
 // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
 
 
@@ -9323,6 +9841,9 @@ void AddSC_azshara()
     // --- S-B3: 14299 Xylem's Asylum, 14389-14391 the spirit world ---
     AzuregosRefuge::AddScriptsB3();
     // --- end S-B3 ---
+    // --- S-B4e: 14423 Dozercism, 24436 Halo Drops, 14308 / 14310 Fireliminator ---
+    RegisterSpellScript(spell_azshara_airdrop_a_priest);
+    RegisterCreatureAI(npc_azshara_airborne_goblin_priest);
     // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
     RegisterGameObjectAI(go_azshara_secret_lab_archives);
     RegisterGameObjectAI(go_azshara_specimen_cage);
