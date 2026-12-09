@@ -30,6 +30,364 @@ EndContentData */
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 
+// --- S-A1e: 14129 Runaway Shredder!, 14134, 14135, 14146 Defend the Gates!, 14155 Arborcide ---
+
+#include "CombatAI.h"
+#include "Player.h"
+#include "SmartAI.h"
+#include "SpellScript.h"
+#include "Vehicle.h"
+
+namespace AzsharaRearGate
+{
+enum ShredderKit
+{
+    NPC_RUNAWAY_SHREDDER        = 35111,
+    NPC_REPROGRAMMED_SHREDDER   = 35129,
+    NPC_BACKUP_SHREDDER         = 35196,
+
+    SPELL_REPROGRAMMING         = 66778, // spellclick of a beaten runaway / a Backup Shredder: 2 s, summons 35129, dummy on 10 yd
+    SPELL_PILOT_A_SHREDDER      = 66787, // control vehicle aura, seat 0 of vehicle 460 (CAN_CONTROL)
+
+    FACTION_SHREDDER_BEATEN     = 35,
+    TEXT_RUNAWAY_GIVES_UP       = 0,     // "Syntax Error Line 14, Sequence: Flee for Life. Entering passive mode. *Click!*" (35339)
+
+    RUNAWAY_BEATEN_DESPAWN_MS   = 60000,
+    SHREDDER_BOARD_DELAY_MS     = 200,
+    SHREDDER_UNBOARDED_MS       = 5000,
+    SHREDDER_EMPTY_DESPAWN_MS   = 1000,
+
+    DATA_RUNAWAY_CLICKER        = 1,     // GetGUID id: the player whose click on a beaten runaway started a Reprogramming
+    REPROGRAMMING_RADIUS        = 10,    // 66778 effect 1, radius index 13
+
+    EVENT_SHREDDER_BOARD        = 1,
+    EVENT_SHREDDER_UNBOARDED    = 2,
+};
+
+// A beaten Runaway Shredder or a Backup Shredder at the gate: what Reprogramming may take.
+static bool IsReprogrammable(Unit const* unit)
+{
+    Creature const* creature = unit ? unit->ToCreature() : nullptr;
+    if (!creature || !creature->IsAlive() || !creature->IsInWorld())
+        return false;
+
+    if (creature->GetEntry() == NPC_BACKUP_SHREDDER)
+        return true;
+
+    return creature->GetEntry() == NPC_RUNAWAY_SHREDDER && creature->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+}
+
+// The player who claimed this beaten runaway by clicking it and is still casting Reprogramming (empty for a Backup Shredder,
+// which has no script, and once the claimer's cast is over or was interrupted)
+static ObjectGuid GetRunawayClicker(Unit* unit)
+{
+    Creature* creature = unit ? unit->ToCreature() : nullptr;
+    if (!creature || creature->GetEntry() != NPC_RUNAWAY_SHREDDER || !creature->IsAIEnabled)
+        return ObjectGuid::Empty;
+
+    ObjectGuid clicker = creature->AI()->GetGUID(DATA_RUNAWAY_CLICKER);
+    if (clicker.IsEmpty())
+        return clicker;
+
+    Player* player = ObjectAccessor::GetPlayer(*creature, clicker);
+    if (!player || !player->FindCurrentSpellBySpellId(SPELL_REPROGRAMMING))
+        return ObjectGuid::Empty;
+
+    return clicker;
+}
+
+// 35111 Runaway Shredder. Quest text of 14129: "hop inside once it's been significantly damaged". Beaten to its last point of
+// health it gives up: it turns friendly, says its "Syntax Error" line, stops fighting and shows the gear; a click
+// (Reprogramming) gives the player his own Reprogrammed Shredder and the runaway vanishes. Left alone it goes after a minute.
+// Legion before: at 10 % its SmartAI made it friendly and gave the kill credit to whoever hit it last, without any boarding.
+// Derived from SmartAI so the template's row 0 (Saw Blade on aggro) keeps running.
+struct npc_azshara_runaway_shredder : public SmartAI
+{
+    explicit npc_azshara_runaway_shredder(Creature* creature) : SmartAI(creature) { }
+
+    void InitializeAI() override
+    {
+        SmartAI::InitializeAI();
+        Restore();
+    }
+
+    void JustRespawned() override
+    {
+        Restore();
+        SmartAI::JustRespawned();
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageTaken(attacker, damage, dmgType);
+
+        if (_beaten)
+        {
+            damage = 0;
+            return;
+        }
+
+        if (damage < me->GetHealth())
+            return;
+
+        // stays at its last point of health; the rest of the surrender happens on the next update, outside the damage code
+        damage = me->GetHealth() > 1 ? uint32(me->GetHealth() - 1) : 0;
+        _beaten = true;
+        _surrenderPending = true;
+    }
+
+    // Unit::HandleSpellClick calls this after it has started the clicker's Reprogramming cast (2 s), so the cast's target
+    // filter, which runs when the cast ends, knows whose click this runaway is. It is called even when that cast failed
+    // (a second player clicking a runaway the first one is reprogramming): the claim is taken only by a clicker who is now
+    // casting Reprogramming, and only from nobody, from himself, or from a claimer who is no longer casting it (an
+    // interrupted or finished cast leaves no claim behind).
+    void OnSpellClick(Unit* clicker) override
+    {
+        SmartAI::OnSpellClick(clicker);
+        if (!_beaten || !clicker || !clicker->IsPlayer() || !clicker->FindCurrentSpellBySpellId(SPELL_REPROGRAMMING))
+            return;
+
+        if (!_clickerGUID.IsEmpty() && _clickerGUID != clicker->GetGUID())
+        {
+            Player* claimer = ObjectAccessor::GetPlayer(*me, _clickerGUID);
+            if (claimer && claimer->FindCurrentSpellBySpellId(SPELL_REPROGRAMMING))
+                return;
+        }
+
+        _clickerGUID = clicker->GetGUID();
+    }
+
+    ObjectGuid GetGUID(int32 id) override
+    {
+        if (id == DATA_RUNAWAY_CLICKER)
+            return _clickerGUID;
+
+        return SmartAI::GetGUID(id);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_surrenderPending)
+        {
+            _surrenderPending = false;
+            Surrender();
+            return;
+        }
+
+        if (_beaten)
+            return;
+
+        SmartAI::UpdateAI(diff);
+    }
+
+private:
+    void Surrender()
+    {
+        me->setFaction(FACTION_SHREDDER_BEATEN);
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        me->CombatStop(true);
+        me->DeleteThreatList();
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+        // out of combat a creature regains a third of its health every 2 s; a beaten one stays beaten
+        me->setRegeneratingHealth(false);
+        me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        Talk(TEXT_RUNAWAY_GIVES_UP);
+        me->DespawnOrUnsummon(RUNAWAY_BEATEN_DESPAWN_MS);
+    }
+
+    // Runtime flags and faction outlive a despawn and respawn of the spawn
+    void Restore()
+    {
+        _beaten = false;
+        _surrenderPending = false;
+        _clickerGUID.Clear();
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->setRegeneratingHealth(true);
+        me->SetReactState(REACT_AGGRESSIVE);
+        if (me->getFaction() != me->GetCreatureTemplate()->faction)
+            me->RestoreFaction();
+    }
+
+    ObjectGuid _clickerGUID;
+    bool _beaten = false;
+    bool _surrenderPending = false;
+};
+
+// 35129 Reprogrammed Shredder, summoned 2 yd in front of the player by Reprogramming (SummonProperties 1162: a plain summon,
+// not the player's minion, so the core does not take it away when he leaves the seat). The player is seated in it at once,
+// "Runaway Shredder Captured" is credited on boarding, and an empty shredder goes a second after its pilot leaves (Leave,
+// death, logout) or 5 s after it appeared if nobody got in. Nobody else can climb into it (no spellclick).
+// Legion before: anyone could click into any Reprogrammed Shredder, and every one despawned 45 s after it appeared, rider
+// or not. Sourced: DB2 66778 / 66787, both TDBs (faction 35, npcflag 0, no spellclick row). Ours: the 0.2 / 5 / 1 s timers.
+struct npc_azshara_reprogrammed_shredder : public VehicleAI
+{
+    explicit npc_azshara_reprogrammed_shredder(Creature* creature) : VehicleAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner ? summoner->ToPlayer() : nullptr;
+        if (!player)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _pilotGUID = player->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        _events.ScheduleEvent(EVENT_SHREDDER_BOARD, SHREDDER_BOARD_DELAY_MS);
+        _events.ScheduleEvent(EVENT_SHREDDER_UNBOARDED, SHREDDER_UNBOARDED_MS);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        Player* player = passenger ? passenger->ToPlayer() : nullptr;
+        if (!player || player->GetGUID() != _pilotGUID || seatId != 0)
+            return;
+
+        if (apply)
+        {
+            _seated = true;
+            player->KilledMonsterCredit(NPC_RUNAWAY_SHREDDER);
+            return;
+        }
+
+        // Called from inside Vehicle::RemovePassenger, which has just given the free seat the gear again
+        _seated = false;
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->DespawnOrUnsummon(SHREDDER_EMPTY_DESPAWN_MS);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_SHREDDER_BOARD:
+                {
+                    Player* player = ObjectAccessor::GetPlayer(*me, _pilotGUID);
+                    if (!player || !player->IsAlive() || player->GetVehicle() || !player->IsWithinDistInMap(me, 20.0f))
+                    {
+                        me->DespawnOrUnsummon();
+                        return;
+                    }
+
+                    // the ride aura is refused to a mounted or shapeshifted player
+                    player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+                    player->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+                    player->CastSpell(me, SPELL_PILOT_A_SHREDDER, true);
+                    break;
+                }
+                case EVENT_SHREDDER_UNBOARDED:
+                    if (!_seated && !me->GetVehicleKit()->GetPassenger(0))
+                        me->DespawnOrUnsummon();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _pilotGUID;
+    bool _seated = false;
+};
+
+// 66778 Reprogramming. Effect 1 is a dummy on every unit within 10 yd (an entry target with no conditions): two players who
+// beat their runaways side by side lost both to one cast, and nothing took the used-up shredder away. Now the cast needs a
+// beaten runaway or a Backup Shredder within those 10 yd, effect 1 keeps one (the runaway this player clicked, else the
+// nearest one nobody else clicked) and its hit removes it; the summoned Reprogrammed Shredder replaces it. A Backup Shredder
+// respawns after 30 s.
+// The clicked creature is not the spell's target: 66778's explicit target mask is SOURCE_LOCATION only (effect 0 DEST 47,
+// effect 1 UNIT_SRC_AREA_ENTRY), so Spell::InitExplicitTargets drops the unit HandleSpellClick casts it on, and the cast
+// check runs before the creature's OnSpellClick. Both steps therefore look around the caster.
+class spell_azshara_reprogramming : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_reprogramming);
+
+    SpellCastResult CheckTarget()
+    {
+        Unit* caster = GetCaster();
+        std::list<Creature*> shredders;
+        caster->GetCreatureListWithEntryInGrid(shredders, NPC_RUNAWAY_SHREDDER, float(REPROGRAMMING_RADIUS));
+        caster->GetCreatureListWithEntryInGrid(shredders, NPC_BACKUP_SHREDDER, float(REPROGRAMMING_RADIUS));
+        for (Creature* shredder : shredders)
+        {
+            if (!IsReprogrammable(shredder) || !caster->InSamePhase(shredder))
+                continue;
+
+            ObjectGuid clicker = GetRunawayClicker(shredder);
+            if (clicker.IsEmpty() || clicker == caster->GetGUID())
+                return SPELL_CAST_OK;
+        }
+
+        return SPELL_FAILED_BAD_TARGETS;
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        ObjectGuid const casterGUID = caster->GetGUID();
+        targets.remove_if([casterGUID](WorldObject* object)
+        {
+            Unit* unit = object->ToUnit();
+            if (!unit || !IsReprogrammable(unit))
+                return true;
+
+            ObjectGuid clicker = GetRunawayClicker(unit);
+            return !clicker.IsEmpty() && clicker != casterGUID;
+        });
+        if (targets.size() < 2)
+            return;
+
+        WorldObject* keep = nullptr;
+        for (WorldObject* object : targets)
+            if (GetRunawayClicker(object->ToUnit()) == casterGUID)
+                keep = object;
+
+        if (!keep)
+        {
+            targets.sort(Trinity::ObjectDistanceOrderPred(caster));
+            keep = targets.front();
+        }
+
+        targets.clear();
+        targets.push_back(keep);
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Creature* shredder = GetHitCreature();
+        if (!shredder || !IsReprogrammable(shredder))
+            return;
+
+        shredder->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        shredder->DespawnOrUnsummon();
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_reprogramming::CheckTarget);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_reprogramming::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_reprogramming::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
+    }
+};
+} // namespace AzsharaRearGate
+
+// --- end S-A1e ---
+
 void AddSC_azshara()
 {
+    // --- S-A1e: 14129-14155 ---
+    new GenericCreatureScript<AzsharaRearGate::npc_azshara_runaway_shredder>("npc_azshara_runaway_shredder");
+    new GenericCreatureScript<AzsharaRearGate::npc_azshara_reprogrammed_shredder>("npc_azshara_reprogrammed_shredder");
+    new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_reprogramming>("spell_azshara_reprogramming");
+    // --- end S-A1e ---
 }
