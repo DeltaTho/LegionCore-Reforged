@@ -4426,10 +4426,6 @@ struct go_azshara_secret_lab_archives : public GameObjectAI
 // Ours (no source): radii, timings, the walk point and the flight of the launch scene.
 
 #include "MoveSplineInit.h"
-#include "ObjectAccessor.h"
-#include "SpellAuras.h"
-#include "SpellScript.h"
-#include "Vehicle.h"
 
 enum RaptorRaptorRocket
 {
@@ -5061,6 +5057,320 @@ class spell_azshara_cancel_player_vehicle_aura : public SpellScript
 
 // --- end S-B5 ---
 
+// --- S-C1e: 14487 Still Beating Heart, 24449 Shore Leave ---
+
+#include "PassiveAI.h"
+
+enum AzsharaHeartOfArkkoroc
+{
+    QUEST_SHORE_LEAVE               = 24449,
+
+    SPELL_HEART_OF_ARKKOROC         = 69437, // SET_VEHICLE_ID 557, area group 16 (Azshara); item 49642's spell, trigger 7
+    NPC_HEART_OF_ARKKOROC           = 36854,
+    ITEM_HEART_OF_ARKKOROC          = 49642,
+    VEHICLE_HEART_CARRIER           = 557,   // one seat, 6527
+    SEAT_HEART                      = 0,
+    ZONE_AZSHARA                    = 16,
+
+    HEART_CHECK_MS                  = 500,
+    HEART_FIRST_CHECK_MS            = 250,
+    HEART_SEAT_WAIT_MS              = 3000,  // a summoned Heart that is not seated by then is gone
+    HEART_MAX_FAILED_SEATINGS       = 5,
+    HEART_DEAD_RETRY_MS             = 1000,
+};
+
+// Gives the carry aura to a player who holds the Heart in his bags in Azshara and lacks it. Runs on the map thread (from
+// the player's own delayed events). A dead player is looked at again every second while he is in Azshara with the Heart,
+// so the Heart is back on his back once he lives (ours: the sources only say it is carried while in Azshara).
+static void GiveHeartCarry(Player* player)
+{
+    if (!player->IsInWorld() || player->HasAura(SPELL_HEART_OF_ARKKOROC) || player->GetZoneId() != ZONE_AZSHARA
+        || !player->HasItemCount(ITEM_HEART_OF_ARKKOROC, 1))
+        return;
+
+    if (!player->IsAlive() || player->GetVehicle())
+    {
+        player->AddDelayedEvent(HEART_DEAD_RETRY_MS, [player]() -> void { GiveHeartCarry(player); });
+        return;
+    }
+
+    player->CastSpell(player, SPELL_HEART_OF_ARKKOROC, true);
+}
+
+// The hooks below run on the world thread (loot, quest accept, login: PROCESS_THREADUNSAFE handlers): the cast, which
+// summons the Heart, is handed to the player's own delayed events, run in Unit::Update on the map thread.
+static void ScheduleHeartCarry(Player* player, uint64 delay)
+{
+    player->AddDelayedEvent(delay, [player]() -> void { GiveHeartCarry(player); });
+}
+
+// 69437 Heart of Arkkoroc (Still Beating Heart 14487, Shore Leave 24449)
+// What the player sees: from looting the Heart at the statue in the Ruins of Eldarath until it is handed to Captain Tork,
+// and again from accepting Shore Leave until it is handed to Uncle Bedlam, a large red heart sits on his back for everyone
+// to see. Sourced: Wowhead 14487, 2011-08-23 [+6] ("You can't carry it around on your back wherever you go ... It'll
+// disappear as soon as you leave the area"); the aura is the item's own (ItemEffect 11238), and its vehicle 557 has one
+// seat, 6527, attached to the back. Inferred: that the passenger is creature 36854 "Heart of Arkkoroc" (the Heart's model,
+// summoned by no spell, spawned by neither TDB). Ours: every recast and the upkeep below.
+//
+// The aura gives the kit (AuraEffect::HandleAuraSetVehicle); this script puts the Heart in the seat and keeps it there
+// twice a second while the aura lasts (OnAuraUpdate, map thread):
+// - the Heart left the bags (hand-in to Tork or Bedlam, item destroyed or banked): the aura goes, the Heart with it;
+// - the kit is gone though the aura is not (Unit::Dismount drops a player's kit whatever made it, also at the end of a
+//   taxi flight): the aura is cast anew once he is on his feet and not on a vehicle;
+// - the seat is empty (the first check after the cast, or the Heart was put off): a Heart is summoned and seated;
+// - somebody else sits there (a raid member who used the empty seat, HandleRideVehicleInteract): he is put off.
+// A kit of another kind (a vehicle mount, which replaces the kit) is left alone until it goes.
+// The aura goes by itself on leaving Azshara (its area group), on a map change (interrupt flag) and on death.
+// Legion's vehicle_template_accessory can seat an accessory on an aura-296 kit (-spell rows) but is not used: the aura is
+// saved, and at login its handler runs inside Player::LoadFromDB on the world thread, where an accessory summon would be
+// added to a map that is updating.
+class spell_azshara_heart_of_arkkoroc : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_heart_of_arkkoroc);
+
+    uint32 _checkTimer = HEART_FIRST_CHECK_MS;
+    uint32 _failedSeatings = 0;
+    ObjectGuid _heartGuid;
+    bool _restorePet = false;
+    bool _restoreBattlePet = false;
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->IsInWorld())    // loading: player_azshara_heart_carry casts it again once he is in
+            return;
+
+        // the empty seat marks the carrier as a vehicle raid members may board (Vehicle::Vehicle); the Heart takes it
+        // at the first check
+        player->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_PLAYER_VEHICLE);
+        _checkTimer = HEART_FIRST_CHECK_MS;
+    }
+
+    // Script handlers run before the aura's own, so the kit still holds the Heart: it goes at once instead of being set
+    // down at the player's feet.
+    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Unit* target = GetTarget();
+        if (Vehicle* kit = target->GetVehicleKit())
+            if (kit->GetVehicleInfo()->ID == VEHICLE_HEART_CARRIER)
+                if (Unit* passenger = kit->GetPassenger(SEAT_HEART))
+                    if (Creature* heart = passenger->ToCreature())
+                        if (heart->GetEntry() == NPC_HEART_OF_ARKKOROC)
+                            heart->DespawnOrUnsummon();
+
+        if (Creature* heart = ObjectAccessor::GetCreature(*target, _heartGuid))
+            if (heart->GetEntry() == NPC_HEART_OF_ARKKOROC && !heart->GetVehicle())
+                heart->DespawnOrUnsummon();
+
+        // died with the Heart: on his back again once he lives
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_DEATH)
+            if (Player* player = target->ToPlayer())
+                if (player->IsInWorld())
+                    ScheduleHeartCarry(player, HEART_DEAD_RETRY_MS);
+    }
+
+    void SeatHeart(Player* player)
+    {
+        if (_failedSeatings >= HEART_MAX_FAILED_SEATINGS)
+            return;
+
+        // a Heart is on its way into the seat
+        if (Creature* heart = ObjectAccessor::GetCreature(*player, _heartGuid))
+            if (heart->IsInWorld() && heart->IsAlive() && heart->waitOnSeat)
+                return;
+
+        player->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_PLAYER_VEHICLE);
+
+        TempSummon* heart = player->SummonCreature(NPC_HEART_OF_ARKKOROC, player->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
+        if (!heart)
+        {
+            ++_failedSeatings;
+            TC_LOG_ERROR("scripts", "spell_azshara_heart_of_arkkoroc: could not summon the Heart of Arkkoroc for %s", player->GetName());
+            return;
+        }
+
+        // seat 6527 has PASSENGER_NOT_SELECTABLE, which the core applies only to hidden passengers
+        heart->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        heart->SetReactState(REACT_PASSIVE);
+
+        // AuraEffect::HandleAuraControlVehicle unsummons the carrier's pet and battle pet when anything boards him: they
+        // are called back once the Heart sits (ours: nothing says the Heart sends pets away)
+        _restorePet = _restorePet || !player->GetPetGUID().IsEmpty();
+        _restoreBattlePet = _restoreBattlePet || !player->GetGuidValue(PLAYER_FIELD_SUMMONED_BATTLE_PET_GUID).IsEmpty();
+
+        // Ride Vehicle Hardcoded on the carrier, triggered, seat 0; Vehicle::AddPassenger seats it at the Heart's next
+        // update (VehicleJoinEvent)
+        heart->EnterVehicle(player, SEAT_HEART, true);
+        if (!heart->waitOnSeat && heart->GetVehicleBase() != player)
+        {
+            ++_failedSeatings;
+            TC_LOG_ERROR("scripts", "spell_azshara_heart_of_arkkoroc: the Heart of Arkkoroc could not board %s", player->GetName());
+            heart->DespawnOrUnsummon();
+            return;
+        }
+
+        _heartGuid = heart->GetGUID();
+    }
+
+    void RestorePets(Player* player)
+    {
+        if (player->GetVehicle() || !player->IsAlive())
+            return;
+
+        if (_restorePet)
+        {
+            _restorePet = false;
+            if (player->GetPetGUID().IsEmpty())
+                player->ResummonPetTemporaryUnSummonedIfAny();
+        }
+
+        if (_restoreBattlePet)
+        {
+            _restoreBattlePet = false;
+            if (player->GetGuidValue(PLAYER_FIELD_SUMMONED_BATTLE_PET_GUID).IsEmpty())
+                player->SummonLastSummonedBattlePet();
+        }
+    }
+
+    void HandleUpdate(uint32 diff)
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+        _checkTimer = HEART_CHECK_MS;
+
+        Unit* owner = GetUnitOwner();
+        Player* player = owner ? owner->ToPlayer() : nullptr;
+        if (!player || !player->IsInWorld() || GetAura()->IsRemoved())
+            return;
+
+        // removals and recasts are left to the player's delayed events, outside this aura's own update
+        if (!player->HasItemCount(ITEM_HEART_OF_ARKKOROC, 1))
+        {
+            player->AddDelayedEvent(1, [player]() -> void
+            {
+                if (player->IsInWorld() && player->HasAura(SPELL_HEART_OF_ARKKOROC) && !player->HasItemCount(ITEM_HEART_OF_ARKKOROC, 1))
+                    player->RemoveAurasDueToSpell(SPELL_HEART_OF_ARKKOROC);
+            });
+            return;
+        }
+
+        Vehicle* kit = player->GetVehicleKit();
+        if (!kit)
+        {
+            if (player->IsAlive() && !player->GetVehicle() && !player->isInFlight())
+                player->AddDelayedEvent(1, [player]() -> void
+                {
+                    if (!player->IsInWorld() || player->GetVehicleKit() || !player->HasAura(SPELL_HEART_OF_ARKKOROC))
+                        return;
+
+                    player->RemoveAurasDueToSpell(SPELL_HEART_OF_ARKKOROC);
+                    GiveHeartCarry(player);
+                });
+            return;
+        }
+
+        if (kit->GetVehicleInfo()->ID != VEHICLE_HEART_CARRIER)
+            return;
+
+        if (Unit* passenger = kit->GetPassenger(SEAT_HEART))
+        {
+            if (passenger->GetEntry() == NPC_HEART_OF_ARKKOROC && passenger->GetTypeId() == TYPEID_UNIT)
+            {
+                _heartGuid = passenger->GetGUID();
+                _failedSeatings = 0;
+                RestorePets(player);
+            }
+            else
+                passenger->ExitVehicle();           // the next check seats the Heart
+            return;
+        }
+
+        SeatHeart(player);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_azshara_heart_of_arkkoroc::AfterApply, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove += AuraEffectRemoveFn(spell_azshara_heart_of_arkkoroc::OnRemove, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        OnAuraUpdate += AuraUpdateFn(spell_azshara_heart_of_arkkoroc::HandleUpdate);
+    }
+};
+
+// 36854 Heart of Arkkoroc, the carried one. It exists only on the back of a player who has the carry aura. Off it (the
+// kit was dropped by a dismount, a vehicle mount replaced the kit, the aura went) or not seated within 3 s of its summon,
+// it is gone at once instead of standing at his feet; the carrier's upkeep seats a new one.
+struct npc_azshara_heart_of_arkkoroc : public NullCreatureAI
+{
+    npc_azshara_heart_of_arkkoroc(Creature* creature) : NullCreatureAI(creature), _unseatedTime(0) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Unit* base = me->GetVehicleBase();
+        if (!base)
+        {
+            _unseatedTime += diff;
+            if (!me->waitOnSeat || _unseatedTime >= HEART_SEAT_WAIT_MS)
+                me->DespawnOrUnsummon();
+            return;
+        }
+
+        _unseatedTime = 0;
+        if (base->GetTypeId() != TYPEID_PLAYER || base->GetVehicleKit() != me->GetVehicle()
+            || !base->HasAura(SPELL_HEART_OF_ARKKOROC))
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    uint32 _unseatedTime;
+};
+
+// The ways the carry aura is given, as item spell trigger 7 would on retail (Player::StoreItem casts trigger 5 only):
+// - looting the Heart at the statue (Still Beating Heart): OnLootItem;
+// - accepting Shore Leave, whose start item is the Heart: OnQuestAccept (the item is stored in AddQuest, before the hook);
+// - logging in with it: the aura is saved, but its kit was made inside LoadFromDB before the player was in the world, and
+//   no Heart sat in it. It is dropped and cast again once he is in;
+// - coming (back) into Azshara with it: OnUpdateZone. Leaving Azshara removes the aura (its area group).
+// Ending it needs no hook: the aura's upkeep removes it within half a second of the Heart leaving the bags (the hand-in to
+// Tork, whose Shore Leave gives it back at once, and to Bedlam; abandoning Shore Leave destroys its start item, the Heart).
+class player_azshara_heart_carry : public PlayerScript
+{
+public:
+    player_azshara_heart_carry() : PlayerScript("player_azshara_heart_carry") { }
+
+    void OnLootItem(Player* player, Item* item, uint32 /*count*/) override
+    {
+        if (item && item->GetEntry() == ITEM_HEART_OF_ARKKOROC)
+            ScheduleHeartCarry(player, 1);
+    }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest && quest->GetQuestId() == QUEST_SHORE_LEAVE)
+            ScheduleHeartCarry(player, 1);
+    }
+
+    void OnLogin(Player* player) override
+    {
+        player->AddDelayedEvent(1000, [player]() -> void
+        {
+            if (!player->IsInWorld())
+                return;
+
+            player->RemoveAurasDueToSpell(SPELL_HEART_OF_ARKKOROC);
+            GiveHeartCarry(player);
+        });
+    }
+
+    void OnUpdateZone(Player* player, uint32 newZone, uint32 /*newArea*/) override
+    {
+        if (newZone == ZONE_AZSHARA)
+            ScheduleHeartCarry(player, 500);
+    }
+};
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -5119,4 +5429,8 @@ void AddSC_azshara()
     RegisterSpellScript(spell_azshara_cue_from_player_to_raptors);
     RegisterSpellScript(spell_azshara_cancel_player_vehicle_aura);
     // --- end S-B5 ---
+    // --- S-C1e: 14487 Still Beating Heart, 24449 Shore Leave ---
+    RegisterAuraScript(spell_azshara_heart_of_arkkoroc);
+    RegisterCreatureAI(npc_azshara_heart_of_arkkoroc);
+    new player_azshara_heart_carry();
 }
