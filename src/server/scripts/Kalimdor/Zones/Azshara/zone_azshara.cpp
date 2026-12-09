@@ -1041,8 +1041,10 @@ class spell_azshara_escorting_a_surveyor : public AuraScript
 // 67585 - North Survey Complete, 67586 - West Survey Complete, 67587 - East Survey Complete (Survey the Lakeshore 14202)
 // Cast by a Survey Equipment marker on itself when its 22 s survey ends: kill credit and a marker aura for every unit
 // within the spell's radius (TARGET_UNIT_DEST_AREA_ENTRY without conditions), so one player's survey completed the
-// objective of every player at the lake. What the player sees now: the marker counts only for the player whose surveyor
-// surveyed it (as on MoP); a party member standing by needs his own surveyor's survey.
+// objective of every player at the lake. What the player sees now: only the player whose surveyor surveyed the marker
+// is a target (as on MoP). His credit still reaches his group: effect 0 is SPELL_EFFECT_KILL_CREDIT (134), which
+// Spell::EffectKillCredit (SpellEffects.cpp:7668) hands to Player::RewardPlayerAndGroupAtEvent (Player.cpp:32592), so
+// every group member within group reward distance gets the marker too. A player outside his group needs his own survey.
 // Which surveyor did the work: the marker's SmartAI keeps as its last invoker the caster of Surveying 67588 (its only
 // row with an invoker, On Spellhit Surveying; the data signals pass none). MoP read the surveyor's SmartAI phase, which
 // Legion's SmartScript does not expose. A survey goes on over the body of its surveyor: a dead one counts.
