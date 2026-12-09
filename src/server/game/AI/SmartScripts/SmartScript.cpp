@@ -3453,19 +3453,24 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             if (!me || !me->isInCombat() || !me->getVictim())
                 return;
 
+            // The repeat timer is set before the action, as in TrinityCore: a cast that fails (too close, out of range, line of
+            // sight) sets a 0.5 s retry in SMART_ACTION_CAST, which the repeat timer used to overwrite, so a shooter whose first
+            // shot failed waited the whole repeat (often 15+ s) and, by then in melee, never shot at all.
             if (me->IsInRange(me->getVictim(), static_cast<float>(e.event.minMaxRepeat.min), static_cast<float>(e.event.minMaxRepeat.max)))
             {
-                ProcessAction(e, me->getVictim());
                 RecalcTimer(e, e.event.minMaxRepeat.repeatMin, e.event.minMaxRepeat.repeatMax);
+                ProcessAction(e, me->getVictim());
             }
+            else // check again in 0.5 s, as in TrinityCore
+                RecalcTimer(e, 500, 500);
             break;
         }
         case SMART_EVENT_VICTIM_CASTING:
         {
             if (!me || !me->isInCombat() || !me->getVictim() || !me->getVictim()->IsNonMeleeSpellCast(false, false, true))
                 return;
-            ProcessAction(e, me->getVictim());
             RecalcTimer(e, e.event.minMax.repeatMin, e.event.minMax.repeatMax);
+            ProcessAction(e, me->getVictim());
             break;
         }
         case SMART_EVENT_FRIENDLY_HEALTH:
@@ -3476,8 +3481,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             Unit* target = DoSelectLowestHpFriendly(static_cast<float>(e.event.friendlyHealth.radius), e.event.friendlyHealth.hpDeficit);
             if (!target || !target->isInCombat())
                 return;
-            ProcessAction(e, target);
             RecalcTimer(e, e.event.friendlyHealth.repeatMin, e.event.friendlyHealth.repeatMax);
+            ProcessAction(e, target);
             break;
         }
         case SMART_EVENT_FRIENDLY_IS_CC:
@@ -3489,8 +3494,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             DoFindFriendlyCC(pList, static_cast<float>(e.event.friendlyCC.radius));
             if (pList.empty())
                 return;
-            ProcessAction(e, *(pList.begin()));
             RecalcTimer(e, e.event.friendlyCC.repeatMin, e.event.friendlyCC.repeatMax);
+            ProcessAction(e, *(pList.begin()));
             break;
         }
         case SMART_EVENT_FRIENDLY_MISSING_BUFF:
@@ -3500,8 +3505,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
 
             if (pList.empty())
                 return;
-            ProcessAction(e, *(pList.begin()));
             RecalcTimer(e, e.event.missingBuff.repeatMin, e.event.missingBuff.repeatMax);
+            ProcessAction(e, *(pList.begin()));
             break;
         }
         case SMART_EVENT_HAS_AURA:
@@ -3511,8 +3516,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             uint32 count = me->GetAuraCount(e.event.aura.spell);
             if ((!e.event.aura.count && !count) || (e.event.aura.count && count >= e.event.aura.count))
             {
-                ProcessAction(e);
                 RecalcTimer(e, e.event.aura.repeatMin, e.event.aura.repeatMax);
+                ProcessAction(e);
             }
             break;
         }
@@ -3523,8 +3528,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             uint32 count = me->getVictim()->GetAuraCount(e.event.aura.spell);
             if (count < e.event.aura.count)
                 return;
-            ProcessAction(e);
             RecalcTimer(e, e.event.aura.repeatMin, e.event.aura.repeatMax);
+            ProcessAction(e);
             break;
         }
         case SMART_EVENT_QUEST_ACCEPTED:
@@ -3565,8 +3570,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
                 {
                     if (!victim->HasInArc(static_cast<float>(M_PI), me))
                     {
-                        ProcessAction(e, victim);
                         RecalcTimer(e, e.event.behindTarget.cooldownMin, e.event.behindTarget.cooldownMax);
+                        ProcessAction(e, victim);
                     }
                 }
                 break;
@@ -3876,8 +3881,8 @@ void SmartScript::ProcessEvent(SmartScriptHolder& e, Unit* unit, uint32 var0, ui
             Position const& _homePosition = me->GetHomePosition();
             if (me->GetDistance2d(_homePosition.GetPositionX(), _homePosition.GetPositionY()) > static_cast<float>(e.event.dist.maxDist))
             {
-                ProcessAction(e, me->getVictim());
                 RecalcTimer(e, e.event.dist.repeatMin, e.event.dist.repeatMax);
+                ProcessAction(e, me->getVictim());
             }
             break;
         }
@@ -3953,8 +3958,8 @@ void SmartScript::ProcessTimedAction(SmartScriptHolder& e, uint32 const& min, ui
 	// We may want to execute action rarely and because of this if condition is not fulfilled the action will be rechecked in a long time
 	if (sConditionMgr->IsObjectMeetingSmartEventConditions(e.entryOrGuid, e.event_id, e.source_type, unit, GetBaseObject()))
 	{
-		ProcessAction(e, unit, var0, var1, bvar, spell, gob);
 		RecalcTimer(e, min, max);
+		ProcessAction(e, unit, var0, var1, bvar, spell, gob);
 	}
 	else
 		RecalcTimer(e, std::min<uint32>(min, 5000), std::min<uint32>(min, 5000));
