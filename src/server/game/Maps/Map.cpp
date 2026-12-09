@@ -4240,7 +4240,7 @@ void ZoneMap::RemovePlayerFromMap(Player* player, bool remove)
     Map::RemovePlayerFromMap(player, remove);
 }
 
-TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropertiesEntry const* properties /*= NULL*/, uint32 duration /*= 0*/, Unit* summoner /*= NULL*/, ObjectGuid targetGuid /*= 0*/, uint32 spellId /*= 0*/, int32 vehId /*= 0*/, ObjectGuid viewerGuid /*= 0*/, GuidUnorderedSet* viewersList /*= NULL*/)
+TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropertiesEntry const* properties /*= NULL*/, uint32 duration /*= 0*/, Unit* summoner /*= NULL*/, ObjectGuid targetGuid /*= 0*/, uint32 spellId /*= 0*/, int32 vehId /*= 0*/, ObjectGuid viewerGuid /*= 0*/, GuidUnorderedSet* viewersList /*= NULL*/, bool templateLevel /*= false*/)
 {
     if (summoner && entry != 114975 && entry != 44548 && entry != 230018 && entry != 230019)  // hack for brawguild
     {
@@ -4368,6 +4368,12 @@ TempSummon* Map::SummonCreature(uint32 entry, Position const& pos, SummonPropert
     summon->SetHomePosition(pos);
 
     summon->InitStats(duration);
+
+    // the summon takes its creature_template level instead of its owner's (Spell::SummonGuardian for a creature's spell):
+    // chosen here, before AddToMap, so the first block the client gets carries it. A level raised on a unit already in
+    // sight plays the level-up flash and sound on it.
+    if (templateLevel)
+        summon->SelectLevel(summon->GetCreatureTemplate());
 
     if (!viewerGuid.IsEmpty())
         summon->AddPlayerInPersonnalVisibilityList(viewerGuid);

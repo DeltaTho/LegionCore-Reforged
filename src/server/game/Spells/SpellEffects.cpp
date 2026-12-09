@@ -7872,10 +7872,13 @@ void Spell::SummonGuardian(uint32 i, uint32 entry, SummonPropertiesEntry const* 
             // randomize position for multiple summons
             m_caster->GetRandomPoint(*destTarget, radius, pos);
 
-        TempSummon* summon = map->SummonCreature(entry, pos, properties, duration, caster, targetGUID, m_spellInfo->Id);
+        // a creature's guardian keeps its own template level, set before it is added to the map (Map::SummonCreature):
+        // raised after it is in sight, the client played the level-up flash on it (Bingham Gadgetspring's Explosive Sheep)
+        bool const templateLevel = !m_caster->IsPlayer();
+        TempSummon* summon = map->SummonCreature(entry, pos, properties, duration, caster, targetGUID, m_spellInfo->Id, 0, ObjectGuid::Empty, nullptr, templateLevel);
         if (!summon)
             return;
-        if (summon->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+        if (summon->HasUnitTypeMask(UNIT_MASK_GUARDIAN) && !templateLevel)
         {
             ((Guardian*)summon)->InitStatsForLevel(level);
 
@@ -7952,9 +7955,6 @@ void Spell::SummonGuardian(uint32 i, uint32 entry, SummonPropertiesEntry const* 
         if (caster && !summon->HasUnitState(UNIT_STATE_FOLLOW)) // no charm info and no victim
             if (summon->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE) // Prevent rewrite movement from scripts
                 summon->GetMotionMaster()->MoveFollow(caster, summon->GetFollowDistance(), summon->GetFollowAngle());
-
-        if (!m_caster->IsPlayer())
-            summon->SelectLevel(summon->GetCreatureTemplate());
 
         ExecuteLogEffectSummonObject(i, summon);
     }
