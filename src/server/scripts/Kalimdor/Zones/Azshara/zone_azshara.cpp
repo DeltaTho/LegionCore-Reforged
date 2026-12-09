@@ -1077,6 +1077,40 @@ class spell_azshara_survey_complete : public SpellScript
     }
 };
 
+// 35563 Mennar Defender, 35565 Mennar Acolyte, 35583 Legion Defiler, 35584 Imp Desecrator (Memories of the Dead 14215)
+// What the player sees: inside Kalytha's vision (phase mask 4, Memories of the Dead 67704) the Highborne defenders and the
+// demons fight on and on; NPC blows wear a fighter down to 85 % health and no further. The player's own blows count in
+// full: the demons he attacks die as usual (they stay hostile to him, MoP's Q3).
+// Sourced: the quest text and MR evidence quest_14215 (a battle under way at the pavilion). Ours: the 85 % floor, MoP's
+// creature_sparring_template value; Legion has no sparring table, so it is this AI (user ruling U5, 2026-12-09). Their
+// own SmartAI rows keep running: the AI is a SmartAI (the defenders' says, the acolytes' ward beam, the Imp's Firebolt).
+struct npc_azshara_kalytha_vision_fighter : public SmartAI
+{
+    explicit npc_azshara_kalytha_vision_fighter(Creature* creature) : SmartAI(creature) { }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageTaken(attacker, damage, dmgType);
+
+        if (!damage || (attacker && attacker->GetCharmerOrOwnerPlayerOrPlayerItself()))
+            return;
+
+        // the blow is on the attacker's scale of this creature's health (Unit::DealDamage divides it afterwards)
+        float const scale = attacker ? me->GetHealthMultiplierForTarget(attacker) : 1.0f;
+        uint64 const floor = me->CountPctFromMaxHealth(VISION_SPARRING_FLOOR_PCT);
+        uint64 const health = me->GetHealth();
+        if (health <= floor)
+        {
+            damage = 0;
+            return;
+        }
+
+        double const allowed = double(health - floor) * scale;
+        if (double(damage) > allowed)
+            damage = uint32(allowed);
+    }
+};
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1099,4 +1133,5 @@ void AddSC_azshara()
     // --- S-A3e: 14202 Survey the Lakeshore, 14215 Memories of the Dead, 14258 Mortar the Point, 14261 Ice Cold ---
     RegisterAuraScript(spell_azshara_escorting_a_surveyor);
     RegisterSpellScript(spell_azshara_survey_complete);
+    RegisterCreatureAI(npc_azshara_kalytha_vision_fighter);
 }
