@@ -1,0 +1,18 @@
+-- Azshara: Profitability Scouting (24452) keeps the scout in stealth on the way out of the ruins, and his Stealth Field
+-- Generator works until he hands the quest in.
+--
+-- What the player sees: reaching the statue ("Heart of Arkkoroc identified") no longer drops the stealth among the
+-- Battlemasters and the statue giant, and the generator (69744) still re-stealths him in the ridge and the ruins after
+-- the objective is done. The stealth ends at the hand-in or an abandon, as before. Sources: Wowhead 24452 2011-01-13
+-- [+7] "Got the heart, re-traced steps. As long as you remain stealthy there shouldn't be a problem"; warcraft.wiki.gg:
+-- should something break stealth, use the Stealth Field Generator.
+-- Cause: 2026_12_30_09 moved Legion's spell_area row (69744, quest_start = quest_end = 24452) to zone 16, where it now
+-- runs. Its quest_start_status 8 is 1 << QUEST_STATUS_INCOMPLETE (3) only (bitmask: SpellArea::IsFitToRequirements,
+-- SpellMgr.cpp:1183-1189; QuestStatus, QuestDef.h:192-198). The credit's SetQuestStatus(COMPLETE) -> SetQuestUpdate
+-- (Player.cpp:21059, 36578-36636) removed the aura, and SpellInfo::CheckLocation (SpellInfo.cpp:2139-2157) failed every
+-- later cast of the generator (its only spell_area row no longer fitted).
+-- Now quest_start_status 10 = INCOMPLETE (8) | COMPLETE (2); quest_end_status 43 = NONE (1) | COMPLETE (2) |
+-- INCOMPLETE (8) | FAILED (32), the old 41 plus COMPLETE. Hand-in (RemoveActiveQuest -> SetQuestUpdate, status NONE or
+-- REWARDED 6) and abandon (NONE) still fail the start mask and remove the aura.
+-- Changes spell_area 69744 / zone 16 / 24452 / 24452: quest_start_status 8 -> 10, quest_end_status 41 -> 43.
+UPDATE `spell_area` SET `quest_start_status` = 10, `quest_end_status` = 43 WHERE `spell` = 69744 AND `area` IN (0, 16) AND `quest_start` = 24452 AND `quest_end` = 24452;
