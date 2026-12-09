@@ -8408,6 +8408,414 @@ private:
 
 // --- end S-C3e ---
 
+// --- S-Da: 26374 Ready the Ground Troops, 26337 Beating the Market, 26361 Smoot's Samophlange ---
+
+#include "Spell.h"
+#include "World.h"
+#include <utility>
+
+// Player::RewardPlayerAndGroupAtEvent is no use for a credit given by a creature: it asks TalkedToCreature first, which
+// credits the player alone and returns, and for the group it calls KilledMonsterCredit(credit, source guid), which counts
+// the source's own entry instead of the credit (Player.cpp, KilledMonsterCredit: real_entry = killed->GetEntry()). This
+// gives the credit entry itself to the player and to his group members within reward distance (alive, or dead without a
+// released corpse), as the group half of RewardPlayerAndGroupAtEvent meant to.
+static void MobilizationCredit(Player* player, uint32 creditEntry, WorldObject* source)
+{
+    if (!player || !player->IsInWorld() || !source || !source->IsInWorld())
+        return;
+
+    if (Group* group = player->GetGroup())
+    {
+        group->ForEachMemberInMap(player->GetMap(), [creditEntry, source](Player* member)
+        {
+            if (member->IsInWorld() && member->IsAtGroupRewardDistance(source) && (member->IsAlive() || !member->GetCorpse()))
+                member->KilledMonsterCredit(creditEntry);
+        });
+    }
+    else
+        player->KilledMonsterCredit(creditEntry);
+}
+
+// The player's side of a scripted fight: the player himself, his group (raid) and their pets and guardians.
+static bool MobilizationIsOnSide(Creature const* me, ObjectGuid const& playerGUID, Unit const* unit)
+{
+    if (!unit || playerGUID.IsEmpty())
+        return false;
+
+    Player const* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (!player)
+        return false;
+
+    if (player->GetGUID() == playerGUID)
+        return true;
+
+    Player const* owner = ObjectAccessor::GetPlayer(*me, playerGUID);
+    return owner && player->IsInSameRaidWith(owner);
+}
+
+// Ends a scripted fight at once: auras other units put on him (bleeds, curses would start it again), threat and combat.
+static void MobilizationEndFight(Creature* me)
+{
+    std::vector<std::pair<uint32, ObjectGuid>> foreign;
+    for (auto const& itr : me->GetAppliedAuras())
+        if (itr.second && itr.second->GetBase() && itr.second->GetBase()->GetCasterGUID() != me->GetGUID())
+            foreign.emplace_back(itr.second->GetBase()->GetId(), itr.second->GetBase()->GetCasterGUID());
+
+    for (auto const& aura : foreign)
+        me->RemoveAurasDueToSpell(aura.first, aura.second);
+
+    me->DeleteThreatList();
+    me->CombatStop(true);
+    me->GetMotionMaster()->Clear();
+    me->StopMoving();
+}
+
+enum AzsharaGroundTroops
+{
+    NPC_AWOL_GRUNT                  = 42646,
+    NPC_AWOL_GRUNT_CREDIT           = 42893,    // quest_objectives 265908: 12
+
+    QUEST_READY_THE_GROUND_TROOPS   = 26374,
+    SPELL_CHEWING_OUT               = 80017,    // spellclick, cast by the player, 2.5 s
+    BROADCAST_CHEWS_OUT             = 42814,    // "chews out an AWOL grunt." (the base points of both effects of 80017)
+
+    TALK_GRUNT_CHALLENGE            = 0,        // turns on the player
+    TALK_GRUNT_YIELD                = 1,        // beaten
+    TALK_GRUNT_APOLOGY              = 2,
+
+    POINT_GRUNT_LEAVE               = 1,
+    FACTION_GRUNT_BRAWL             = 16,
+    GRUNT_CLAIM_MS                  = 4000,     // a click stays valid this long: the 2.5 s cast and some slack
+};
+
+// AWOL Grunt 42646 - Ready the Ground Troops (26374)
+// Sourced (MoP: broadcast texts 42803-42824 in one block, Wowhead 2010-12-20 "or just beat them", 2012-12-28):
+// the player yells at a grunt (spellclick 80017, 2.5 s cast); the grunt either apologizes and leaves, or turns on the
+// player, is beaten down, gives in and reports for duty. Either way he counts once (credit 42893) and is gone until he
+// respawns (120 s). Ours: the 50/50 split, the walk-off, a grunt belongs to one player at a time.
+// A click is remembered here; when the cast lands, the spell script hands this grunt to ChewedOutBy(). In the brawl he
+// fights his player alone (faction 16 with IMMUNE_TO_NPC: guards stay out, passers-by are not pulled, REACT_DEFENSIVE);
+// that player, his group and their pets may hurt him, nobody else's hit counts, and he gives in instead of dying.
+struct npc_azshara_awol_grunt : public ScriptedAI
+{
+    npc_azshara_awol_grunt(Creature* creature) : ScriptedAI(creature), state(STATE_IDLE) { }
+
+    enum States
+    {
+        STATE_IDLE,     // clickable
+        STATE_BRAWL,    // fighting his player
+        STATE_LEAVING,  // answered and credited: walking off, never clickable again in this life
+    };
+
+    void Reset() override
+    {
+        // spawn, respawn and evade (the player fled, died or logged out): a fresh grunt again
+        scheduler.CancelAll();
+        claims.clear();
+        ownerGUID = ObjectGuid::Empty;
+        state = STATE_IDLE;
+        me->setFaction(me->GetCreatureTemplate()->faction);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_AGGRESSIVE);
+
+        // CreatureAI::EnterEvadeMode calls this with UNIT_STATE_EVADE set while he walks home, when he can neither
+        // attack nor be hurt: no click until JustReachedHome (or the check in UpdateAI)
+        if (me->IsInEvadeMode())
+            me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        else
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void JustReachedHome() override
+    {
+        if (state == STATE_IDLE)
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    // Unit::HandleSpellClick calls this right after it started the player's cast, and also when the cast was refused
+    // (mounted, moving, already casting). Only a cast this click started counts: 80017 is the player's current
+    // spell and its timer has not run yet.
+    void OnSpellClick(Unit* clicker) override
+    {
+        if (state != STATE_IDLE || me->isInCombat() || me->IsInEvadeMode() || !clicker)
+            return;
+
+        Player* player = clicker->ToPlayer();
+        if (!player)
+            return;
+
+        Spell* spell = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!spell || spell->GetSpellInfo()->Id != SPELL_CHEWING_OUT || spell->GetRemainingCastTime() != spell->GetCastTime())
+            return;
+
+        claims[player->GetGUID()] = getMSTime();
+    }
+
+    // Age in ms of this player's click on this grunt, or -1 if he has none still valid. The claim is used up.
+    int32 TakeClaim(ObjectGuid const& playerGUID)
+    {
+        auto itr = claims.find(playerGUID);
+        if (itr == claims.end())
+            return -1;
+
+        uint32 age = getMSTimeDiff(itr->second, getMSTime());
+        claims.erase(itr);
+        return age <= GRUNT_CLAIM_MS ? int32(age) : -1;
+    }
+
+    // true while nobody has him: idle, alive, not fighting, not walking home
+    bool IsFree() const
+    {
+        return state == STATE_IDLE && me->IsAlive() && !me->isInCombat() && !me->IsInEvadeMode();
+    }
+
+    // true if he answered the yell
+    bool ChewedOutBy(Player* player)
+    {
+        if (!IsFree() || player->GetQuestStatus(QUEST_READY_THE_GROUND_TROOPS) != QUEST_STATUS_INCOMPLETE)
+            return false;
+
+        claims.clear();
+        ownerGUID = player->GetGUID();
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->StopMoving();
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->SetFacingToObject(player);
+
+        if (roll_chance_i(50))
+        {
+            state = STATE_LEAVING;
+            Talk(TALK_GRUNT_APOLOGY, player->GetGUID());
+            MobilizationCredit(player, NPC_AWOL_GRUNT_CREDIT, me);
+            ScheduleLeave();
+            return true;
+        }
+
+        state = STATE_BRAWL;
+        Talk(TALK_GRUNT_CHALLENGE, player->GetGUID());
+        me->setFaction(FACTION_GRUNT_BRAWL);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_DEFENSIVE);
+        AttackStart(player);
+
+        // refused (a game master, an unreachable player): no brawl, back to a fresh grunt
+        if (me->getVictim() != player || !me->isInCombat())
+            EnterEvadeMode();
+
+        return true;
+    }
+
+    // Spell::EffectTaunt and the threat list come through here. In the brawl only his player's side may turn him (a
+    // taunt from the group's tank or a pet holds him while its aura lasts); anybody else's taunt does nothing
+    // (Creature::SelectVictim keeps getVictim() under a taunt aura).
+    void AttackStart(Unit* who) override
+    {
+        if (state == STATE_LEAVING || !who)
+            return;
+
+        if (state == STATE_BRAWL && !MobilizationIsOnSide(me, ownerGUID, who))
+            return;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    // In the brawl he goes for nobody but his player (ThreatManager::getHostilTarget skips the rest through
+    // Creature::canCreatureAttack): when that player is gone he evades.
+    bool CanAIAttack(Unit const* target) const override
+    {
+        if (state == STATE_IDLE)
+            return true;
+
+        return state == STATE_BRAWL && target && target->GetGUID() == ownerGUID;
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (state == STATE_IDLE)
+            return;
+
+        if (state == STATE_LEAVING || !MobilizationIsOnSide(me, ownerGUID, attacker))
+        {
+            damage = 0;
+            return;
+        }
+
+        if (damage < me->GetHealth())
+            return;
+
+        // beaten, not killed
+        damage = 0;
+        state = STATE_LEAVING;
+        scheduler.CancelAll();
+        me->setFaction(me->GetCreatureTemplate()->faction);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+
+        // Unit::DealDamage goes on after this hook and would put him back into combat: end it on the next update
+        scheduler.Schedule(Milliseconds(1), [this](TaskContext /*context*/)
+        {
+            MobilizationEndFight(me);
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+            if (Player* owner = ObjectAccessor::GetPlayer(*me, ownerGUID))
+            {
+                me->SetFacingToObject(owner);
+                Talk(TALK_GRUNT_YIELD, owner->GetGUID());
+                MobilizationCredit(owner, NPC_AWOL_GRUNT_CREDIT, me);
+            }
+
+            ScheduleLeave();
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == POINT_MOTION_TYPE && pointId == POINT_GRUNT_LEAVE && state == STATE_LEAVING)
+            me->DespawnOrUnsummon(100);
+    }
+
+    void EnterEvadeMode() override
+    {
+        // a grunt who answered stays locked until he is gone; Reset() would make him clickable again
+        if (state == STATE_LEAVING)
+            return;
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        scheduler.Update(diff);
+
+        if (state == STATE_LEAVING)
+            return;
+
+        if (state == STATE_BRAWL && !me->isInCombat())
+        {
+            // a brawl without combat would never end (UpdateVictim does nothing out of combat)
+            EnterEvadeMode();
+            return;
+        }
+
+        if (state == STATE_IDLE && !me->isInCombat() && !me->IsInEvadeMode() && !me->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler scheduler;
+    std::map<ObjectGuid, uint32> claims;    // player -> getMSTime() of his click
+    ObjectGuid ownerGUID;
+    States state;
+
+    void ScheduleLeave()
+    {
+        scheduler.Schedule(Seconds(2), [this](TaskContext /*context*/)
+        {
+            me->SetWalk(false);
+            me->GetMotionMaster()->MovePoint(POINT_GRUNT_LEAVE, me->GetNearPosition(15.0f, frand(0.0f, float(2 * M_PI))));
+        });
+
+        // whether or not he gets there
+        scheduler.Schedule(Seconds(10), [this](TaskContext /*context*/)
+        {
+            me->DespawnOrUnsummon(100);
+        });
+    }
+};
+
+// Chewing Out 80017 (the AWOL Grunt's spellclick, cast by the player, 2.5 s). Effect 0 is a dummy on units within
+// 10 yd of the caster (TARGET_UNIT_SRC_AREA_ENTRY with no conditions), effect 1 a script effect on the caster; both
+// carry broadcast text 42814 as base points.
+// One yell disciplines one grunt: the one the caster clicked (his latest click), also when that grunt walked on
+// during the cast (20 yd covers 2.5 s of walking from click range). If another player's yell took that grunt first,
+// the nearest free grunt within the spell's 10 yd hears it; if there is none, "Invalid target".
+// Before, 80017 had no script and nothing gave credit 42893: the quest could not be completed.
+class spell_azshara_chewing_out : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_chewing_out);
+
+    void SelectClickedGrunt(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+
+        Player* caster = GetCaster()->ToPlayer();
+        if (!caster)
+            return;
+
+        std::list<Creature*> grunts;
+        caster->GetCreatureListWithEntryInGrid(grunts, NPC_AWOL_GRUNT, 20.0f);
+
+        Creature* clicked = nullptr;
+        int32 clickedAge = 0;
+        Creature* nearestFree = nullptr;
+        for (Creature* grunt : grunts)
+        {
+            if (!grunt->IsAIEnabled)
+                continue;
+
+            npc_azshara_awol_grunt* ai = dynamic_cast<npc_azshara_awol_grunt*>(grunt->AI());
+            if (!ai)
+                continue;
+
+            int32 age = ai->TakeClaim(caster->GetGUID());
+            if (!ai->IsFree())
+                continue;
+
+            if (age >= 0 && (!clicked || age < clickedAge))
+            {
+                clicked = grunt;
+                clickedAge = age;
+            }
+
+            if (caster->GetExactDist(grunt) <= 10.0f && (!nearestFree || caster->GetExactDist(grunt) < caster->GetExactDist(nearestFree)))
+                nearestFree = grunt;
+        }
+
+        if (!clicked)
+            clicked = nearestFree;
+
+        if (clicked)
+            targets.push_back(clicked);
+        else
+            GetSpell()->SendCastResult(caster, GetSpellInfo(), SPELL_FAILED_BAD_TARGETS);
+    }
+
+    // the emote is the player's, once per grunt who answered ("<name> chews out an AWOL grunt.")
+    void HandleGrunt(SpellEffIndex /*effIndex*/)
+    {
+        Player* caster = GetCaster()->ToPlayer();
+        Creature* grunt = GetHitCreature();
+        if (!caster || !grunt || !grunt->IsAIEnabled)
+            return;
+
+        if (npc_azshara_awol_grunt* ai = dynamic_cast<npc_azshara_awol_grunt*>(grunt->AI()))
+            if (ai->ChewedOutBy(caster))
+                caster->Talk(BROADCAST_CHEWS_OUT, CHAT_MSG_EMOTE, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_TEXTEMOTE), grunt);
+    }
+
+    // done in HandleGrunt: the order in which the caster's and the grunt's effects are hit is not fixed
+    void HandleScript(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_chewing_out::SelectClickedGrunt, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_chewing_out::HandleGrunt, EFFECT_0, SPELL_EFFECT_DUMMY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_chewing_out::HandleScript, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+
+// --- S-Da end ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -8486,4 +8894,7 @@ void AddSC_azshara()
     new GenericCreatureScript<azshara_c3e::npc_azshara_twilight_lord_katrana>("npc_azshara_twilight_lord_katrana");
     new GenericCreatureScript<azshara_c3e::npc_azshara_malicion>("npc_azshara_malicion");
     // --- end S-C3e ---
+    // --- S-Da: 26374 Ready the Ground Troops, 26337 Beating the Market, 26361 Smoot's Samophlange ---
+    RegisterCreatureAI(npc_azshara_awol_grunt);
+    RegisterSpellScript(spell_azshara_chewing_out);
 }
