@@ -4142,6 +4142,7 @@ enum SpiritWorld
     NPC_DEAD_PLAYER                 = 37053,
     SPELL_FALL_TO_DEATH_AURA        = 75404,    // dummy aura naming 69812, removed by landing (AuraInterruptFlags 0x02000000) + REMOVE_AURA 68744
     SPELL_DEATH                     = 69812,    // phase mask 4 / phase 171, linked 94606 (pacify, silence, grey screen), summons 37053
+    SPELL_DEATH_2                   = 94606,    // Death? 2: pacify + silence, grey screen 1426, allow only ability
     SPELL_CLONE_ME                  = 45204,    // the target takes the caster's look (mirror image data)
     PHASEMASK_SPIRIT_WORLD          = 4,        // Anara 37040 and the Spirit of Azuregos 36436
 };
@@ -4248,6 +4249,27 @@ class spell_azshara_fall_to_death_aura : public AuraScript
     void Register() override
     {
         AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_fall_to_death_aura::HandleRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Death? 69812: "Return me to life" (Anara's SmartAI removes 69812) brings the player back without the grey screen, so that he
+// can attack, cast, mount and use the foot portal again.
+// Legion: 69812's second effect (SPELL_AURA_LINKED) applies Death? 2 94606, but AuraEffect::HandleAuraLinked removes it with
+// effect mask 9 (SpellAuraEffects.cpp:6673), and Unit::RemoveAura(spellId, caster, reqEffMask, mode) (Unit.cpp:5222) takes
+// only an aura holding both effects 0 and 3; 94606 has effects 0-2, so the link never took it off and it stayed until the
+// player walked out of Bear's Head (its AreaGroup 2103). The script takes it off with 69812, however 69812 goes.
+class spell_azshara_death_spirit_world : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_death_spirit_world);
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(SPELL_DEATH_2);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_death_spirit_world::HandleRemove, EFFECT_1, SPELL_AURA_LINKED, AURA_EFFECT_HANDLE_REAL);
     }
 };
 
@@ -4370,6 +4392,7 @@ static void AddScriptsB3()
     new player_azshara_xylems_asylum_abandon();
     RegisterAuraScript(spell_azshara_fall_to_death_portal);
     RegisterAuraScript(spell_azshara_fall_to_death_aura);
+    RegisterAuraScript(spell_azshara_death_spirit_world);
     new player_azshara_spirit_world();
     RegisterCreatureAI(npc_azshara_dead_player);
 }
