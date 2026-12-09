@@ -1,0 +1,11 @@
+-- Azshara: the Gob Squad Flare stays in the bags when one Eldarath quest is handed in while others are still open.
+--
+-- What the player sees: Extermination 14480, Head of the Snake 14484, Ticker Required 14485, Handling the Goods 14486
+-- and Still Beating Heart 14487 all give the Gob Squad Flare 49629 (StartItem, MaxCount 1). Handing in one of them no
+-- longer takes it; Shore Leave 24449 still takes it at the end (its ItemDrop4 49629, Player::RewardQuest).
+-- Cause: Player::RewardQuest (Player.cpp:19910-19911) calls TakeQuestSourceItem unless the quest has
+-- QUEST_SPECIAL_FLAGS_NOT_REMOVE_SOURCE 0x10 (QuestDef.h:300). Quest::IsMonthly() also reads that bit (QuestDef.h:421);
+-- it is used only for auto-complete quests' menu icons (Player.cpp:18944/18981-18983, GossipDef.cpp:387/513), and the
+-- five are QuestType 2. Abandoning one still takes the flare (QuestHandler.cpp:578/597 take it without the flag check).
+-- Changes quest_template_addon SpecialFlags of 14480, 14484, 14485, 14486, 14487 (all 0 in Legion and on MoP): |= 0x10.
+UPDATE `quest_template_addon` SET `SpecialFlags` = `SpecialFlags` | 16 WHERE `ID` IN (14480, 14484, 14485, 14486, 14487);
