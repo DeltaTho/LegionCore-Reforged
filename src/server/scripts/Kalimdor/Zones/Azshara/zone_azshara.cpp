@@ -62,7 +62,25 @@ enum ShredderKit
 
     EVENT_SHREDDER_BOARD        = 1,
     EVENT_SHREDDER_UNBOARDED    = 2,
+    EVENT_SHREDDER_QUEST_POLL   = 3,
+
+    QUEST_RUNAWAY_SHREDDER      = 14129,
+    QUEST_THE_CAPTAINS_LOGS     = 14134,
+    QUEST_UP_A_TREE             = 14135,
+    QUEST_DEFEND_THE_GATES      = 14146,
+    QUEST_ARBORCIDE             = 14155,
+
+    TEXT_SHREDDER_BLADES        = 0,     // "Shredder Blades Activated." (35398), on taking Up a Tree
+    TEXT_SHREDDER_GRENADES      = 1,     // "Grenade Launcher Armed." (35416), on taking Defend the Gates!
+    TEXT_SHREDDER_RESERVES      = 2,     // "Emergency Power Reserves Online." (35443), on taking Arborcide
+
+    SHREDDER_QUEST_POLL_MS      = 500,
 };
+
+// The quests the Reprogrammed Shredder's buttons follow (conditions of source type 21 on 35129), and the line each says when
+// it is taken in the seat (-1: none)
+static uint32 const ShredderQuests[5] = { QUEST_RUNAWAY_SHREDDER, QUEST_THE_CAPTAINS_LOGS, QUEST_UP_A_TREE, QUEST_DEFEND_THE_GATES, QUEST_ARBORCIDE };
+static int8 const ShredderQuestTexts[5] = { -1, -1, TEXT_SHREDDER_BLADES, TEXT_SHREDDER_GRENADES, TEXT_SHREDDER_RESERVES };
 
 // A beaten Runaway Shredder or a Backup Shredder at the gate: what Reprogramming may take.
 static bool IsReprogrammable(Unit const* unit)
@@ -251,6 +269,8 @@ struct npc_azshara_reprogrammed_shredder : public VehicleAI
         {
             _seated = true;
             player->KilledMonsterCredit(NPC_RUNAWAY_SHREDDER);
+            ReadQuests(player, _questStatus);
+            _events.ScheduleEvent(EVENT_SHREDDER_QUEST_POLL, SHREDDER_QUEST_POLL_MS);
             return;
         }
 
@@ -288,6 +308,12 @@ struct npc_azshara_reprogrammed_shredder : public VehicleAI
                     if (!_seated && !me->GetVehicleKit()->GetPassenger(0))
                         me->DespawnOrUnsummon();
                     break;
+                case EVENT_SHREDDER_QUEST_POLL:
+                    if (!_seated)
+                        break;
+                    PollQuests();
+                    _events.ScheduleEvent(EVENT_SHREDDER_QUEST_POLL, SHREDDER_QUEST_POLL_MS);
+                    break;
                 default:
                     break;
             }
@@ -295,8 +321,60 @@ struct npc_azshara_reprogrammed_shredder : public VehicleAI
     }
 
 private:
+    static void ReadQuests(Player* player, QuestStatus (&status)[5])
+    {
+        for (uint8 i = 0; i < 5; ++i)
+            status[i] = player->GetQuestStatus(ShredderQuests[i]);
+    }
+
+    // The bar is built from the source-21 conditions only when it is sent, which the core does on boarding: a pilot who
+    // took Up a Tree in the seat had no Buzzsaw until he got out and reprogrammed another shredder, and the chain is played
+    // seated (each quest handed in from the log or at Grabbit, the next taken from the popup). Legion calls no script hook
+    // on a quest reward, so the shredder looks at its pilot's five quests twice a second instead: any change (taken, done,
+    // handed in, abandoned) sends the bar again; taking 14135 / 14146 / 14155 says what came online; handing in Arborcide
+    // ends the ride (Wowhead 14155 2011-11-18 [+3]).
+    void PollQuests()
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _pilotGUID);
+        if (!player || player->GetVehicleBase() != me)
+            return;
+
+        QuestStatus now[5];
+        ReadQuests(player, now);
+
+        bool changed = false;
+        int8 text = -1;
+        for (uint8 i = 0; i < 5; ++i)
+        {
+            if (now[i] == _questStatus[i])
+                continue;
+
+            changed = true;
+            bool const taken = (now[i] == QUEST_STATUS_INCOMPLETE || now[i] == QUEST_STATUS_COMPLETE)
+                && _questStatus[i] != QUEST_STATUS_INCOMPLETE && _questStatus[i] != QUEST_STATUS_COMPLETE;
+            if (taken && ShredderQuestTexts[i] >= 0)
+                text = ShredderQuestTexts[i];
+            _questStatus[i] = now[i];
+        }
+
+        if (!changed)
+            return;
+
+        if (now[4] == QUEST_STATUS_REWARDED)
+        {
+            // PassengerBoarded removes the emptied shredder
+            player->ExitVehicle();
+            return;
+        }
+
+        player->VehicleSpellInitialize();
+        if (text >= 0)
+            Talk(uint8(text), player->GetGUID());
+    }
+
     EventMap _events;
     ObjectGuid _pilotGUID;
+    QuestStatus _questStatus[5] = { };
     bool _seated = false;
 };
 
