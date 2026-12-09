@@ -2317,7 +2317,7 @@ enum XylemTrialsClimb
     SPAWN_ARCANE_CREDIT_BUNNY_SUMMIT    = 147002509,
     ENERGIZED_STACKS_NEEDED             = 6,
     ENERGY_PAD_ARMING_MIN               = 800,
-    ENERGY_PAD_ARMING_MAX               = 1600,
+    ENERGY_PAD_ARMING_MAX               = 2600,     // Legion's trap catches 1.0-2.3 s apart (see spell_azshara_energy_jump)
     ARCANE_DETONATION_LIFETIME          = 4500,
     TEXT_SUMMIT_CONGRATULATION          = 0
 };
@@ -2363,6 +2363,10 @@ static EnergyPadLanding const energyPadLandings[] =
 // for the players standing on it, and its next catch, a second later, throws those it had armed. Everybody within the pad's
 // 3 yd is taken at each catch, not only the nearest player the trap picked, so that several climbers on one pad are armed
 // and thrown together. The trap's own one second arming (startDelay) is applied by the core to owned traps only
+// Legion: the trap's cooldown is counted in whole seconds (GameObject.cpp:583/670, GameTime): with cooldown 1 the pad
+// catches again when the clock reaches the second after next, 1.0-2.0 s after the arming catch, every later catch about
+// 2 s apart, plus the 200 ms object update step (GameObject.cpp:434-436). The window takes all of these (0.8-2.6 s), so a
+// climber who stops on a pad is thrown at its next catch.
 class spell_azshara_energy_jump : public SpellScript
 {
     PrepareSpellScript(spell_azshara_energy_jump);
