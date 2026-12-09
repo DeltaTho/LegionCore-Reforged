@@ -6988,7 +6988,7 @@ void ScheduleGravityRestore(Player* player)
     for (uint32 delay : { 100, 1500 })
         player->AddDelayedEvent(delay, [player]()
         {
-            RestoreGravity(player);
+            azshara_c3e::RestoreGravity(player);
         });
 }
 
@@ -7772,7 +7772,7 @@ public:
             if (!player->IsInWorld() || !IsStranded(player))
                 return;
 
-            HoldInAir(player);
+            azshara_c3e::HoldInAir(player);
             player->AddDelayedEvent(3000, [player]() -> void
             {
                 if (!player->IsInWorld())
@@ -7784,7 +7784,7 @@ public:
                     player->NearTeleportTo(TowerFootPos.GetPositionX(), TowerFootPos.GetPositionY(), TowerFootPos.GetPositionZ(), player->GetOrientation());
                 }
 
-                ScheduleGravityRestore(player);
+                azshara_c3e::ScheduleGravityRestore(player);
             });
         });
     }
