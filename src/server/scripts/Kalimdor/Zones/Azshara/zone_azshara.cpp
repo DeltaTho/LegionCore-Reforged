@@ -1567,6 +1567,221 @@ class spell_azshara_forcecast_arcane_assistant : public SpellScript
 };
 // --- end S-A4 ---
 
+// --- S-B1: 14295 Sisters of the Sea, 14323 Absorbent, 14324 Full of Hot Water, 14345 Wash Out ---
+// Research: internal notes B1-sea-shrine-ergll-and-xylem-intro.md (event briefs E1-E4) and
+// internal notes S-B1.md (state walks, what is sourced and what is ours). Ported from MoP 5.4.8's
+// zone_azshara_b1.cpp, adapted to this core.
+
+
+enum AzsharaSeaSisters
+{
+    NPC_LADY_SILISTHRA          = 35880,    // elite, spawned
+    NPC_LADY_VESTHRA            = 35881,
+    NPC_LADY_SILISTHRA_WEAK     = 35884,    // her normal twin, never spawned
+    NPC_LADY_VESTHRA_WEAK       = 35883,
+    NPC_SILISTHRA_POWER_STONE   = 35892,
+    NPC_VESTHRA_POWER_STONE     = 35968,
+
+    SPELL_FORCE_SHIELD_BLUE     = 46933,    // Cosmetic - Arcane Force Shield, Silisthra
+    SPELL_FORCE_SHIELD_GREEN    = 68268,    // Vesthra
+
+    SAY_SISTER_STONE_DISABLED   = 1,        // creature_text group 1 (group 0 is read by her 15 % flee row)
+
+    DATA_POWER_STONE            = 0,        // "data set 0 1": to her from the clicked stone, to the stone to channel again
+    SISTER_STONE_RANGE          = 30,
+    SISTER_WHOLE_AGAIN_MS       = 2 * MINUTE * IN_MILLISECONDS,
+    SISTER_FIRST_SIGNAL_MS      = 1500,
+    SISTER_SIGNAL_RETRY_MS      = 5000,
+};
+
+// 35880 - Lady Silisthra, 35881 - Lady Vesthra, and their twins 35884 / 35883 (14295 Sisters of the Sea)
+// What the player sees: a sister is an elite under a force shield while her power stone channels Empowered into her. He
+// clicks the stone (only with Sisters of the Sea in progress): the stone stops channelling, her shield drops, she emotes
+// ("emits a piercing scream" / "hisses with horror and rage") and her frame loses the elite dragon: she is her normal
+// twin now, with the same share of health and mana as before the click and the same look. A sister he was already
+// fighting keeps fighting. Killing either form counts for the quest (the twin's KillCredit1). Left alone she is whole
+// again (elite, stone channelling, shield up) once she is home after an evade or after two minutes out of combat; a
+// stone clicked while she runs home takes effect when she arrives.
+// Sourced: the stones "de-elite" them (Wowhead 2010-11-29, 2010-12-21; quest text); the twins 35884 / 35883 exist in
+// the client data (Classification 0); broadcast texts 36101 / 36098. Ours: that the change is an entry change at the
+// click, that health, mana and display are kept across it, the 1.5 s before the first signal and when she is whole again.
+// Why a script: only an entry change de-elites a unit frame, and Creature::UpdateEntry refills health and mana, zeroes
+// the player-damage tally (SelectLevel) and rewrites the unit and dynamic flags (in combat, the tap, a running stun).
+// Her smart_scripts rows (UWOW's combat rows) keep running: this AI is a SmartAI and survives the entry change.
+// Creature::Respawn puts the original entry back by itself. Legion fires SMART_EVENT_RESPAWN at grid load, when the
+// stone may not be there yet, so the first signal to the stone comes from a timer.
+struct npc_azshara_sea_sister : public SmartAI
+{
+    npc_azshara_sea_sister(Creature* creature) : SmartAI(creature), _rowsMissing(creature->GetEntry() != creature->GetOriginalEntry()) { }
+
+    bool IsSilisthra() const { return me->GetOriginalEntry() == NPC_LADY_SILISTHRA; }
+    bool IsWeakened() const { return me->GetEntry() != me->GetOriginalEntry(); }
+
+    void SetData(uint32 id, uint32 value) override
+    {
+        SmartAI::SetData(id, value);
+
+        if (id != DATA_POWER_STONE || value != 1 || !me->IsAlive() || IsWeakened())
+            return;
+
+        // Running home: JustReachedHome would undo it on arrival. Remembered instead.
+        if (me->IsInEvadeMode())
+        {
+            _weakenAtHome = true;
+            return;
+        }
+
+        Weaken();
+    }
+
+    void JustReachedHome() override
+    {
+        SmartAI::JustReachedHome();
+
+        if (_weakenAtHome)
+        {
+            _weakenAtHome = false;
+            Weaken();
+            return;
+        }
+
+        // The evade removed her auras (CreatureAI::_EnterEvadeMode), which ended the stone's channel and her shield
+        MakeWhole();
+    }
+
+    void JustDied(Unit* killer) override
+    {
+        SmartAI::JustDied(killer);
+        _weakenAtHome = false;
+        _aloneTimer = 0;
+        _signalTimer = 0;
+    }
+
+    // Called at load (InitializeAI) and at respawn (Creature::Respawn, JustRespawned), after the original entry is back
+    void Reset() override
+    {
+        LoadMissingRows();
+        SmartAI::Reset();
+        _signalTimer = SISTER_FIRST_SIGNAL_MS;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        SmartAI::UpdateAI(diff);
+
+        if (!me->IsAlive())
+            return;
+
+        if (_signalTimer)
+        {
+            if (me->isInCombat() || me->IsInEvadeMode())
+                _signalTimer = 0;                           // JustReachedHome makes her whole
+            else if (_signalTimer <= diff)
+            {
+                _signalTimer = 0;
+                MakeWhole();
+            }
+            else
+                _signalTimer -= diff;
+        }
+
+        if (!IsWeakened() || me->isInCombat() || me->IsInEvadeMode())
+        {
+            _aloneTimer = 0;
+            return;
+        }
+
+        _aloneTimer += diff;
+        if (_aloneTimer >= SISTER_WHOLE_AGAIN_MS)
+            MakeWhole();
+    }
+
+private:
+    void Weaken()
+    {
+        _aloneTimer = 0;
+        _signalTimer = 0;
+        me->RemoveAurasDueToSpell(IsSilisthra() ? SPELL_FORCE_SHIELD_BLUE : SPELL_FORCE_SHIELD_GREEN);
+        Talk(SAY_SISTER_STONE_DISABLED);                    // before the change: the text is looked up by her entry
+        ChangeEntry(IsSilisthra() ? NPC_LADY_SILISTHRA_WEAK : NPC_LADY_VESTHRA_WEAK);
+    }
+
+    // Elite again, her stone channels into her again (so it can be clicked again) and her shield is up
+    void MakeWhole()
+    {
+        _aloneTimer = 0;
+        ChangeEntry(me->GetOriginalEntry());
+
+        Creature* stone = me->FindNearestCreature(IsSilisthra() ? NPC_SILISTHRA_POWER_STONE : NPC_VESTHRA_POWER_STONE, float(SISTER_STONE_RANGE));
+        if (stone && stone->IsAIEnabled)
+            stone->AI()->SetData(DATA_POWER_STONE, 1);
+        else
+            _signalTimer = SISTER_SIGNAL_RETRY_MS;          // the stone's grid cell is not there yet
+
+        uint32 const shield = IsSilisthra() ? SPELL_FORCE_SHIELD_BLUE : SPELL_FORCE_SHIELD_GREEN;
+        if (!me->HasAura(shield))
+            me->CastSpell(me, shield, true);
+    }
+
+    void ChangeEntry(uint32 entry)
+    {
+        if (me->GetEntry() == entry || !me->IsAlive())
+            return;
+
+        float const healthPct = me->GetHealthPct();
+        Powers const power = me->GetPowerType();
+        float const powerPct = me->GetPowerPct(power);
+        uint32 const display = me->GetDisplayId();
+        uint32 const damageDone = me->m_PlayerDamageReq;
+        uint32 const unitFlags = me->GetUInt32Value(UNIT_FIELD_FLAGS);
+        uint32 const unitFlags2 = me->GetUInt32Value(UNIT_FIELD_FLAGS_2);
+        uint32 const dynamicFlags = me->GetUInt32Value(OBJECT_FIELD_DYNAMIC_FLAGS);
+
+        if (!me->UpdateEntry(entry))
+        {
+            TC_LOG_ERROR("scripts", "npc_azshara_sea_sister: creature_template %u is missing, spawn " UI64FMTD " keeps entry %u", entry, me->GetDBTableGUIDLow(), me->GetEntry());
+            return;
+        }
+
+        // The twins are the same siren model in another skin (displays 4979 / 11263 against 11261)
+        me->SetDisplayId(display);
+
+        // A wounded sister stays as wounded as she was: the click must not heal her
+        me->SetHealth(std::max<uint64>(1, uint64(float(me->GetMaxHealth()) * healthPct / 100.0f)));
+        if (me->GetPowerType() == power)
+            me->SetPower(power, int32(float(me->GetMaxPower(power)) * powerPct / 100.0f));
+
+        // This core counts player damage upwards and rewards a kill when it is above 0 (Creature.h,
+        // IsDamageEnoughForLootingAndReward); SelectLevel has just zeroed it. What players did stays theirs.
+        me->m_PlayerDamageReq = damageDone;
+
+        // Both entries have the same template flags (unit_flags 32768, unit_flags2 2048, dynamicflags 0), so her flags
+        // as they stood are right for the new entry and keep what UpdateEntry wiped: in combat, the tap, a running stun
+        me->SetUInt32Value(UNIT_FIELD_FLAGS, unitFlags);
+        me->SetUInt32Value(UNIT_FIELD_FLAGS_2, unitFlags2);
+        me->SetUInt32Value(OBJECT_FIELD_DYNAMIC_FLAGS, dynamicFlags);
+
+        LoadMissingRows();
+    }
+
+    // This AI was created while she was the twin: no smart_scripts rows were found under the twin's entry
+    void LoadMissingRows()
+    {
+        if (!_rowsMissing || IsWeakened())
+            return;
+
+        _rowsMissing = false;
+        GetScript()->OnInitialize(me);
+    }
+
+    uint32 _aloneTimer = 0;
+    uint32 _signalTimer = 0;
+    bool _weakenAtHome = false;
+    bool _rowsMissing;
+};
+
+// --- end S-B1 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1598,4 +1813,7 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_arcane_assistant);
     RegisterSpellScript(spell_azshara_forcecast_arcane_assistant);
     // --- end S-A4 ---
+    // --- S-B1: 14295 Sisters of the Sea, 14323 Absorbent, 14324 Full of Hot Water, 14345 Wash Out ---
+    RegisterCreatureAI(npc_azshara_sea_sister);
+    // --- end S-B1 ---
 }
