@@ -1170,6 +1170,222 @@ private:
     bool _firing = false;
 };
 
+// 69202 - Cryomatic 16 Freeze Lens (the 10 s freeze on a Sable Drake, Ice Cold 14261; its base points name Frost
+// Explosion 69252)
+// What the player sees: the drake he froze is held in ice (the aura's visual), stunned, and drops out of the sky; when the
+// freeze runs out it shatters (Frost Explosion's visual) and dies by his hand: loot, experience and the quest kill. If no
+// player who froze it is left on the map it thaws and flies on. A drake killed by hand while frozen just dies.
+// Sourced: the 7.3.5 spells (69230's channel triggers this aura, whose base points name 69252) and their visuals. Ours
+// (MoP's): the fall, the shatter at expiry, the freezer list. Legion's rows (UWOW's) stunned the drake in the
+// air the moment the beam began, killed it 7 s later and gave the last invoker a bare credit, without loot or experience.
+// A frozen drake does not evade: the Cryomatic reaches 80 yd and the leash (Creature::canCreatureAttack) is 60 yd from
+// where the drake was, and nothing in a freeze is damage that suspends it; its SmartAI's evade is off while the aura
+// lasts. The stun is the script's own (the aura is a dummy), so another stun running out on the drake would set it free:
+// the aura's update puts it back. The aura does not stack across casters, so a drake is frozen once; a second player
+// who finishes his beam on a frozen drake joins its freezers (SetGuid, from spell_azshara_cryomatic_freeze_lens). At the
+// shatter the first freezer on the map deals the kill; every freezer whose objective the core's kill reward did not
+// raise (another group, out of reward range, or a passer-by had tapped the drake) gets the objective credit a moment
+// later, once the reward (50 ms after the death, KillRewarder) has had its turn.
+class spell_azshara_cryomatic_frozen : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_cryomatic_frozen);
+
+    void SetGuid(uint32 /*type*/, ObjectGuid const& guid) override
+    {
+        AddFreezer(guid);
+    }
+
+    void AddFreezer(ObjectGuid guid)
+    {
+        if (!guid.IsEmpty() && std::find(_freezers.begin(), _freezers.end(), guid) == _freezers.end())
+            _freezers.push_back(guid);
+    }
+
+    void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Creature* drake = GetTarget()->ToCreature();
+        if (!drake)
+            return;
+
+        AddFreezer(GetCasterGUID());
+
+        if (Unit* caster = GetCaster())
+        {
+            if (!drake->hasLootRecipient())
+            {
+                drake->SetLootRecipient(caster);
+                _tapped = true;
+            }
+        }
+
+        HoldEvade(drake, true);
+        drake->SetControlled(true, UNIT_STATE_STUNNED);
+        // as a flying creature's death does (Creature::setDeathState): gravity on, then the fall
+        drake->SetHover(false);
+        drake->SetCanFly(false);
+        drake->SetDisableGravity(false);
+        drake->GetMotionMaster()->MoveFall();
+    }
+
+    void OnUpdate(uint32 /*diff*/)
+    {
+        Unit* drake = GetUnitOwner();
+        if (drake && drake->IsAlive() && !drake->HasUnitState(UNIT_STATE_STUNNED))
+            drake->SetControlled(true, UNIT_STATE_STUNNED);
+    }
+
+    void AfterRemove(AuraEffect const* aurEff, AuraEffectHandleModes /*mode*/)
+    {
+        Creature* drake = GetTarget()->ToCreature();
+        if (!drake)
+            return;
+
+        HoldEvade(drake, false);
+        drake->SetControlled(false, UNIT_STATE_STUNNED);
+
+        if (!drake->IsAlive())
+            return;
+
+        // a dispel or the like: the drake fights on, or evades by itself now that it may again
+        if (GetTargetApplication()->GetRemoveMode() != AURA_REMOVE_BY_EXPIRE)
+        {
+            ReleaseTap(drake);
+            return;
+        }
+
+        Quest const* quest = sQuestDataStore->GetQuestTemplate(QUEST_ICE_COLD);
+        std::vector<std::pair<Player*, int32>> freezers;
+        for (ObjectGuid const& guid : _freezers)
+            if (Player* player = ObjectAccessor::GetPlayer(*drake, guid))
+                freezers.emplace_back(player, quest ? player->GetQuestObjectiveData(quest, 0) : 0);
+
+        if (freezers.empty())
+        {
+            // nobody left to shatter it for: it thaws and returns to where it flew or sat (still in combat: its AI finds
+            // nobody to fight on its next update and evades, which it may again)
+            ReleaseTap(drake);
+            if (!drake->getVictim() && !drake->isInCombat())
+                drake->GetMotionMaster()->MoveTargetedHome();
+            return;
+        }
+
+        ObjectGuid const drakeGUID = drake->GetGUID();
+        drake->CastSpell(drake, SPELL_FROST_EXPLOSION, true, nullptr, aurEff, freezers.front().first->GetGUID());
+
+        if (drake->IsAlive() || !quest)
+            return;
+
+        for (auto const& freezer : freezers)
+        {
+            Player* player = freezer.first;
+            int32 const before = freezer.second;
+            // the event lives in the player's own list and dies with him
+            player->AddDelayedEvent(FREEZER_CREDIT_DELAY, [player, quest, before, drakeGUID]() -> void
+            {
+                if (player->GetQuestStatus(QUEST_ICE_COLD) == QUEST_STATUS_INCOMPLETE && player->GetQuestObjectiveData(quest, 0) == before)
+                    player->KilledMonsterCredit(NPC_SABLE_DRAKE, drakeGUID);
+            });
+        }
+    }
+
+    static void HoldEvade(Creature* drake, bool hold)
+    {
+        if (SmartAI* ai = dynamic_cast<SmartAI*>(drake->AI()))
+            ai->SetEvadeDisabled(hold);
+    }
+
+    void ReleaseTap(Creature* drake)
+    {
+        if (_tapped && !drake->isInCombat())
+            drake->SetLootRecipient(nullptr);
+        _tapped = false;
+    }
+
+    void Register() override
+    {
+        OnEffectApply += AuraEffectApplyFn(spell_azshara_cryomatic_frozen::OnApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        OnAuraUpdate += AuraUpdateFn(spell_azshara_cryomatic_frozen::OnUpdate);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_cryomatic_frozen::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+
+    std::vector<ObjectGuid> _freezers;
+    bool _tapped = false;
+};
+
+// 69230 - Cryomatic 16 Freeze Lens (Ice Cold 14261; the 3 s channel of item 49596, the aura on the drake)
+// Its periodic effect triggers 69202 on the channel target, cast by the player; the tick comes at the end of the channel,
+// when Spell::SendChannelUpdate(0) may already have cleared his channel object, so the trigger can find no target. The
+// freeze is applied directly instead, at the tick and, failing that, at the aura's expiry (a completed channel ends in an
+// expiry; an interrupted one removes it by cancel and freezes nothing). A frozen drake is not frozen again (that would
+// replace the first player's freeze and restart its 10 s): the player joins its freezers.
+class spell_azshara_cryomatic_freeze_lens : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_cryomatic_freeze_lens);
+
+    void Freeze()
+    {
+        Unit* caster = GetCaster();
+        Unit* drake = GetTarget();
+        if (!caster || !drake || !caster->IsAlive() || !drake->IsAlive() || !caster->IsInMap(drake))
+            return;
+
+        if (Aura* frozen = drake->GetAura(SPELL_CRYOMATIC_FROZEN))
+        {
+            frozen->SetScriptGuid(0, caster->GetGUID());
+            return;
+        }
+
+        caster->AddAura(SPELL_CRYOMATIC_FROZEN, drake);
+    }
+
+    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+        Freeze();
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
+            Freeze();
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_azshara_cryomatic_freeze_lens::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_cryomatic_freeze_lens::AfterRemove, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 69252 - Frost Explosion (cast by the frozen drake on itself; original caster = a player who froze it)
+// The drake shatters and dies by the player's hand: dealt as his damage, so the kill rewards him (a creature no player
+// has damaged gives no loot or reward, Creature::IsDamageEnoughForLootingAndReward), not by a bare Unit::Kill. The blow
+// is sized on the player's scale of the drake's health (Unit::DealDamage divides it by the level-scaling ratio); a
+// drake still standing after it is killed outright, the player's damage being on record by then.
+class spell_azshara_cryomatic_frost_explosion : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_cryomatic_frost_explosion);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Creature* drake = GetHitUnit() ? GetHitUnit()->ToCreature() : nullptr;
+        Unit* originalCaster = GetOriginalCaster();
+        Player* player = originalCaster ? originalCaster->ToPlayer() : nullptr;
+        if (!drake || !player || !drake->IsAlive() || drake->GetEntry() != NPC_SABLE_DRAKE)
+            return;
+
+        double const blow = double(drake->GetHealth()) * drake->GetHealthMultiplierForTarget(player) + 1.0;
+        player->DealDamage(drake, blow >= double(std::numeric_limits<uint32>::max()) ? std::numeric_limits<uint32>::max() : uint32(blow), nullptr, DIRECT_DAMAGE, SPELL_SCHOOL_MASK_FROST, GetSpellInfo(), false);
+        if (drake->IsAlive())
+            player->Kill(drake, false, GetSpellInfo());
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_cryomatic_frost_explosion::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1194,4 +1410,7 @@ void AddSC_azshara()
     RegisterSpellScript(spell_azshara_survey_complete);
     RegisterCreatureAI(npc_azshara_kalytha_vision_fighter);
     RegisterCreatureAI(npc_azshara_mortar_barrage);
+    RegisterAuraScript(spell_azshara_cryomatic_frozen);
+    RegisterAuraScript(spell_azshara_cryomatic_freeze_lens);
+    RegisterSpellScript(spell_azshara_cryomatic_frost_explosion);
 }
