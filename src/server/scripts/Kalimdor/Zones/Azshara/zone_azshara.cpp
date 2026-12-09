@@ -958,6 +958,28 @@ public:
     }
 };
 
+enum AzsharaKalecCrossing
+{
+    QUEST_FRIENDS_COME_IN_ALL_COLORS    = 14130,
+    SPELL_KALEC_WATER_WALKING           = 93395, // cast by Kalec 35867 on the player who accepts the quest (SmartAI)
+};
+
+// Quest 14130 Friends Come In All Colors: Kalec's five minutes of Water Walking belong to the errand. Abandoning the quest
+// ends them (ours, as on MoP; retaking it gives them again, Wowhead 2010-11-23 reply). Legion calls OnQuestAbandon only
+// from the abandon handler, while the quest is still in the log, never at the hand-in: the buff stays for the way back
+// without MoP's delayed status check. It touches only the player, so the world thread the handler runs on is fine.
+class player_azshara_kalec_crossing : public PlayerScript
+{
+public:
+    player_azshara_kalec_crossing() : PlayerScript("player_azshara_kalec_crossing") { }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (quest && quest->GetQuestId() == QUEST_FRIENDS_COME_IN_ALL_COLORS)
+            player->RemoveAurasDueToSpell(SPELL_KALEC_WATER_WALKING);
+    }
+};
+
 // --- end S-A2 ---
 
 void AddSC_azshara()
@@ -977,5 +999,6 @@ void AddSC_azshara()
     RegisterSpellScript(spell_azshara_lugging_shapeshift_check);
     RegisterSpellScript(spell_azshara_refleshification);
     new player_azshara_stone_cold();
+    new player_azshara_kalec_crossing();
     // --- end S-A2 ---
 }
