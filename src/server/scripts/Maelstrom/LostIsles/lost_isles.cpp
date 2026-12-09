@@ -4206,13 +4206,19 @@ private:
 // uniforms. Thrall's blows never take him below 10 %, so the uniformed player finishes him. The finishing blow does not
 // kill: he surrenders (Uncle / beaten / your goblin / Thrall grunts / Thrall: remain Trade Prince / representative /
 // new home / Long live; the order of Wowpedia, TDB 12.1 and UWOW's own chain), the credit goes to the finisher, his group within 80 yd and every uniformed player within 80 yd,
-// and both leave, back 5 s later. A player who loses his suit or steps away puts the fight on hold: Gallywix keeps his
+// and both leave, back after 120 s. A player who loses his suit or steps away puts the fight on hold: Gallywix keeps his
 // wounds, uses no abilities and Thrall's blows do nothing, until a uniform comes back; after 2 min on hold, or with no
 // player on 25251 alive within 250 yd, the encounter resets (full health).
 // Sourced: quest text and Wowpedia (Thrall "locked in combat" with Gallywix, the uniform fight, "they both disappear"),
 // TDB 12.1 texts per ability and the surrender lines (SQL), the five spells (7.3.5 DB2). Ours (MoP lovolc_npc_prince):
-// the 40 yd start, the 10 % / 90 % NPC damage floors, Thrall's 80 % floor, the 5 s ability timer, the 80 yd credit, the
-// hold with its 2 min / 250 yd, the surrender timing and the 5 s respawn.
+// the 40 yd start, the 10 % / 90 % NPC damage floors, Thrall's 80 % floor, the 5 s minimum ability timer, the 80 yd credit, the
+// hold with its 2 min / 250 yd and the 1 s pause between voices.
+// Lines never talk over each other (B1, 2026-12-09): each yell waits until the voice of the one before is over, by the
+// length of its 7.3.5 sound file (wow.zamimg.com sound-ids, VO_QE_LI_Gallywix_LIEvent01-17, VO_QE_DT_Thrall_LIEvent08-10;
+// longest variant of a group). The next ability waits for its line to end plus 1 s, the first one for the arrival yell
+// (9.4 s); the surrender chain keeps its order with 1 s between voices. A player whose Gallywix credit is in his log is no
+// opponent any more (B2): he can stand at the docks in his uniform without starting the fight again, and Gallywix and
+// Thrall come back after their spawntimesecs (120 s, as TDB 12.1's two 39582 spawns) rather than 5 s.
 // Legion specifics: Creature::Respawn skips UpdateEntry for an unchanged entry and CreatureAI::EnterEvadeMode does not heal,
 // so Reset gives the template faction back and heals (Reset runs on evade, respawn and AI init only); Thrall is passive
 // (SQL) and fights only because this script gives him Gallywix; the rider sits in seat 7638 (PASSENGER_NOT_SELECTABLE,
@@ -4245,6 +4251,15 @@ enum LostIslesFinalConfrontation
     TEXT_THRALL_REPRESENTATIVE              = 1,
     TEXT_THRALL_NEW_HOME                    = 2,
     TEXT_THRALL_GRUNTS                      = 3,
+
+    // Voice length of the longest line in each ability group (ms), and the pause after a voice before the next one.
+    VOICE_GALLYWIX_ARRIVAL_MS               = 9400, // 19567
+    VOICE_GALLYWIX_REVENUE_STREAM_MS        = 4100, // 19577 (19578 3.1 s, 19579 2.3 s)
+    VOICE_GALLYWIX_TOXIC_ASSETS_MS          = 5600, // 19569 (19568 4.3 s, 19570 4.3 s)
+    VOICE_GALLYWIX_DOWNSIZING_MS            = 4900, // 19573 (19571 3.9 s, 39557 silent)
+    VOICE_GALLYWIX_YOURE_FIRED_MS           = 4300, // 19575 (19574 3.1 s, 39564 silent)
+    VOICE_GAP_MS                            = 1000,
+    GALLYWIX_ABILITY_MS                     = 5000,
 };
 
 struct npc_lost_isles_gallywix_final : public ScriptedAI
@@ -4258,7 +4273,7 @@ struct npc_lost_isles_gallywix_final : public ScriptedAI
         _ended = false;
         _holding = false;
         _holdTime = 0;
-        _spellTimer = 5000;
+        _spellTimer = GALLYWIX_ABILITY_MS;
 
         me->setFaction(me->GetCreatureTemplate()->faction);
         if (me->IsAlive())
@@ -4287,6 +4302,7 @@ struct npc_lost_isles_gallywix_final : public ScriptedAI
         }
 
         _started = true;
+        _spellTimer = VOICE_GALLYWIX_ARRIVAL_MS + VOICE_GAP_MS;
         if (Unit* rider = uniform->GetVehicleKit()->GetPassenger(0))
             Talk(TEXT_GALLYWIX_ARRIVAL, rider->GetGUID());
 
@@ -4431,6 +4447,8 @@ struct npc_lost_isles_gallywix_final : public ScriptedAI
 
         if (_spellTimer <= diff)
         {
+            // The next ability waits until this one's line has been spoken (B1).
+            uint32 voice = 0;
             if (Unit* victim = me->getVictim())
             {
                 switch (urand(0, 4))
@@ -4438,25 +4456,29 @@ struct npc_lost_isles_gallywix_final : public ScriptedAI
                     case 0:
                         me->CastSpell(victim, SPELL_GALLYWIX_REVENUE_STREAM, true);
                         Talk(TEXT_GALLYWIX_REVENUE_STREAM);
+                        voice = VOICE_GALLYWIX_REVENUE_STREAM_MS;
                         break;
                     case 1:
                         me->CastSpell(victim, SPELL_GALLYWIX_UNLOAD_TOXIC_ASSETS, true);
                         Talk(TEXT_GALLYWIX_TOXIC_ASSETS);
+                        voice = VOICE_GALLYWIX_TOXIC_ASSETS_MS;
                         break;
                     case 2:
                         me->CastSpell(victim, SPELL_GALLYWIX_DOWNSIZING, true);
                         Talk(TEXT_GALLYWIX_DOWNSIZING);
+                        voice = VOICE_GALLYWIX_DOWNSIZING_MS;
                         break;
                     case 3:
                         me->CastSpell(victim, SPELL_GALLYWIX_YOURE_FIRED, true);
                         Talk(TEXT_GALLYWIX_YOURE_FIRED);
+                        voice = VOICE_GALLYWIX_YOURE_FIRED_MS;
                         break;
                     default:
                         me->CastSpell(victim, SPELL_GALLYWIX_CALL_A_MEETING, true);
                         break;
                 }
             }
-            _spellTimer = 5000;
+            _spellTimer = std::max<uint32>(GALLYWIX_ABILITY_MS, voice + VOICE_GAP_MS);
         }
         else
             _spellTimer -= diff;
@@ -4480,7 +4502,18 @@ private:
         if (!rider || rider->GetTypeId() != TYPEID_PLAYER)
             return nullptr;
 
+        // A rider who has his Gallywix credit (or no Final Confrontation in the log) is no opponent: he does not start or
+        // resume the fight, is not targeted and gets no threat (B2: a finished player at the docks restarted it).
+        if (!NeedsGallywixCredit(rider->ToPlayer()))
+            return nullptr;
+
         return base->ToCreature();
+    }
+
+    static bool NeedsGallywixCredit(Player* player)
+    {
+        return player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE &&
+            player->GetQuestObjectiveData(QUEST_FINAL_CONFRONTATION, NPC_LI_GALLYWIX_CREDIT) < 1;
     }
 
     void AttackThrall()
@@ -4516,20 +4549,24 @@ private:
                 if (player != killer && player->IsAlive() && me->IsWithinDistInMap(player, 80.0f) && RiddenUniform(player))
                     player->KilledMonsterCredit(NPC_LI_GALLYWIX_CREDIT);
 
-        _scheduler.Schedule(Seconds(2), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_UNCLE); });
-        _scheduler.Schedule(Seconds(7), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_BEATEN); });
-        _scheduler.Schedule(Seconds(12), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_YOUR_GOBLIN); });
-        _scheduler.Schedule(Seconds(15), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_GRUNTS); });
-        _scheduler.Schedule(Seconds(19), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REMAIN_TRADE_PRINCE); });
-        _scheduler.Schedule(Seconds(26), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REPRESENTATIVE); });
-        _scheduler.Schedule(Seconds(33), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_NEW_HOME); });
-        _scheduler.Schedule(Seconds(40), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_LONG_LIVE); });
-        _scheduler.Schedule(Seconds(46), [this](TaskContext /*context*/)
+        // Each voice ends before the next starts (B1; voice lengths in brackets): Uncle 2.0 s (3.9), beaten 7.0 s (8.6),
+        // your goblin 16.6 s (2.7), Thrall grunts 20.3 s (emote, no voice), remain 21.3 s (4.6), representative 26.9 s
+        // (7.3), new home 35.2 s (7.1), Long live 43.3 s (7.2), gone at 51.5 s.
+        _scheduler.Schedule(Milliseconds(2000), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_UNCLE); });
+        _scheduler.Schedule(Milliseconds(7000), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_BEATEN); });
+        _scheduler.Schedule(Milliseconds(16600), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_YOUR_GOBLIN); });
+        _scheduler.Schedule(Milliseconds(20300), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_GRUNTS); });
+        _scheduler.Schedule(Milliseconds(21300), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REMAIN_TRADE_PRINCE); });
+        _scheduler.Schedule(Milliseconds(26900), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_REPRESENTATIVE); });
+        _scheduler.Schedule(Milliseconds(35200), [this](TaskContext /*context*/) { ThrallTalk(TEXT_THRALL_NEW_HOME); });
+        _scheduler.Schedule(Milliseconds(43300), [this](TaskContext /*context*/) { Talk(TEXT_GALLYWIX_LONG_LIVE); });
+        _scheduler.Schedule(Milliseconds(51500), [this](TaskContext /*context*/)
         {
-            // "They both disappear" (Wowpedia); static spawns, so both come back 5 s later for the next player.
+            // "They both disappear" (Wowpedia); static spawns, back after their spawntimesecs (120 s, as TDB 12.1) for the
+            // next player, not 5 s later in front of the one who just finished (B2).
             if (Creature* thrall = me->FindNearestCreature(NPC_LI_THRALL_DOCKS, 60.0f))
-                thrall->DespawnOrUnsummon(0, Seconds(5));
-            me->DespawnOrUnsummon(0, Seconds(5));
+                thrall->DespawnOrUnsummon(0, Seconds(std::max<uint32>(thrall->GetRespawnDelay(), 1)));
+            me->DespawnOrUnsummon(0, Seconds(std::max<uint32>(me->GetRespawnDelay(), 1)));
         });
     }
 
@@ -4587,7 +4624,7 @@ private:
     bool _ended = false;
     bool _holding = false;
     uint32 _holdTime = 0;
-    uint32 _spellTimer = 5000;
+    uint32 _spellTimer = GALLYWIX_ABILITY_MS;
 };
 // ---- end C-L6 Gallywix final ------------------------------------------------------------------------------------------
 
