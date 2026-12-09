@@ -982,6 +982,101 @@ public:
 
 // --- end S-A2 ---
 
+// --- S-A3e: 14202 Survey the Lakeshore, 14215 Memories of the Dead, 14258 Mortar the Point, 14261 Ice Cold ---
+// Research: internal notes A3-lake-mennar-and-southern-coast.md (event briefs E1-E3, U-1) and
+// internal notes S-A3e.md (state walks, what is sourced and what is ours). Ported from MoP 5.4.8's
+// zone_azshara_a2.cpp, adapted to this core.
+
+#include "ObjectAccessor.h"
+#include "TemporarySummon.h"
+
+enum AzsharaLakeMennar
+{
+    NPC_GOBLIN_SURVEYOR             = 35485,
+    NPC_SABLE_DRAKE                 = 36640,
+
+    QUEST_ICE_COLD                  = 14261,
+
+    SPELL_MORTAR_MISSILE            = 67916,
+    SPELL_CRYOMATIC_FROZEN          = 69202,
+    SPELL_FROST_EXPLOSION           = 69252,
+
+    SURVEY_MARKER_REACH             = 15,                       // yards between a marker and the surveyor that surveyed it
+    MORTAR_BARRAGE_LENGTH           = 25 * IN_MILLISECONDS,     // Target Mortar Barrage 67923's mark on the ground
+    FREEZER_CREDIT_DELAY            = 1 * IN_MILLISECONDS,      // the kill reward reaches quests 50 ms after the death
+    VISION_SPARRING_FLOOR_PCT       = 85,
+};
+
+// 67570 - Escorting a Surveyor (Survey the Lakeshore 14202)
+// What the player sees: his Goblin Surveyor leaves him when the buff goes: at the hand-in, on abandoning the quest
+// (spell_area rows keyed on 14202), or when he leaves Lake Mennar and the Rocketway Exchange (the spell's AreaGroup). He
+// can then call a new one with the beacon (Summon Goblin Surveyor 67569 is refused while the buff is up).
+// Sourced: the buff and the surveyor come from the beacon's spells; that one goes with the other is MoP's.
+// The buff is never saved (Aura::CanBeSaved: spells with spell_area rows), and a logout or the player's death unsummons
+// his guardians (Unit::RemoveAllControlled), so neither a relog nor a death leaves a surveyor without its buff or a buff
+// without its surveyor. A dead surveyor is left to its corpse timer: his death is what removed the buff (his SmartAI).
+class spell_azshara_escorting_a_surveyor : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_escorting_a_surveyor);
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_DEATH)
+            return;
+
+        // the player's own list of minions, not a search around him
+        std::list<Creature*> surveyors;
+        GetTarget()->GetAllMinionsByEntry(surveyors, NPC_GOBLIN_SURVEYOR);
+        for (Creature* surveyor : surveyors)
+            if (surveyor->IsAlive())
+                surveyor->DespawnOrUnsummon();
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_azshara_escorting_a_surveyor::AfterRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 67585 - North Survey Complete, 67586 - West Survey Complete, 67587 - East Survey Complete (Survey the Lakeshore 14202)
+// Cast by a Survey Equipment marker on itself when its 22 s survey ends: kill credit and a marker aura for every unit
+// within the spell's radius (TARGET_UNIT_DEST_AREA_ENTRY without conditions), so one player's survey completed the
+// objective of every player at the lake. What the player sees now: the marker counts only for the player whose surveyor
+// surveyed it (as on MoP); a party member standing by needs his own surveyor's survey.
+// Which surveyor did the work: the marker's SmartAI keeps as its last invoker the caster of Surveying 67588 (its only
+// row with an invoker, On Spellhit Surveying; the data signals pass none). MoP read the surveyor's SmartAI phase, which
+// Legion's SmartScript does not expose. A survey goes on over the body of its surveyor: a dead one counts.
+class spell_azshara_survey_complete : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_survey_complete);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* marker = GetCaster();
+        ObjectGuid ownerGUID;
+        if (Creature* creature = marker ? marker->ToCreature() : nullptr)
+            if (SmartAI* ai = dynamic_cast<SmartAI*>(creature->AI()))
+                if (Unit* surveyor = ObjectAccessor::GetUnit(*creature, ai->GetScript()->mLastInvoker))
+                    if (surveyor->GetEntry() == NPC_GOBLIN_SURVEYOR && surveyor->IsWithinDist(creature, float(SURVEY_MARKER_REACH)))
+                    {
+                        ownerGUID = surveyor->GetOwnerGUID();
+                        if (ownerGUID.IsEmpty())
+                            if (TempSummon* summon = surveyor->ToTempSummon())
+                                ownerGUID = summon->GetSummonerGUID();
+                    }
+
+        targets.remove_if([ownerGUID](WorldObject* target)
+        {
+            return ownerGUID.IsEmpty() || !target->ToPlayer() || target->GetGUID() != ownerGUID;
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_survey_complete::FilterTargets, EFFECT_ALL, TARGET_UNIT_DEST_AREA_ENTRY);
+    }
+};
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1001,4 +1096,7 @@ void AddSC_azshara()
     new player_azshara_stone_cold();
     new player_azshara_kalec_crossing();
     // --- end S-A2 ---
+    // --- S-A3e: 14202 Survey the Lakeshore, 14215 Memories of the Dead, 14258 Mortar the Point, 14261 Ice Cold ---
+    RegisterAuraScript(spell_azshara_escorting_a_surveyor);
+    RegisterSpellScript(spell_azshara_survey_complete);
 }
