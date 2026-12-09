@@ -1386,6 +1386,187 @@ class spell_azshara_cryomatic_frost_explosion : public SpellScript
     }
 };
 
+// --- S-A4: 14226 Trouble Under Foot ---
+#include "PetDefines.h"
+#include "CharmInfo.h"
+
+namespace AzsharaArcaneAssistant
+{
+    enum
+    {
+        QUEST_TROUBLE_UNDER_FOOT        = 14226,
+        NPC_PERSONAL_ARCANE_ASSISTANT   = 35178,
+        SPELL_RETURN_TO_CAMP            = 68945,    // the assistant's second button: its master -> spell_target_position
+        ZONE_AZSHARA                    = 16,
+        LEASH_DISTANCE                  = 100,      // the reach of the assistant's heartbeat 69951
+        CHECK_INTERVAL                  = 1000,
+        CHECK_GRACE                     = 3000,     // after a summon or a teleport, before the leash applies
+    };
+
+    static bool IsQuestActive(Player* player)
+    {
+        QuestStatus status = player->GetQuestStatus(QUEST_TROUBLE_UNDER_FOOT);
+        return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    }
+
+    // Unsummons the player's assistants; with onlyStale it keeps one that is alive and within its leash and says
+    // whether there is one.
+    static bool DismissAssistants(Player* player, bool onlyStale)
+    {
+        std::list<Creature*> assistants;
+        player->GetAllMinionsByEntry(assistants, NPC_PERSONAL_ARCANE_ASSISTANT);
+
+        bool kept = false;
+        for (Creature* assistant : assistants)
+        {
+            if (onlyStale && assistant->IsAlive() && assistant->IsWithinDist(player, float(LEASH_DISTANCE)))
+            {
+                kept = true;
+                continue;
+            }
+
+            // The unsummon is finished only at the end of the map update, after the new assistant's summon: free the pet
+            // slot now, or Unit::SetMinion keeps the old guid there (same entry) and drops it with the old one, leaving the
+            // new assistant out of the slot that HandlePetCastSpellOpcode reads (macro and targeting-cursor casts).
+            if (player->GetPetGUID() == assistant->GetGUID())
+                player->SetPetGUID(ObjectGuid::Empty);
+            assistant->DespawnOrUnsummon();
+        }
+        return kept;
+    }
+}
+
+// Personal Arcane Assistant 35178 (quest 14226 Trouble Under Foot), summoned by 67842 as its master's controllable
+// guardian (SummonProperties 2201, Control PET): the core gives it a pet bar with Polymorph Insect 67794 and Return to
+// Camp 68945 (creature_template spell1/2) and, without this script, PetAI and REACT_AGGRESSIVE, so it ran at every
+// Legashi demon in reach.
+// Sourced (Wowhead 2010-11-27, 2010-12-02, 2013-01-18): it does nothing in a fight; it is lost when its master goes away
+// (heartbeat 69951: 100 yd, Azshara only) and a new one comes from the Image of Archmage Xylem.
+// Ours: it stays while the quest is in the log, complete included, so Return to Camp still serves the turn-in; it goes
+// within a second of the turn-in or an abandon; Return to Camp brings it along; the heartbeat aura is not cast (a hidden
+// dummy nothing reads), the leash is checked directly. Leaving Azshara is also covered by the core (TempSummon takes
+// 67842's RequiredAreasID 16); logout and map change unsummon it as any guardian.
+struct npc_azshara_arcane_assistant : public ScriptedAI
+{
+    npc_azshara_arcane_assistant(Creature* creature) : ScriptedAI(creature) { }
+
+    uint32 checkTimer = AzsharaArcaneAssistant::CHECK_GRACE;
+    bool returning = false;
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        // Runs from TempSummon::InitSummon, after Guardian::InitStats set REACT_AGGRESSIVE and before
+        // Guardian::InitSummon sends the bar to the client.
+        me->SetReactState(REACT_PASSIVE);
+
+        // Its master can leave in one step (Return to Camp, a spirit healer): the leash must run then too.
+        me->setActive(true);
+
+        // Unit::SetMinion made it the master's pet (summon category PET) and it stays there: HandlePetCastSpellOpcode
+        // accepts casts only from GetGuardianPet (macros, targeting-cursor casts). A class pet cannot be called meanwhile
+        // (ALREADY_HAVE_SUMMON), as the spell is built.
+    }
+
+    // The pet handler calls AttackStart after a button cast at an enemy and on the Attack command: it never fights.
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void SpellHitTarget(Unit* target, SpellInfo const* spell) override
+    {
+        if (spell->Id == AzsharaArcaneAssistant::SPELL_RETURN_TO_CAMP && target->GetGUID() == me->GetOwnerGUID())
+        {
+            returning = true;
+            checkTimer = AzsharaArcaneAssistant::CHECK_INTERVAL;
+        }
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(1000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (checkTimer > diff)
+        {
+            checkTimer -= diff;
+            return;
+        }
+        checkTimer = AzsharaArcaneAssistant::CHECK_INTERVAL;
+
+        Unit* ownerUnit = me->GetOwner();
+        Player* owner = ownerUnit ? ownerUnit->ToPlayer() : nullptr;
+        if (!owner || !owner->IsInWorld() || owner->GetMap() != me->GetMap())
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        // Quest handed in or abandoned.
+        if (!AzsharaArcaneAssistant::IsQuestActive(owner))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (returning)
+        {
+            // Return to Camp moved the master far beyond the leash: wait for the teleport to finish, then join him.
+            if (owner->IsBeingTeleported())
+                return;
+
+            returning = false;
+            if (!me->IsWithinDist(owner, 20.0f))
+            {
+                float x, y, z;
+                owner->GetClosePoint(x, y, z, me->GetObjectSize(), PET_FOLLOW_DIST, me->GetFollowAngle());
+                me->NearTeleportTo(x, y, z, owner->GetOrientation());
+                checkTimer = AzsharaArcaneAssistant::CHECK_GRACE;
+                return;
+            }
+        }
+        else if (owner->GetZoneId() != AzsharaArcaneAssistant::ZONE_AZSHARA || !me->IsWithinDist(owner, float(AzsharaArcaneAssistant::LEASH_DISTANCE)))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        // A button cast clears the motion master (Spell::preparePetCast): follow again unless told to stay.
+        CharmInfo* charmInfo = me->GetCharmInfo();
+        if (!me->HasUnitState(UNIT_STATE_CASTING) && !(charmInfo && charmInfo->IsAtStay())
+            && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            me->GetMotionMaster()->MoveFollow(owner, PET_FOLLOW_DIST, me->GetFollowAngle());
+    }
+};
+
+// Forcecast Summon Personal Arcane Assistant 67843: the Image of Archmage Xylem casts it on the player on accepting 14226
+// and on every hello while the quest is in the log (SmartAI 35187 ids 10/11); the player then casts 67842. Talking to
+// the Image again is the sourced way to a new assistant, so a lost one must not stand in the way:
+//  - a live assistant within its leash: nothing happens (no second assistant);
+//  - any other assistant of the player (dead, left behind) is unsummoned first.
+// A class pet out is dismissed by 67842 itself (SPELL_ATTR1_DISMISS_PET; Unit::SetMinion replaces it), as the spell is
+// built.
+class spell_azshara_forcecast_arcane_assistant : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_forcecast_arcane_assistant);
+
+    void HandleForceCast(SpellEffIndex effIndex)
+    {
+        Player* player = GetHitPlayer();
+        if (!player)
+            return;
+
+        if (!AzsharaArcaneAssistant::IsQuestActive(player) || AzsharaArcaneAssistant::DismissAssistants(player, true))
+            PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_forcecast_arcane_assistant::HandleForceCast, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
+    }
+};
+// --- end S-A4 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -1413,4 +1594,8 @@ void AddSC_azshara()
     RegisterAuraScript(spell_azshara_cryomatic_frozen);
     RegisterAuraScript(spell_azshara_cryomatic_freeze_lens);
     RegisterSpellScript(spell_azshara_cryomatic_frost_explosion);
+    // --- S-A4: 14226 Trouble Under Foot ---
+    RegisterCreatureAI(npc_azshara_arcane_assistant);
+    RegisterSpellScript(spell_azshara_forcecast_arcane_assistant);
+    // --- end S-A4 ---
 }
