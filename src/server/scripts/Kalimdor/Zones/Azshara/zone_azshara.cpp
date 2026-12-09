@@ -33,6 +33,7 @@ EndContentData */
 // --- S-A1e: 14129 Runaway Shredder!, 14134, 14135, 14146 Defend the Gates!, 14155 Arborcide ---
 
 #include "CombatAI.h"
+#include "GameObject.h"
 #include "Player.h"
 #include "SmartAI.h"
 #include "SpellScript.h"
@@ -455,6 +456,30 @@ class spell_azshara_reprogramming : public SpellScript
         OnCheckCast += SpellCheckCastFn(spell_azshara_reprogramming::CheckTarget);
         OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_reprogramming::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
         OnEffectHitTarget += SpellEffectFn(spell_azshara_reprogramming::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 66795 Gather Lumber, key of the Reprogrammed Shredder on 14134 The Captain's Logs: effect 0 gives the player the 47050
+// Azshara Lumber, effect 1 (ACTIVATE_OBJECT "Open", nearest 195361 Azshara Lumber Pile) opens the pile. A spell focus
+// object has no use of its own in GameObject::Use, so the pile stayed where it was and the same one could be gathered six
+// times. The pile that gave the lumber now goes and comes back after its own respawn time (TDB: 120 s). Effect 1 only
+// reaches a pile because of its type 13 condition (SQL 2026_12_31_33).
+class spell_azshara_gather_lumber : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_gather_lumber);
+
+    void HandlePile(SpellEffIndex /*effIndex*/)
+    {
+        GameObject* pile = GetHitGObj();
+        if (!pile || pile->GetEntry() != 195361)
+            return;
+
+        pile->SetLootState(GO_JUST_DEACTIVATED, GetCaster());
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_gather_lumber::HandlePile, EFFECT_1, SPELL_EFFECT_ACTIVATE_OBJECT);
     }
 };
 
@@ -11414,6 +11439,7 @@ void AddSC_azshara()
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_runaway_shredder>("npc_azshara_runaway_shredder");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_reprogrammed_shredder>("npc_azshara_reprogrammed_shredder");
     new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_reprogramming>("spell_azshara_reprogramming");
+    new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_gather_lumber>("spell_azshara_gather_lumber");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_raider>("npc_azshara_talrendis_raider");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_agtor_bloodfist_gate>("npc_azshara_agtor_bloodfist_gate");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_ancient>("npc_azshara_talrendis_ancient");
