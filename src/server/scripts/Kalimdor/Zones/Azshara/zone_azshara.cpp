@@ -693,6 +693,273 @@ class spell_azshara_victory_aura : public SpellScript
 
 // --- end S-A1e ---
 
+// --- S-A2: 14165 Stone Cold, 14194 Refleshification, 14130 Friends Come In All Colors ---
+
+#include "CreatureTextMgr.h"
+#include "QuestData.h"
+#include "SpellAuraEffects.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+
+enum AzsharaStoneCold
+{
+    QUEST_STONE_COLD                = 14165,
+
+    NPC_MOUNTAINFOOT_MINER          = 35257,
+    NPC_HORZAK_ZIGNIBBLE            = 35091,
+
+    SPELL_LUGGING_A_GOBLIN          = 67032, // the carrier's aura: vehicle kit 464 (one seat), a Shapeshift Check 83023 every 2 s
+    SPELL_GOBLIN_SHATTER_CUE        = 69621, // dummy on a nearby Mountainfoot Miner (conditions), spell visual 98
+    SPELL_RIDE_VEHICLE_HARDCODED    = 46598, // the miner takes a seat of its carrier's kit
+
+    TEXT_MINER_OOPS                 = 1,     // "Oops." (broadcast text 36768)
+
+    MINER_SHATTER_DESPAWN_MS        = 1500,
+    MINER_WATCH_MS                  = 3000,  // longer than the 2 s between two Shapeshift Checks
+    MINER_DELIVERY_RANGE            = 10,    // yards from Horzak
+    MINER_PET_RECALL_MS             = 500,   // after the miner's VehicleJoinEvent (next update)
+};
+
+// A carrier who leaves the map (portal, summon, dungeon finder) is taken out of the world with his vehicle kit before any
+// aura goes (Unit::RemoveFromWorld: RemoveVehicleKit first), so no aura script sees the miner drop and it would stand where
+// he left, stone and for ever. From the pickup on, and at every Shapeshift Check, the miner takes a look at itself a little
+// later than the next check is due: no longer carried and still about means its carrier is gone, and it goes too. The event
+// lives in the miner's own function list, so it dies with the object; a miner that despawned meanwhile is not alive.
+static void WatchCarriedMiner(Creature* miner)
+{
+    miner->AddDelayedEvent(MINER_WATCH_MS, [miner]() -> void
+    {
+        if (miner->IsInWorld() && miner->IsAlive() && !miner->GetVehicle() && !miner->waitOnSeat)
+            miner->DespawnOrUnsummon(MINER_SHATTER_DESPAWN_MS);
+    });
+}
+
+// 67032 Lugging a Goblin, the spellclick spell of a Mountainfoot Miner (npc_spellclick_spells, cast by the clicker,
+// untriggered). Effect 0 gives the player vehicle kit 464, effect 2 is a dummy on the miner. Legion's SmartAI did the rest
+// (on spellclick: take the stone aura off, cast Ride Vehicle on the clicker); that list also ran when the click's own cast
+// had failed (mounted, shapeshifted) and left a flesh miner standing for good. Now the miner, still stone, boards from the
+// dummy: its cast is triggered, because the Stonified stun makes an untriggered cast fail (Spell::CheckCasterAuras), and a
+// miner on somebody's back cannot be picked up again.
+class spell_azshara_lugging_pickup : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_lugging_pickup);
+
+    SpellCastResult CheckTarget()
+    {
+        // one miner at a time: kit 464 has one seat, and a second miner's boarding would be aborted for want of a seat
+        // while its ride aura stayed on the carrier (Vehicle::AddPassenger), so the watch would despawn it without a word
+        if (Unit* caster = GetCaster())
+            if (caster->HasAura(SPELL_LUGGING_A_GOBLIN))
+                return SPELL_FAILED_BAD_TARGETS;
+
+        if (Unit* target = GetExplTargetUnit())
+            if (target->GetEntry() == NPC_MOUNTAINFOOT_MINER && (target->GetVehicle() || target->waitOnSeat))
+                return SPELL_FAILED_BAD_TARGETS;
+
+        return SPELL_CAST_OK;
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Unit* carrier = GetCaster();
+        Creature* miner = GetHitCreature();
+        if (!carrier || !miner || miner->GetEntry() != NPC_MOUNTAINFOOT_MINER || miner->GetVehicle() || !carrier->GetVehicleKit())
+            return;
+
+        // AuraEffect::HandleAuraControlVehicle unsummons the carrier's pet and battle pet whenever anything boards him
+        // (SpellAuraEffects.cpp, apply branch): they are called back once the miner sits (ours: no source says a goblin on
+        // the back sends pets away; the same recall as S-C1e's Heart of Arkkoroc).
+        Player* player = carrier->ToPlayer();
+        bool const hadPet = player && !player->GetPetGUID().IsEmpty();
+        bool const hadBattlePet = player && !player->GetGuidValue(PLAYER_FIELD_SUMMONED_BATTLE_PET_GUID).IsEmpty();
+
+        miner->CastSpell(carrier, SPELL_RIDE_VEHICLE_HARDCODED, true);
+
+        if (player && (hadPet || hadBattlePet))
+            player->AddDelayedEvent(MINER_PET_RECALL_MS, [player, hadPet, hadBattlePet]() -> void
+            {
+                if (!player->IsInWorld() || !player->IsAlive() || player->GetVehicle())
+                    return;
+
+                if (hadPet && player->GetPetGUID().IsEmpty())
+                    player->ResummonPetTemporaryUnSummonedIfAny();
+
+                if (hadBattlePet && player->GetGuidValue(PLAYER_FIELD_SUMMONED_BATTLE_PET_GUID).IsEmpty())
+                    player->SummonLastSummonedBattlePet();
+            });
+
+        // Legion seats a passenger one update later (Vehicle::AddPassenger schedules a VehicleJoinEvent); the ride aura on
+        // the carrier, cast by the miner, says the boarding is under way.
+        if (!carrier->HasAuraTypeWithCaster(SPELL_AURA_CONTROL_VEHICLE, miner->GetGUID()))
+            return;
+
+        // The miner is this carrier's now: no cogwheel for anyone (a respawn restores the template's npcflag).
+        miner->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        WatchCarriedMiner(miner);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_lugging_pickup::CheckTarget);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_lugging_pickup::HandleDummy, EFFECT_2, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 67032 Lugging a Goblin, the aura. Sourced (Wowhead 2010-11-23 [+50], 2014-05-13 [+1]): when the player mounts or clicks
+// the buff off, the miner falls off, shatters ("Oops.") and another one has to be fetched. Before, the miner was set down
+// where the aura ended and stood there, clickable, until the next restart.
+// Ours: the form of the shatter. The carrier casts the client's Goblin Shatter Cue on it, the miner says "Oops." and is
+// gone 1.5 s later; it comes back at its spawn after its respawn time.
+class spell_azshara_lugging_a_goblin : public AuraScript
+{
+    PrepareAuraScript(spell_azshara_lugging_a_goblin);
+
+    // Script remove handlers run before the default one (AuraEffect::HandleEffect), so the kit still holds the miner. A
+    // delivery takes the miner off before it removes the aura: then there is nobody here.
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Unit* carrier = GetTarget();
+        Vehicle* kit = carrier->GetVehicleKit();
+        if (!kit)
+            return;
+
+        Unit* passenger = kit->GetPassenger(0);
+        Creature* miner = passenger ? passenger->ToCreature() : nullptr;
+        if (!miner || miner->GetEntry() != NPC_MOUNTAINFOOT_MINER)
+            return;
+
+        miner->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+
+        if (carrier->IsInWorld())
+        {
+            if (carrier->IsAlive())
+                carrier->CastSpell(miner, SPELL_GOBLIN_SHATTER_CUE, true);
+            sCreatureTextMgr->SendChat(miner, TEXT_MINER_OOPS, carrier->GetGUID());
+        }
+
+        miner->DespawnOrUnsummon(MINER_SHATTER_DESPAWN_MS);
+    }
+
+    void Register() override
+    {
+        OnEffectRemove += AuraEffectRemoveFn(spell_azshara_lugging_a_goblin::HandleRemove, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 83023 Shapeshift Check: cast on the carrier every 2 s by 67032's periodic effect; a script effect nothing handled.
+// - Nobody on his back (the carrier came back from another map or logged in again with the aura): the buff goes.
+// - Within 10 yd of Horzak: the carrier's own miner is set down, he is credited (AreaExploredOrEventHappens sets the
+//   event objective 267630 and completes the quest) and the miner goes. Legion's SmartAI did this from Horzak's side,
+//   for every Stone Cold player within 5 yd of any miner, and took the load off all of them.
+// - Mounted, on a vehicle, or in one of the forms 67032 cannot be cast in (SpellShapeshift ShapeshiftExclude: cat, tree,
+//   travel, aquatic, bear, ghost wolf, flight): the miner drops and shatters through the aura script. Mounting already ends
+//   the aura by its interrupt flags; shifting after the pickup did not. Ours (as on MoP), inferred from the spell's name.
+class spell_azshara_lugging_shapeshift_check : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_lugging_shapeshift_check);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        Unit* carrier = GetCaster();
+        if (!carrier || !carrier->HasAura(SPELL_LUGGING_A_GOBLIN))
+            return;
+
+        Vehicle* kit = carrier->GetVehicleKit();
+        Unit* passenger = kit ? kit->GetPassenger(0) : nullptr;
+        Creature* miner = passenger ? passenger->ToCreature() : nullptr;
+        if (!miner || miner->GetEntry() != NPC_MOUNTAINFOOT_MINER)
+        {
+            carrier->RemoveAurasDueToSpell(SPELL_LUGGING_A_GOBLIN);
+            return;
+        }
+
+        miner->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        WatchCarriedMiner(miner);
+
+        if (carrier->FindNearestCreature(NPC_HORZAK_ZIGNIBBLE, float(MINER_DELIVERY_RANGE)))
+        {
+            miner->ExitVehicle();
+            carrier->RemoveAurasDueToSpell(SPELL_LUGGING_A_GOBLIN);
+            if (Player* player = carrier->ToPlayer())
+                player->AreaExploredOrEventHappens(QUEST_STONE_COLD);
+            miner->DespawnOrUnsummon();
+            return;
+        }
+
+        bool drop = carrier->IsMounted() || carrier->GetVehicle();
+        if (!drop)
+        {
+            uint32 form = uint32(carrier->GetShapeshiftForm());
+            SpellInfo const* lugging = sSpellMgr->GetSpellInfo(SPELL_LUGGING_A_GOBLIN);
+            if (lugging && form && form <= 64 && (lugging->Shapeshift.ShapeshiftExclude & (UI64LIT(1) << (form - 1))))
+                drop = true;
+        }
+
+        if (drop)
+            carrier->RemoveAurasDueToSpell(SPELL_LUGGING_A_GOBLIN);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_lugging_shapeshift_check::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 67362 Refleshification (item 49038 The Refleshifier, quest 14194): refused on a miner that rides on a Stone Cold player's
+// back (or is boarding): it would be turned to flesh there, credited to the Refleshification player and despawned, and its
+// carrier would lose his load without a word (ours, as on MoP; no source describes the two quests meeting on one miner).
+// Anything that is not a Mountainfoot Miner is refused too (also a source-17 condition).
+class spell_azshara_refleshification : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_refleshification);
+
+    SpellCastResult CheckTarget()
+    {
+        Unit* target = GetExplTargetUnit();
+        if (!target || target->GetEntry() != NPC_MOUNTAINFOOT_MINER || target->GetVehicle() || target->waitOnSeat)
+            return SPELL_FAILED_BAD_TARGETS;
+
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_refleshification::CheckTarget);
+    }
+};
+
+// The ways a carried miner outlived its carrier's part in Stone Cold:
+// - logout: OnLogout runs on the map thread before the player leaves the world; removing the buff there shatters the miner
+//   as above (otherwise RemoveFromWorld drops the kit first and the watch above is the only cleanup);
+// - abandoning the quest: the player would go on carrying a miner nobody can deliver. OnQuestAbandon runs on the world
+//   thread (CMSG_QUEST_LOG_REMOVE_QUEST is PROCESS_THREADUNSAFE) and only on a real abandon (QuestHandler.cpp), so the
+//   removal, which touches the miner, is handed to the player's own delayed events (run in Unit::Update, map thread).
+class player_azshara_stone_cold : public PlayerScript
+{
+public:
+    player_azshara_stone_cold() : PlayerScript("player_azshara_stone_cold") { }
+
+    void OnLogout(Player* player) override
+    {
+        if (player->HasAura(SPELL_LUGGING_A_GOBLIN))
+            player->RemoveAurasDueToSpell(SPELL_LUGGING_A_GOBLIN);
+    }
+
+    void OnQuestAbandon(Player* player, Quest const* quest) override
+    {
+        if (!quest || quest->GetQuestId() != QUEST_STONE_COLD)
+            return;
+
+        player->AddDelayedEvent(1, [player]() -> void
+        {
+            if (player->IsInWorld() && player->HasAura(SPELL_LUGGING_A_GOBLIN))
+                player->RemoveAurasDueToSpell(SPELL_LUGGING_A_GOBLIN);
+        });
+    }
+};
+
+// --- end S-A2 ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -704,4 +971,11 @@ void AddSC_azshara()
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_ancient>("npc_azshara_talrendis_ancient");
     new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_victory_aura>("spell_azshara_victory_aura");
     // --- end S-A1e ---
+    // --- S-A2: 14165 Stone Cold, 14194 Refleshification, 14130 Friends Come In All Colors ---
+    RegisterSpellScript(spell_azshara_lugging_pickup);
+    RegisterAuraScript(spell_azshara_lugging_a_goblin);
+    RegisterSpellScript(spell_azshara_lugging_shapeshift_check);
+    RegisterSpellScript(spell_azshara_refleshification);
+    new player_azshara_stone_cold();
+    // --- end S-A2 ---
 }
