@@ -457,6 +457,100 @@ class spell_azshara_reprogramming : public SpellScript
         OnEffectHitTarget += SpellEffectFn(spell_azshara_reprogramming::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
     }
 };
+
+enum GateBattle
+{
+    NPC_TALRENDIS_RAIDER        = 35177,
+    NPC_ORGRIMMAR_GATEKEEPER    = 35190,
+    NPC_AGTOR_BLOODFIST_BATTLE  = 35194,
+
+    GATE_NPC_DAMAGE_FLOOR_PCT   = 85,
+    AGTOR_SEEK_RANGE            = 25,
+    AGTOR_SEEK_MS               = 2000,
+};
+
+// The battle at the Orgrimmar Rear Gate (14146 Defend the Gates!, phase 170) is a standing fight: no NPC takes a raider, a
+// gatekeeper or the fighting Ag'tor below 85 % (MoP: creature_sparring_template 85, which Legion does not have; user ruling
+// U5, 2026-12-09: a floor in this script). A player, his pet or his shredder (anything a player owns or charms) hits
+// normally, so the raiders die only to players and every kill is theirs.
+static void ApplyGateNpcFloor(Unit* victim, Unit* attacker, uint32& damage)
+{
+    // damage with no known source (some periodic and environmental damage) is not a player's: capped too
+    if (!victim || (attacker && attacker->GetCharmerOrOwnerPlayerOrPlayerItself()))
+        return;
+
+    uint64 const floor = victim->CountPctFromMaxHealth(GATE_NPC_DAMAGE_FLOOR_PCT);
+    uint64 const health = victim->GetHealth();
+    if (health <= floor)
+        damage = 0;
+    else if (uint64(damage) > health - floor)
+        damage = uint32(health - floor);
+}
+
+// 35177 Talrendis Raider. Derived from SmartAI so its 22 rows (bow and melee, flee at 15 %) keep running. The floor for the
+// raider itself, and, from the attacker's side, for the gatekeepers it hits: those keep guard_generic's AI.
+struct npc_azshara_talrendis_raider : public SmartAI
+{
+    explicit npc_azshara_talrendis_raider(Creature* creature) : SmartAI(creature) { }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageTaken(attacker, damage, dmgType);
+        ApplyGateNpcFloor(me, attacker, damage);
+    }
+
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType dmgType) override
+    {
+        SmartAI::DamageDealt(victim, damage, dmgType);
+        if (victim && (victim->GetEntry() == NPC_ORGRIMMAR_GATEKEEPER || victim->GetEntry() == NPC_AGTOR_BLOODFIST_BATTLE)
+            && victim->IsCreature())
+            ApplyGateNpcFloor(victim, me, damage);
+    }
+};
+
+// 35194 Ag'tor Bloodfist, fighting beside the gatekeepers while the gate is under attack (spawned in phase 170 only). He
+// stands still (as Ag'tor at his post), so he would only notice a raider that walks into him: every 2 s out of combat he
+// attacks the nearest raider within 25 yd. He keeps giving and taking his quests (MoP ruling Q1, 2026-12-08).
+struct npc_azshara_agtor_bloodfist_gate : public ScriptedAI
+{
+    explicit npc_azshara_agtor_bloodfist_gate(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _seekTimer = AGTOR_SEEK_MS;
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        ApplyGateNpcFloor(me, attacker, damage);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+        {
+            if (_seekTimer > diff)
+            {
+                _seekTimer -= diff;
+                return;
+            }
+
+            _seekTimer = AGTOR_SEEK_MS;
+            if (me->IsInEvadeMode() || !me->IsAlive())
+                return;
+
+            if (Creature* raider = me->FindNearestCreature(NPC_TALRENDIS_RAIDER, float(AGTOR_SEEK_RANGE)))
+                if (me->IsValidAttackTarget(raider) && me->IsWithinLOSInMap(raider))
+                    AttackStart(raider);
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    uint32 _seekTimer = AGTOR_SEEK_MS;
+};
 } // namespace AzsharaRearGate
 
 // --- end S-A1e ---
@@ -467,5 +561,7 @@ void AddSC_azshara()
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_runaway_shredder>("npc_azshara_runaway_shredder");
     new GenericCreatureScript<AzsharaRearGate::npc_azshara_reprogrammed_shredder>("npc_azshara_reprogrammed_shredder");
     new GenericSpellScriptLoader<AzsharaRearGate::spell_azshara_reprogramming>("spell_azshara_reprogramming");
+    new GenericCreatureScript<AzsharaRearGate::npc_azshara_talrendis_raider>("npc_azshara_talrendis_raider");
+    new GenericCreatureScript<AzsharaRearGate::npc_azshara_agtor_bloodfist_gate>("npc_azshara_agtor_bloodfist_gate");
     // --- end S-A1e ---
 }
