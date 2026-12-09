@@ -9074,6 +9074,206 @@ private:
     uint8 excusesSaid;
 };
 
+enum AzsharaSmootsSamophlange
+{
+    QUEST_SMOOTS_SAMOPHLANGE        = 26361,
+    ITEM_INDUCTION_SAMOPHLANGE      = 58224,
+    GO_INDUCTION_SAMOPHLANGE        = 204091,
+
+    SPELL_SLAM_SMOOT                = 79936,    // spellclick, cast by the player: stun 10 s
+    SPELL_SUMMON_SAMOPHLANGE        = 79948,    // gameobject 204091 behind the caster for 20 s
+    SPELL_CARRYING_A_SAMOPHLANGE    = 79919,
+
+    SAY_SMOOT_SAMOPHLANGE           = 0,        // "All hail Samophlange!" and six more
+    EMOTE_SMOOT_TACKLED             = 1,        // "$n stiff-arms Smoot and throws him to the ground."
+    SAY_SMOOT_FAILED                = 2,        // "Oh samophlange... I have failed you!"
+
+    GROUP_SMOOT_CARRY               = 1,
+    GROUP_SMOOT_CHEST               = 2,
+};
+
+// Smoot 42644 - Smoot's Samophlange (26361)
+// Sourced (the 7.3.5 quest text "He's running all over town with it"; Wowhead 2013-08-24: he runs a set route, click
+// him, "after about five seconds the samophlange appears on the ground next to him", 2011-12-02 the lament; both TDBs:
+// spellclick 79936, template aura 79919, gameobject 204091 loot 58224 at 100 %, no spawn of 204091): he runs his route
+// carrying the samophlange; Slam Smoot stuns him; five seconds later the Induction Samophlange lies by him for 20 s.
+// Ours: when he says his Samophlange lines.
+// The dropped object is a chest summoned by a spell: it can go as soon as one player has looted it. So every player
+// who tackled Smoot for this samophlange is remembered, and when it is gone (looted or expired) those who still lack the
+// part, and their group members nearby, are handed it. One samophlange lies at a time; a tackle while one is pending
+// or lying joins it. A player whose bags were full stays owed and gets it within 5 minutes once he has room.
+// Before, Smoot stood still and the click only stunned him; four static samophlanges (in neither TDB) gave the part.
+struct npc_azshara_smoot : public ScriptedAI
+{
+    npc_azshara_smoot(Creature* creature) : ScriptedAI(creature), dropPending(false), chestChecks(0), owedTimer(0) { }
+
+    void Reset() override
+    {
+        scheduler.CancelAll();
+        dropPending = false;
+        SettleTacklers();
+
+        scheduler.Schedule(Seconds(15), Seconds(30), [this](TaskContext context)
+        {
+            if (!me->isInCombat() && !me->HasUnitState(UNIT_STATE_STUNNED) && me->HasAura(SPELL_CARRYING_A_SAMOPHLANGE))
+                Talk(SAY_SMOOT_SAMOPHLANGE);
+
+            context.Repeat(Seconds(30), Seconds(60));
+        });
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        Player* player = caster ? caster->ToPlayer() : nullptr;
+        if (!player || spell->Id != SPELL_SLAM_SMOOT)
+            return;
+
+        Talk(EMOTE_SMOOT_TACKLED, player->GetGUID());
+        tacklers.insert(player->GetGUID());
+
+        if (dropPending || !chestGUID.IsEmpty())
+            return;
+
+        dropPending = true;
+        scheduler.Schedule(Seconds(5), [this](TaskContext /*context*/)
+        {
+            dropPending = false;
+            Talk(SAY_SMOOT_FAILED);
+            dropPos = me->GetPosition();
+            // triggered: he is still stunned
+            me->CastSpell(me, SPELL_SUMMON_SAMOPHLANGE, true);
+            if (GameObject* chest = me->FindNearestGameObject(GO_INDUCTION_SAMOPHLANGE, 10.0f))
+                chestGUID = chest->GetGUID();
+
+            me->RemoveAurasDueToSpell(SPELL_CARRYING_A_SAMOPHLANGE);
+
+            // he carries one again when the dropped one is gone
+            scheduler.CancelGroup(GROUP_SMOOT_CARRY);
+            scheduler.Schedule(Seconds(20), GROUP_SMOOT_CARRY, [this](TaskContext /*context*/)
+            {
+                me->CastSpell(me, SPELL_CARRYING_A_SAMOPHLANGE, true);
+            });
+
+            // watch the samophlange: looted (gone) or expired after its 20 s
+            chestChecks = 0;
+            scheduler.CancelGroup(GROUP_SMOOT_CHEST);
+            scheduler.Schedule(Seconds(1), GROUP_SMOOT_CHEST, [this](TaskContext context)
+            {
+                GameObject* chest = chestGUID.IsEmpty() ? nullptr : ObjectAccessor::GetGameObject(*me, chestGUID);
+                if (chest && chest->isSpawned() && ++chestChecks <= 21)
+                {
+                    context.Repeat(Seconds(1));
+                    return;
+                }
+
+                SettleTacklers();
+            });
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        scheduler.Update(diff);
+
+        // not a scheduler task: Reset() (evade, respawn) must not drop what is owed
+        if (!owed.empty())
+        {
+            owedTimer += diff;
+            if (owedTimer >= 3000)
+            {
+                owedTimer = 0;
+                PayOwed();
+            }
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler scheduler;
+    std::set<ObjectGuid> tacklers;
+    std::map<ObjectGuid, uint32> owed;      // player -> tries left
+    uint32 owedTimer;
+    ObjectGuid chestGUID;
+    Position dropPos;
+    bool dropPending;
+    uint32 chestChecks;
+
+    void GiveSamophlange(Player* player)
+    {
+        if (!player || !player->IsInWorld() || !player->IsAlive() || player->GetMap() != me->GetMap())
+            return;
+
+        if (player->GetExactDist(&dropPos) > 40.0f)
+            return;
+
+        if (player->GetQuestStatus(QUEST_SMOOTS_SAMOPHLANGE) != QUEST_STATUS_INCOMPLETE || player->HasItemCount(ITEM_INDUCTION_SAMOPHLANGE, 1, true))
+            return;
+
+        // no room: he reads the bag error once and stays owed (PayOwed tries again quietly)
+        ItemPosCountVec dest;
+        InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_INDUCTION_SAMOPHLANGE, 1);
+        if (msg != EQUIP_ERR_OK)
+        {
+            player->SendEquipError(msg, nullptr, nullptr, ITEM_INDUCTION_SAMOPHLANGE);
+            owed[player->GetGUID()] = 100;
+            return;
+        }
+
+        if (!player->AddItem(ITEM_INDUCTION_SAMOPHLANGE, 1))
+            owed[player->GetGUID()] = 100;
+    }
+
+    void PayOwed()
+    {
+        for (auto itr = owed.begin(); itr != owed.end();)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, itr->first);
+            if (!player || !itr->second || player->GetQuestStatus(QUEST_SMOOTS_SAMOPHLANGE) != QUEST_STATUS_INCOMPLETE
+                || player->HasItemCount(ITEM_INDUCTION_SAMOPHLANGE, 1, true))
+            {
+                itr = owed.erase(itr);
+                continue;
+            }
+
+            --itr->second;
+
+            ItemPosCountVec dest;
+            if (player->IsAlive() && player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, ITEM_INDUCTION_SAMOPHLANGE, 1) == EQUIP_ERR_OK
+                && player->AddItem(ITEM_INDUCTION_SAMOPHLANGE, 1))
+            {
+                itr = owed.erase(itr);
+                continue;
+            }
+
+            ++itr;
+        }
+    }
+
+    // the samophlange is gone: nobody who threw Smoot down for it leaves without the part
+    void SettleTacklers()
+    {
+        chestGUID = ObjectGuid::Empty;
+
+        for (ObjectGuid const& guid : tacklers)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, guid);
+            if (!player)
+                continue;
+
+            if (Group* group = player->GetGroup())
+                group->ForEachMemberInMap(me->GetMap(), [this](Player* member) { GiveSamophlange(member); });
+            else
+                GiveSamophlange(player);
+        }
+
+        tacklers.clear();
+    }
+};
+
 // --- S-Da end ---
 
 void AddSC_azshara()
@@ -9158,4 +9358,5 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_awol_grunt);
     RegisterSpellScript(spell_azshara_chewing_out);
     RegisterCreatureAI(npc_azshara_bilgewater_foreman);
+    RegisterCreatureAI(npc_azshara_smoot);
 }
