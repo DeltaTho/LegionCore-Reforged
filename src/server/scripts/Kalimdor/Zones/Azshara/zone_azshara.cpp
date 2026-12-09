@@ -2096,6 +2096,211 @@ private:
 
 // --- end S-B1 ---
 
+// --- S-B2a: Xylem's trials - the portals (shared base of the four trials), 14296 Watch Your Step, 14300 The Trial of Fire ---
+// Ported from MoP 5.4.8's zone_azshara_b2.cpp (final state of). Its comments mark what
+// is sourced and what is ours; the Legion points are marked "Legion". Everything lives in namespace XylemTrials: the frost and
+// shadow trials (section S-B2b) reopen it below this block and use IsTrialTarget, WhisperTrialInstructions and
+// spell_azshara_trial_stack_credit (bind 68189 / 69862 to it in spell_script_names; its table already knows both).
+
+#include "GameObject.h"
+#include "GameObjectAI.h"
+#include "MoveSpline.h"
+#include "SpellAuras.h"
+#include "WorldSession.h"
+#include <map>
+#include <mutex>
+#include <set>
+
+namespace XylemTrials
+{
+enum XylemTrialsP
+{
+    // Portal stones and portals at the summit
+    SPELL_SEE_SHADOW_PORTAL             = 68694,
+    SPELL_SEE_FIRE_PORTAL               = 68695,
+    SPELL_SEE_FROST_PORTAL              = 68696,
+
+    GO_GRIM_INTENTION                   = 195364,   // shadow portal, seen with 68694 (invisibility type 7)
+    GO_BURNING_DETERMINATION            = 195678,   // fire portal, seen with 68695 (type 8)
+    GO_ICY_MORALITY                     = 195680,   // frost portal, seen with 68696 (type 9)
+
+    AREA_TRIAL_OF_FIRE                  = 4799,
+    AREA_TRIAL_OF_SHADOW                = 4800,
+    AREA_ARCANE_PINNACLE                = 4801,
+    AREA_TRIAL_OF_FROST                 = 5333,
+
+    NPC_IMAGE_OF_XYLEM_BASE             = 36334,
+    NPC_IMAGE_OF_XYLEM_FIRE             = 36335,
+    NPC_IMAGE_OF_XYLEM_FROST            = 36336,
+    NPC_IMAGE_OF_XYLEM_SHADOW           = 36337,
+    NPC_IMAGE_OF_XYLEM_SUMMIT           = 36361,
+    NPC_ZOEY_WIZZLESPARK                = 36365,
+
+    // The trials' counters and the credit each one's last stack gives
+    SPELL_FIRE_DANCING                  = 66212,
+    SPELL_ESSENCE_OF_ICE                = 68189,
+    SPELL_SHADOW_BAIT                   = 69862,
+    SPELL_FIRE_PUZZLE_CREDIT            = 68648,
+    SPELL_FROST_PUZZLE_CREDIT           = 68649,
+    SPELL_SHADOW_PUZZLE_CREDIT          = 68651,
+
+    // The Images' instruction lines (creature_text groups, boss whispers)
+    TRIAL_INSTRUCTION_FIRST_DELAY       = 1500,
+    TRIAL_INSTRUCTION_INTERVAL          = 6000
+};
+
+// A living player in the world who is not a game master
+static bool IsTrialTarget(Player const* player)
+{
+    return player && player->IsInWorld() && player->IsAlive() && !player->isGameMaster();
+}
+
+// The instruction lines of a trial ("a series of warnings flash across the screen", broadcast texts 50209-50232): the trial's
+// Image whispers them to one player, one line every six seconds. Each line looks its speaker up again, so a player who has left
+// hears no more of them. When they are said is ours: nothing describes it.
+// Legion: the lines are queued on the player (Unit::AddDelayedEvent, run in his own update on the map thread) and go with him.
+static void WhisperTrialInstructions(Player* player, uint32 speakerEntry, uint8 firstGroup, uint8 count, uint32 areaId)
+{
+    for (uint8 i = 0; i < count; ++i)
+    {
+        uint8 group = firstGroup + i;
+        player->AddDelayedEvent(TRIAL_INSTRUCTION_FIRST_DELAY + i * TRIAL_INSTRUCTION_INTERVAL, [player, speakerEntry, group, areaId]()
+        {
+            if (!player->IsInWorld() || !player->GetSession() || player->GetSession()->PlayerLogout() || player->GetAreaId() != areaId)
+                return;
+
+            if (Creature* speaker = player->FindNearestCreature(speakerEntry, 150.0f))
+                sCreatureTextMgr->SendChat(speaker, group, player->GetGUID());
+        });
+    }
+}
+
+// 68694 - See Shadow Portal, 68695 - See Fire Portal, 68696 - See Frost Portal
+// The portal stones. Three portals stand on one spot at the summit, each seen only with its own stone's detection; effects 1
+// and 2 of each spell name the other two, which a new stone takes away: "click the different stones and the portal will change
+// colors appropriately"
+class spell_azshara_see_trial_portal : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_see_trial_portal);
+
+    void HandleAfterHit()
+    {
+        Unit* target = GetHitUnit();
+        if (!target)
+            return;
+
+        for (uint32 spellId : { SPELL_SEE_SHADOW_PORTAL, SPELL_SEE_FIRE_PORTAL, SPELL_SEE_FROST_PORTAL })
+            if (spellId != GetSpellInfo()->Id)
+                target->RemoveAurasDueToSpell(spellId);
+    }
+
+    void Register() override
+    {
+        AfterHit += SpellHitFn(spell_azshara_see_trial_portal::HandleAfterHit);
+    }
+};
+
+// 195364 Grim Intention, 195678 Burning Determination, 195680 Icy Morality
+// The three trial portals on one spot. On MoP their invisibility came from gameobject_addon; Legion has no such table, so the
+// object's own invisibility is set here: the type its stone's aura detects (68694 / 68695 / 68696: misc 7 / 8 / 9, amount 1000),
+// strength 1. A player without that detection does not see the portal and so cannot click it (WorldObject::
+// CanDetectInvisibilityOf takes an object's m_invisibility whatever its type; zone_frostfire_ridge.cpp does the same).
+struct go_azshara_trial_portal : public GameObjectAI
+{
+    go_azshara_trial_portal(GameObject* go) : GameObjectAI(go) { }
+
+    void InitializeAI() override
+    {
+        InvisibilityType type;
+        switch (go->GetEntry())
+        {
+            case GO_GRIM_INTENTION:         type = INVISIBILITY_UNK7; break;
+            case GO_BURNING_DETERMINATION:  type = INVISIBILITY_UNK8; break;
+            case GO_ICY_MORALITY:           type = INVISIBILITY_UNK9; break;
+            default:
+                return;
+        }
+
+        go->m_invisibility.AddFlag(type);
+        go->m_invisibility.SetValue(type, 1);
+    }
+};
+
+// 66212 - Fire Dancing, 68189 - Essence of Ice, 69862 - Shadow Bait
+// The three trials' counters. The stack that fills the aura (CumulativeAura 10 / 20 / 20 in the 7.3.5 DB2) makes its owner
+// cast the trial's credit spell (the value of the aura's dummy effect: 68648 / 68649 / 68651), once.
+// Legion: the table below replaces MoP's reading of StackAmount and of effect 0's value
+class spell_azshara_trial_stack_credit : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_trial_stack_credit);
+
+    struct TrialCounter
+    {
+        uint32 counterSpell;
+        uint32 stacksNeeded;
+        uint32 creditSpell;
+    };
+
+    static TrialCounter const* FindCounter(uint32 spellId)
+    {
+        static TrialCounter const counters[] =
+        {
+            { SPELL_FIRE_DANCING,   10, SPELL_FIRE_PUZZLE_CREDIT },
+            { SPELL_ESSENCE_OF_ICE, 20, SPELL_FROST_PUZZLE_CREDIT },
+            { SPELL_SHADOW_BAIT,    20, SPELL_SHADOW_PUZZLE_CREDIT }
+        };
+
+        for (TrialCounter const& counter : counters)
+            if (counter.counterSpell == spellId)
+                return &counter;
+
+        return nullptr;
+    }
+
+    uint32 StacksOf(Unit* target)
+    {
+        return target ? target->GetAuraCount(GetSpellInfo()->Id) : 0;
+    }
+
+    void HandleBeforeHit()
+    {
+        if (Unit* target = GetHitUnit())
+            _stacksBefore[target->GetGUID()] = StacksOf(target);
+    }
+
+    void HandleAfterHit()
+    {
+        Unit* target = GetHitUnit();
+        TrialCounter const* counter = FindCounter(GetSpellInfo()->Id);
+        if (!target || !target->IsPlayer() || !counter)
+            return;
+
+        if (StacksOf(target) < counter->stacksNeeded || _stacksBefore[target->GetGUID()] >= counter->stacksNeeded)
+            return;
+
+        target->CastSpell(target, counter->creditSpell, true);
+    }
+
+    void Register() override
+    {
+        BeforeHit += SpellHitFn(spell_azshara_trial_stack_credit::HandleBeforeHit);
+        AfterHit += SpellHitFn(spell_azshara_trial_stack_credit::HandleAfterHit);
+    }
+
+    std::map<ObjectGuid, uint32> _stacksBefore;
+};
+
+
+
+static void AddScriptsB2a()
+{
+    RegisterSpellScript(spell_azshara_see_trial_portal);
+    RegisterGameObjectAI(go_azshara_trial_portal);
+    RegisterSpellScript(spell_azshara_trial_stack_credit);
+}
+} // namespace XylemTrials
+// --- end S-B2a ---
+
 void AddSC_azshara()
 {
     // --- S-A1e: 14129-14155 ---
@@ -2133,4 +2338,7 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_scalding_water_lord);
     RegisterCreatureAI(npc_azshara_gurgll);
     // --- end S-B1 ---
+    // --- S-B2a: Xylem's trials - portals, 14296 Watch Your Step, 14300 The Trial of Fire ---
+    XylemTrials::AddScriptsB2a();
+    // --- end S-B2a ---
 }
