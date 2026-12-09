@@ -8814,6 +8814,266 @@ class spell_azshara_chewing_out : public SpellScript
 };
 
 
+enum AzsharaBeatingTheMarket
+{
+    QUEST_BEATING_THE_MARKET        = 26337,
+    NPC_FOREMAN_INTIMIDATED_CREDIT  = 42798,    // quest_objectives 265357
+    GOSSIP_MENU_FOREMAN             = 11659,    // option 0: "Nobody shorts Garrosh Hellscream. ..."
+
+    SPELL_FOREMAN_STRIKE            = 11976,
+    SPELL_FOREMAN_CLEAVE            = 15284,
+
+    SAY_FOREMAN_REFUSE              = 0,        // "Nobody tells me how to run my business here."
+    SAY_FOREMAN_EXCUSE_1            = 1,        // 1-4: excuses while he is losing
+    SAY_FOREMAN_STOP                = 5,        // "Okay okay, stop! Stop! You make a compelling argument."
+    SAY_FOREMAN_PROMISE             = 6,        // "I'll double the worker shifts ..."
+
+    EVENT_FOREMAN_STRIKE            = 1,
+    EVENT_FOREMAN_CLEAVE            = 2,
+
+    FACTION_FOREMAN_FIGHT           = 14,
+};
+
+// health percentages of the four excuses and of the yield (ours: the sources say "once his HP is low enough")
+static int32 const foremanExcusePct[4] = { 85, 65, 45, 30 };
+static int32 const foremanYieldPct = 15;
+
+// Bilgewater Foreman 42777 - Beating the Market (26337)
+// Sourced (Wowhead 2011-01-06, both TDBs' menu 11659 and texts 42724, 42738-42743, Strike 11976 / Cleave 15284): the
+// player threatens a foreman through his gossip, the foreman refuses and fights, makes excuses as he loses, and at low
+// health gives in and promises to finish the ships (credit 42798). Ours: the health steps, and that he fights the
+// threatening player alone and stays for the next one.
+// Idle he is an ordinary Bilgewater Cartel NPC with a gossip. The threat (option 0, offered with the quest in the log)
+// makes him fight the player who made it: faction 14 with IMMUNE_TO_NPC (guards stay out), REACT_DEFENSIVE (nobody
+// else is pulled), melee and Strike on his victim only (no Cleave, which chains to players beside the victim). The
+// challenger, his group and their pets can hurt him; anybody else's hit does nothing. At 15 % he gives in instead of
+// dying, credits the challenger and his group, and walks back to his post as he was.
+// Replaces UWOW's SmartAI, which turned him faction 14 for everyone around, credited the last invoker alone and
+// despawned him for his respawn time.
+struct npc_azshara_bilgewater_foreman : public ScriptedAI
+{
+    npc_azshara_bilgewater_foreman(Creature* creature) : ScriptedAI(creature), state(STATE_IDLE), excusesSaid(0) { }
+
+    enum States
+    {
+        STATE_IDLE,     // gossip; fights like any NPC if somebody attacks him
+        STATE_FIGHT,    // threatened: fights the challenger only
+        STATE_YIELDED,  // gave in: friendly, passive, untouchable until the scene is over
+    };
+
+    void Reset() override
+    {
+        // spawn, respawn, evade (the challenger fled, died or logged out) and the end of the yield scene
+        scheduler.CancelAll();
+        events.Reset();
+        challengerGUID = ObjectGuid::Empty;
+        excusesSaid = 0;
+        state = STATE_IDLE;
+        me->setFaction(me->GetCreatureTemplate()->faction);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_AGGRESSIVE);
+
+        // no gossip while he walks home (UNIT_STATE_EVADE): JustReachedHome or the check in UpdateAI opens it again
+        if (!me->IsInEvadeMode())
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        else
+            me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+    }
+
+    void JustReachedHome() override
+    {
+        if (state == STATE_IDLE)
+        {
+            me->SetFullHealth();
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        }
+    }
+
+    // WorldSession::HandleGossipSelectOption calls this before it checks the option against the menu shown, then
+    // Player::OnGossipSelect closes the window (the option has no action menu).
+    void sGossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        if (menuId != GOSSIP_MENU_FOREMAN || gossipListId != 0)
+            return;
+
+        player->PlayerTalkClass->SendCloseGossip();
+
+        if (state != STATE_IDLE || me->isInCombat() || me->IsInEvadeMode())
+            return;
+
+        if (player->GetQuestStatus(QUEST_BEATING_THE_MARKET) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        state = STATE_FIGHT;
+        challengerGUID = player->GetGUID();
+        excusesSaid = 0;
+        me->RemoveFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        Talk(SAY_FOREMAN_REFUSE, player->GetGUID());
+        me->setFaction(FACTION_FOREMAN_FIGHT);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_DEFENSIVE);
+        AttackStart(player);
+
+        // refused (a game master, an unreachable player): no fight, back to idle
+        if (me->getVictim() != player || !me->isInCombat())
+            EnterEvadeMode();
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        events.Reset();
+        events.ScheduleEvent(EVENT_FOREMAN_STRIKE, urand(5000, 7000));
+        events.ScheduleEvent(EVENT_FOREMAN_CLEAVE, urand(8000, 12000));
+    }
+
+    // an outsider's taunt is refused and he keeps his victim
+    void AttackStart(Unit* who) override
+    {
+        if (state == STATE_YIELDED || !who)
+            return;
+
+        if (state == STATE_FIGHT && !MobilizationIsOnSide(me, challengerGUID, who))
+            return;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    bool CanAIAttack(Unit const* target) const override
+    {
+        if (state == STATE_IDLE)
+            return true;
+
+        return state == STATE_FIGHT && target && target->GetGUID() == challengerGUID;
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage, DamageEffectType /*dmgType*/) override
+    {
+        if (state == STATE_IDLE)
+            return;
+
+        if (state == STATE_YIELDED || !MobilizationIsOnSide(me, challengerGUID, attacker))
+        {
+            damage = 0;
+            return;
+        }
+
+        if (damage < me->GetHealth() && !me->HealthBelowPctDamaged(foremanYieldPct, damage))
+        {
+            // one excuse per hit at most: a big hit skips to the latest one
+            while (excusesSaid < 4 && me->HealthBelowPctDamaged(foremanExcusePct[excusesSaid], damage))
+            {
+                if (excusesSaid == 3 || !me->HealthBelowPctDamaged(foremanExcusePct[excusesSaid + 1], damage))
+                    Talk(SAY_FOREMAN_EXCUSE_1 + excusesSaid);
+                ++excusesSaid;
+            }
+
+            return;
+        }
+
+        // gives in, never dies
+        if (damage >= me->GetHealth())
+            damage = me->GetHealth() - 1;
+
+        state = STATE_YIELDED;
+        events.Reset();
+        scheduler.CancelAll();
+        me->setFaction(me->GetCreatureTemplate()->faction);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+
+        // Unit::DealDamage goes on after this hook and would put him back into combat: end it on the next update
+        scheduler.Schedule(Milliseconds(1), [this](TaskContext /*context*/)
+        {
+            MobilizationEndFight(me);
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+            Player* challenger = ObjectAccessor::GetPlayer(*me, challengerGUID);
+            if (challenger)
+                me->SetFacingToObject(challenger);
+
+            Talk(SAY_FOREMAN_STOP, challengerGUID);
+        });
+
+        scheduler.Schedule(Seconds(3), [this](TaskContext /*context*/)
+        {
+            Talk(SAY_FOREMAN_PROMISE, challengerGUID);
+            if (Player* challenger = ObjectAccessor::GetPlayer(*me, challengerGUID))
+                MobilizationCredit(challenger, NPC_FOREMAN_INTIMIDATED_CREDIT, me);
+        });
+
+        scheduler.Schedule(Seconds(7), [this](TaskContext /*context*/)
+        {
+            // back to his post and to STATE_IDLE: the evade walks him home and calls Reset()
+            state = STATE_IDLE;
+            EnterEvadeMode();
+        });
+    }
+
+    void EnterEvadeMode() override
+    {
+        // the yield scene ends by itself
+        if (state == STATE_YIELDED)
+            return;
+
+        ScriptedAI::EnterEvadeMode();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        scheduler.Update(diff);
+
+        if (state == STATE_YIELDED)
+            return;
+
+        if (state == STATE_FIGHT && !me->isInCombat())
+        {
+            // a fight without combat would never end (UpdateVictim does nothing out of combat)
+            EnterEvadeMode();
+            return;
+        }
+
+        if (state == STATE_IDLE && !me->isInCombat() && !me->IsInEvadeMode() && !me->HasFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP))
+            me->SetFlag(UNIT_FIELD_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+
+        if (!UpdateVictim())
+            return;
+
+        events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_FOREMAN_STRIKE:
+                    DoCastVictim(SPELL_FOREMAN_STRIKE);
+                    events.ScheduleEvent(EVENT_FOREMAN_STRIKE, urand(17000, 22000));
+                    break;
+                case EVENT_FOREMAN_CLEAVE:
+                    // 15284 chains to two more enemies within 5 yd of the victim: only in an ordinary fight
+                    if (state == STATE_IDLE)
+                        DoCastVictim(SPELL_FOREMAN_CLEAVE);
+                    events.ScheduleEvent(EVENT_FOREMAN_CLEAVE, urand(15000, 19000));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler scheduler;
+    EventMap events;
+    ObjectGuid challengerGUID;
+    States state;
+    uint8 excusesSaid;
+};
+
 // --- S-Da end ---
 
 void AddSC_azshara()
@@ -8897,4 +9157,5 @@ void AddSC_azshara()
     // --- S-Da: 26374 Ready the Ground Troops, 26337 Beating the Market, 26361 Smoot's Samophlange ---
     RegisterCreatureAI(npc_azshara_awol_grunt);
     RegisterSpellScript(spell_azshara_chewing_out);
+    RegisterCreatureAI(npc_azshara_bilgewater_foreman);
 }
