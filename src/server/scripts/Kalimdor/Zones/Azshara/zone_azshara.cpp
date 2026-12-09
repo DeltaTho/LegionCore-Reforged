@@ -5038,6 +5038,39 @@ class spell_azshara_summon_airborne_priest : public SpellScript
     }
 };
 
+// Extinguish 68283 (Fireliminator X-21 49132, quests 14308 and 14310): "Requires Opposable Thumbs" in an animal form (sourced:
+// MoP research, the retail error of this item). Legion's conditions have no ErrorType, so the custom error comes from here;
+// the script runs before the core's own shapeshift check (Spell::CheckCast). The form is checked, not MoP's aura list (783
+// is a dummy master aura in 7.3.5). Whom the spray reaches is decided by entry in conditions 13/1/68283 (sql 2026_12_29_72),
+// not by selectability: the lab fires are not selectable.
+class spell_azshara_fireliminator : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_fireliminator);
+
+    SpellCastResult CheckThumbs()
+    {
+        switch (GetCaster()->GetShapeshiftForm())
+        {
+            case FORM_CAT:
+            case FORM_TRAVEL:
+            case FORM_AQUA:
+            case FORM_BEAR:
+            case FORM_GHOSTWOLF:
+            case FORM_FLIGHT_EPIC:
+            case FORM_FLIGHT:
+                SetCustomCastResultMessage(SPELL_CUSTOM_ERROR_REQUIRE_OPPOSABLE_THUMBS);
+                return SPELL_FAILED_CUSTOM_ERROR;
+            default:
+                return SPELL_CAST_OK;
+        }
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_azshara_fireliminator::CheckThumbs);
+    }
+};
+
 // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
 
 
@@ -10003,6 +10036,7 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_airborne_goblin_priest);
     RegisterCreatureAI(npc_azshara_airborne_priest);
     RegisterSpellScript(spell_azshara_summon_airborne_priest);
+    RegisterSpellScript(spell_azshara_fireliminator);
     // --- S-B5: Nine's Plan (14408), Raptor Raptor Rocket (14422) ---
     RegisterGameObjectAI(go_azshara_secret_lab_archives);
     RegisterGameObjectAI(go_azshara_specimen_cage);
