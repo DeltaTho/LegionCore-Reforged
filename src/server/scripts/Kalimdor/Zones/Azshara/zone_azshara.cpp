@@ -1572,6 +1572,9 @@ class spell_azshara_forcecast_arcane_assistant : public SpellScript
 // internal notes S-B1.md (state walks, what is sourced and what is ours). Ported from MoP 5.4.8's
 // zone_azshara_b1.cpp, adapted to this core.
 
+#include "MotionMaster.h"
+#include "SmartScriptMgr.h"
+#include <vector>
 
 enum AzsharaSeaSisters
 {
@@ -1828,6 +1831,269 @@ struct npc_azshara_scalding_water_lord : public SmartAI
     }
 };
 
+enum AzsharaGurgllRide
+{
+    NPC_SORATA_FIRESPINNER      = 36210,
+    QUEST_WASH_OUT              = 14345,
+
+    SAY_GURGLL_ARRIVAL          = 0,        // 36502, emote
+
+    POINT_GURGLL_STEP           = 1,
+
+    EVENT_GURGLL_BOARD_CHECK    = 1,
+    EVENT_GURGLL_START,
+    EVENT_GURGLL_STUCK,
+    EVENT_GURGLL_SET_DOWN,
+    EVENT_GURGLL_QUEST_CHECK,
+};
+
+// 36531 - Gurgll the Tracking Turtle (14345 Wash Out)
+// Sourced: Ergll puts the player on the turtle at once (Wowhead 2010-11-25); the ride lasts around four minutes
+// (2011-01-07); a button lets the rider leave (wiki, 2012-02-02); on arrival Gurgll "makes a heavy snort as he sniffs and
+// nibbles at Sorata's clothes" (broadcast 36502) and despawns (wiki); a fast turtle on a roundabout way (wiki Wash_Out).
+// DB2 7.3.5: Ergll's 69943 makes the player cast 68911, which summons 36531 for 600 s through SummonProperties 1201
+// (Control 4, vehicle: the summoner is seated at once, Spell::EffectSummonType, only when the template has a VehicleId);
+// vehicle 526 has one seat, 6066 (flags 0x4210800F: can be left, gives no control).
+// Ours: the exact road and the speed. No sniff, TDB or TCPP row has Gurgll's path; it was laid on MoP from the height,
+// liquid and collision maps (into the sea off Ergll's beach, round the Arkkoran point, ashore, up the slope behind the
+// ruins and west over the plateau, ending 4 yd short of Sorata) and is kept in `waypoints` (path 36531) with the speed in
+// creature_template.speed_run (12 yd/s), so both can be changed without a build: about 2,600 yd in 3 min 40 s. Also ours:
+// the 2 s before he sets off, the 3 s at Sorata, that nothing on the road fights the turtle or his rider, and that a rider
+// who abandons the quest is set down.
+// What the player sees: he is on the turtle's back the moment he accepts Wash Out; two seconds later Gurgll walks off the
+// beach into the sea, swims round the point, comes ashore and climbs to Sorata Firespinner in the Ruins of Nordressa.
+// There he turns to her, snorts and nibbles at her clothes (emote), sets the rider down and is gone. Leaving the seat
+// earlier (the leave button, death, logout, a teleport) makes the turtle vanish where he is; the quest never needed him.
+// Legion: the summon is the player's minion (Map::SummonCreature, vehicle category) and takes his faction after this hook;
+// the core also removes it shortly after its owner leaves the seat. The road is driven one leg at a time (MovePoint), never
+// as one spline (a 2,600 yd spline would wrap: offsets are packed in +-256 yd).
+struct npc_azshara_gurgll : public ScriptedAI
+{
+    npc_azshara_gurgll(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        // Level 1 and of the rider's faction: without this the first crab on the beach would start a fight
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetWalk(false);
+
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_GURGLL_BOARD_CHECK, 5s);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        Player* player = passenger->ToPlayer();
+        if (!player)
+            return;
+
+        if (apply)
+        {
+            if (_ended || !_riderGUID.IsEmpty())
+                return;
+
+            _riderGUID = player->GetGUID();
+
+            // Nothing on the road picks a fight with the rider (ours: a creature cannot attack a unit immune to NPCs).
+            // Given back the moment he leaves the seat, whatever the reason, and only if the ride set it.
+            if (!player->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC))
+            {
+                player->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+                _shielded = true;
+            }
+
+            _events.ScheduleEvent(EVENT_GURGLL_START, 2s);
+            _events.ScheduleEvent(EVENT_GURGLL_QUEST_CHECK, 1s);
+            return;
+        }
+
+        if (player->GetGUID() != _riderGUID)
+            return;
+
+        if (_shielded)
+            player->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        _shielded = false;
+
+        // The rider left (or was set down): the turtle goes
+        End();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_ended)
+            return;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_GURGLL_BOARD_CHECK:
+                    // The summoner was never seated (his ride spell failed): no turtle is left standing on the beach
+                    if (_riderGUID.IsEmpty())
+                        End();
+                    break;
+                case EVENT_GURGLL_START:
+                    if (GetRider())
+                        Start();
+                    else
+                        End();
+                    break;
+                case EVENT_GURGLL_STUCK:
+                    if (_arrived)
+                        break;
+                    if (!_retried)
+                    {
+                        _retried = true;
+                        TC_LOG_ERROR("scripts", "npc_azshara_gurgll: no arrival at point %u of the road, retrying in a straight line", uint32(_next + 1));
+                        MoveNext(false);
+                    }
+                    else
+                    {
+                        TC_LOG_ERROR("scripts", "npc_azshara_gurgll: stuck before point %u of the road, the ride ends here", uint32(_next + 1));
+                        SetDown();
+                    }
+                    break;
+                case EVENT_GURGLL_SET_DOWN:
+                    SetDown();
+                    break;
+                case EVENT_GURGLL_QUEST_CHECK:
+                    // Abandoned on the way: the status is COMPLETE from accept (no objectives), NONE once it is dropped
+                    if (Player* player = GetRider())
+                        if (player->GetQuestStatus(QUEST_WASH_OUT) == QUEST_STATUS_NONE)
+                        {
+                            SetDown();
+                            break;
+                        }
+                    _events.ScheduleEvent(EVENT_GURGLL_QUEST_CHECK, 1s);
+                    break;
+                default:
+                    break;
+            }
+            if (_ended)
+                return;
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_GURGLL_STEP || _ended || _arrived || _road.empty())
+            return;
+
+        ++_next;
+        _retried = false;
+        MoveNext(true);
+    }
+
+private:
+    void Start()
+    {
+        WPPath const* path = sSmartWaypointMgr->GetPath(me->GetEntry());
+        if (!path || path->empty())
+        {
+            TC_LOG_ERROR("scripts", "npc_azshara_gurgll: no `waypoints` path %u, the ride ends where it began", me->GetEntry());
+            SetDown();
+            return;
+        }
+
+        _road.clear();
+        for (uint32 id = 1; id <= path->size(); ++id)
+        {
+            auto itr = path->find(id);
+            if (itr == path->end())
+                break;
+            _road.emplace_back(itr->second->x, itr->second->y, itr->second->z);
+        }
+
+        _next = 0;
+        MoveNext(true);
+    }
+
+    void MoveNext(bool findPath)
+    {
+        _events.CancelEvent(EVENT_GURGLL_STUCK);
+
+        if (_next >= _road.size())
+        {
+            Arrive();
+            return;
+        }
+
+        Position const& point = _road[_next];
+
+        // He swims as fast as he runs (Creature::InitEntry gives every creature swim rate 1.0), set before every leg
+        // because Unit::UpdateSpeed puts the rate back
+        if (float swimBase = me->GetSpeed(MOVE_SWIM) / std::max(me->GetSpeedRate(MOVE_SWIM), 0.01f))
+            me->SetSpeed(MOVE_SWIM, me->GetSpeed(MOVE_RUN) / swimBase);
+
+        // A leg between two points in the water is swum in a straight line at the waypoint's depth: path finding would
+        // send him along the sea bed in the shallows (the navmesh lies on the terrain)
+        bool swimLeg = _next > 0 && IsWaterPoint(_road[_next - 1]) && IsWaterPoint(point);
+        me->GetMotionMaster()->MovePoint(POINT_GURGLL_STEP, point, findPath && !swimLeg);
+
+        // A leg that never reports its end is retried once in a straight line, then the ride ends where it stands
+        float speed = std::max(me->GetSpeed(MOVE_RUN), 1.0f);
+        _events.ScheduleEvent(EVENT_GURGLL_STUCK, uint32(me->GetExactDist(&point) / speed * IN_MILLISECONDS) + 10 * IN_MILLISECONDS);
+    }
+
+    // The swimming points lie 1 yd under the surface; the two on the waterline stand on the sea bed. A position below the
+    // ground counts as dry, so the point is tested half a yard higher
+    bool IsWaterPoint(Position const& point) const
+    {
+        return me->GetMap()->IsInWater(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ() + 0.5f);
+    }
+
+    void Arrive()
+    {
+        _arrived = true;
+        if (Creature* sorata = me->FindNearestCreature(NPC_SORATA_FIRESPINNER, 30.0f))
+            me->SetFacingToObject(sorata);
+        Talk(SAY_GURGLL_ARRIVAL);
+        _events.ScheduleEvent(EVENT_GURGLL_SET_DOWN, 3s);
+    }
+
+    Player* GetRider() const
+    {
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _riderGUID))
+            if (player->GetVehicleBase() == me)
+                return player;
+        return nullptr;
+    }
+
+    // Sets the rider down beside the turtle; PassengerBoarded(false) then gives his flag back and ends the ride
+    void SetDown()
+    {
+        if (Player* player = GetRider())
+            player->ExitVehicle();
+        End();
+    }
+
+    void End()
+    {
+        if (_ended)
+            return;
+        _ended = true;
+        _events.Reset();
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _riderGUID;
+    std::vector<Position> _road;
+    size_t _next = 0;
+    bool _shielded = false;
+    bool _retried = false;
+    bool _arrived = false;
+    bool _ended = false;
+};
+
 // --- end S-B1 ---
 
 void AddSC_azshara()
@@ -1865,5 +2131,6 @@ void AddSC_azshara()
     RegisterCreatureAI(npc_azshara_sea_sister);
     RegisterCreatureAI(npc_azshara_vile_splash);
     RegisterCreatureAI(npc_azshara_scalding_water_lord);
+    RegisterCreatureAI(npc_azshara_gurgll);
     // --- end S-B1 ---
 }
