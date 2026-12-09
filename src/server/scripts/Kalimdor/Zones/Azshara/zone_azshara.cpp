@@ -2681,6 +2681,495 @@ public:
     }
 };
 
+// 14300 The Trial of Fire
+
+enum XylemTrialsFire
+{
+    SPELL_PRE_STRIKE                    = 66189,
+    SPELL_FLAME_STRIKE                  = 66190,
+    SPELL_ACTIVATION_TRIGGER            = 66194,
+    SPELL_FIZZLE                        = 66222,
+    NPC_FIRE_PILLAR_BUNNY               = 34773,
+    NPC_FIRE_PILLAR_CONTROLLER          = 34774,
+    NPC_DARWIN                          = 36368,
+    FIRE_PULSE_INTERVAL                 = 4500,
+    FIRE_FIRST_PULSE                    = 4000,
+    FIRE_DARWIN_DELAY                   = 1000,
+    FIRE_GLOWING_MIN                    = 7,
+    FIRE_GLOWING_MAX                    = 9,
+    FIRE_IDLE_RUNES                     = 3
+};
+
+template <class T>
+static void ShuffleFireRunes(std::vector<T>& items)
+{
+    for (uint32 i = items.size(); i > 1; --i)
+        std::swap(items[i - 1], items[urand(0, i - 1)]);
+}
+
+// 34774 - Fire Pillar Controller Bunny
+// Runs the field of fifteen fire runes (Fire Pillar Bunny 34773) while a player is on the platform, with the trial's own
+// spells (the DB2 block 66187-66222; achievement 5448 counts hits of 66212 and starts over on a hit of 66190).
+// A rune that is going to burst glows for four seconds (66189 Pre Strike). Every 4.5 s comes the burst: most of the glowing
+// runes strike (66190 Flame Strike: 87 to 102 fire damage within 5 yd) and each of those sends bolts (66194 Activation
+// Trigger, a missile that reaches the runes within 12 yd) to one or more of the runes beside it, which glow in turn and
+// burst next. Some of the glowing runes fizzle with black smoke instead (66222 Fizzle): no bolt goes to them at that burst,
+// they do not fire in the following one, and a player who stands on one when that burst comes gains Fire Dancing (66212).
+// A smoking rune goes on smoking, and giving Fire Dancing at every burst, until a bolt jumps to it: then it glows and
+// bursts next ("sometimes you can even stand on the same rune as long as no fireball jumps to it"). About two runes
+// smoke at a time, one at least; a smoking rune keeps on for 1.4 bursts on average before a bolt finds it. A player struck
+// in two bursts running loses all his Fire Dancing ("getting hit by multiple bursts in a row will require you to start
+// over", 50221); one hit costs health and the achievement only. Darwin goes to a smoking rune a second after each burst.
+// Sourced: the bursts every few seconds, the bolts that name the next runes, the puffs of smoke on runes that fizzle "rather
+// than burst flame" and will not fire in the following burst, "watch for one of these to happen nearby then run to it, stand on
+// it as the others burst" (broadcast texts 50216-50220, Wowhead 14300 2010-07-08), Darwin (2010-11-28).
+// Ours: the 4.5 s (the four seconds of the glow plus the bolt's flight; the smoke is kept up as long), how many runes glow
+// (seven to nine if the bolts can reach as many) and smoke, "in a row" read as two consecutive bursts, Darwin's one slip in
+// six, and that Fire Dancing comes with the burst: in the data Fizzle gives it at once, to whoever happens to stand on the
+// rune as it starts to smoke, which rewards nobody for reading the field. Nothing throws the player: no source has it.
+// Legion: the runes, the controller and Darwin stand within 30 yd of each other, so the map's object updater never runs
+// them in two threads at once; the controller's sets are only touched from their updates (the runes' spells included)
+struct npc_azshara_fire_pillar_controller : public ScriptedAI
+{
+    npc_azshara_fire_pillar_controller(Creature* creature) : ScriptedAI(creature),
+        _checkTimer(1 * IN_MILLISECONDS), _pulseTimer(0), _darwinTimer(0), _running(false) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void EnterEvadeMode() override { }
+
+    bool IsBoltTarget(ObjectGuid from, ObjectGuid to) const
+    {
+        return _bolts.count(std::make_pair(from, to)) != 0;
+    }
+
+    // A player a Flame Strike hit. Struck at the last burst too: he starts over
+    void PlayerStruck(Player* player)
+    {
+        _struck.insert(player->GetGUID());
+        if (_struckLastBurst.count(player->GetGUID()))
+            player->RemoveAurasDueToSpell(SPELL_FIRE_DANCING);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer <= diff)
+        {
+            _checkTimer = 1 * IN_MILLISECONDS;
+            CheckPlayers();
+        }
+        else
+            _checkTimer -= diff;
+
+        if (!_running)
+            return;
+
+        if (_darwinTimer)
+        {
+            if (_darwinTimer <= diff)
+            {
+                _darwinTimer = 0;
+                MoveDarwin();
+            }
+            else
+                _darwinTimer -= diff;
+        }
+
+        if (_pulseTimer <= diff)
+        {
+            _pulseTimer = FIRE_PULSE_INTERVAL;
+            Burst();
+        }
+        else
+            _pulseTimer -= diff;
+    }
+
+private:
+    void CheckPlayers()
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 60.0f);
+
+        bool present = false;
+        for (Player* player : players)
+        {
+            if (!IsTrialTarget(player) || player->GetAreaId() != AREA_TRIAL_OF_FIRE)
+                continue;
+
+            present = true;
+
+            // The Image explains the trial once a visit, not again after a death or a relog on the platform
+            if (_instructed.insert(player->GetGUID()).second)
+                WhisperTrialInstructions(player, NPC_IMAGE_OF_XYLEM_FIRE, 0, 6, AREA_TRIAL_OF_FIRE);
+        }
+
+        // A player who has left the platform (in the world, somewhere else) hears the lines again on his next visit.
+        // Legion: one who is now on another map is let go too
+        for (std::set<ObjectGuid>::iterator itr = _instructed.begin(); itr != _instructed.end();)
+        {
+            Player* player = ObjectAccessor::FindPlayer(*itr);
+            if (player && player->IsInWorld() && (player->GetMapId() != me->GetMapId() || player->GetAreaId() != AREA_TRIAL_OF_FIRE))
+                itr = _instructed.erase(itr);
+            else
+                ++itr;
+        }
+
+        // A strike puts its rune in combat with the players it burned; the runes never fight, so it is dropped at once and
+        // the players can mount between bursts, as they did
+        for (Creature* rune : GetRunes())
+            if (rune->isInCombat())
+                rune->CombatStop();
+
+        if (!present)
+        {
+            _running = false;
+            _glowing.clear();
+            _smoking.clear();
+            _bolts.clear();
+            _struck.clear();
+            _struckLastBurst.clear();
+            _darwinTimer = 0;
+            return;
+        }
+
+        if (_running)
+            return;
+
+        // A new round: the first runes glow, the first burst follows when the glow ends
+        std::vector<Creature*> runes = GetRunes();
+        if (runes.size() <= FIRE_IDLE_RUNES)
+            return;
+
+        Glow(runes, urand(FIRE_GLOWING_MIN, FIRE_GLOWING_MAX));
+
+        _running = true;
+        _pulseTimer = FIRE_FIRST_PULSE;
+        _darwinTimer = FIRE_DARWIN_DELAY;
+    }
+
+    std::vector<Creature*> GetRunes() const
+    {
+        std::list<Creature*> found;
+        me->GetCreatureListWithEntryInGrid(found, NPC_FIRE_PILLAR_BUNNY, 60.0f);
+
+        std::vector<Creature*> runes;
+        for (Creature* rune : found)
+            if (rune->IsAlive())
+                runes.push_back(rune);
+
+        return runes;
+    }
+
+    // Without a bursting rune to send bolts (the start of a round): runes that do not smoke begin to glow by themselves
+    void Glow(std::vector<Creature*> runes, uint32 count)
+    {
+        ShuffleFireRunes(runes);
+        for (Creature* rune : runes)
+        {
+            if (_glowing.size() >= count || _glowing.size() + _smoking.size() + FIRE_IDLE_RUNES >= runes.size())
+                break;
+
+            if (_smoking.count(rune->GetGUID()))
+                continue;
+
+            rune->CastSpell(rune, SPELL_PRE_STRIKE, true);
+            _glowing.insert(rune->GetGUID());
+        }
+    }
+
+    // The smoke lasts 4 s by itself: kept up until the burst at which the rune gives Fire Dancing
+    void Smoke(Creature* rune)
+    {
+        rune->CastSpell(rune, SPELL_FIZZLE, true);
+        if (Aura* smoke = rune->GetAura(SPELL_FIZZLE))
+        {
+            smoke->SetMaxDuration(FIRE_PULSE_INTERVAL + 500);
+            smoke->SetDuration(FIRE_PULSE_INTERVAL + 500);
+        }
+        _smoking.insert(rune->GetGUID());
+    }
+
+    void Burst()
+    {
+        std::vector<Creature*> runes = GetRunes();
+        if (runes.size() <= FIRE_IDLE_RUNES)
+            return;
+
+        _struckLastBurst.swap(_struck);
+        _struck.clear();
+
+        // The smoking runes kept their word: Fire Dancing for the players standing on them
+        for (Creature* rune : runes)
+            if (_smoking.count(rune->GetGUID()))
+                rune->CastSpell(rune, SPELL_FIRE_DANCING, true);
+
+        std::vector<Creature*> glowing;
+        for (Creature* rune : runes)
+            if (_glowing.count(rune->GetGUID()))
+                glowing.push_back(rune);
+
+        // Glowing runes fizzle until three or four smoke in all (the bolts then end the smoke of one or two); one always strikes
+        ShuffleFireRunes(glowing);
+        uint32 smokeWanted = urand(3, 4);
+        uint32 fizzles = _smoking.size() < smokeWanted ? smokeWanted - _smoking.size() : 0;
+        if (fizzles + 1 > glowing.size())
+            fizzles = glowing.empty() ? 0 : glowing.size() - 1;
+
+        std::set<ObjectGuid> smokingBefore;
+        smokingBefore.swap(_smoking);
+        _glowing.clear();
+        _bolts.clear();
+
+        std::vector<Creature*> bursting;
+        for (Creature* rune : glowing)
+        {
+            rune->RemoveAurasDueToSpell(SPELL_PRE_STRIKE);
+            if (_smoking.size() < fizzles)
+                Smoke(rune);
+            else
+            {
+                rune->CastSpell(rune, SPELL_FLAME_STRIKE, true);
+                bursting.push_back(rune);
+            }
+        }
+
+        // The bolts. The runes stand on a 10.5 yd grid and a bolt reaches 12 yd: the runes beside this one, not the diagonal
+        // ones. A rune that fizzled just now takes none; one that was smoking before does, and that ends its smoke
+        std::vector<std::pair<Creature*, Creature*>> reach;
+        for (Creature* rune : bursting)
+            for (Creature* other : runes)
+                if (other != rune && !_smoking.count(other->GetGUID()) && other->GetExactDist2d(rune) <= 12.0f)
+                    reach.push_back(std::make_pair(rune, other));
+
+        ShuffleFireRunes(reach);
+
+        uint32 free = runes.size() > _smoking.size() + FIRE_IDLE_RUNES ? runes.size() - _smoking.size() - FIRE_IDLE_RUNES : 0;
+        uint32 wanted = std::min<uint32>(urand(FIRE_GLOWING_MIN, FIRE_GLOWING_MAX), free);
+
+        // "A bolt of fire will travel to one or more nearby runes": one from every bursting rune, then more until enough glow
+        std::set<ObjectGuid> senders;
+        for (uint32 pass = 0; pass < 2; ++pass)
+        {
+            for (std::pair<Creature*, Creature*> const& bolt : reach)
+            {
+                ObjectGuid from = bolt.first->GetGUID();
+                ObjectGuid to = bolt.second->GetGUID();
+                if (pass == 0 ? senders.count(from) != 0 : (_glowing.size() >= wanted || _glowing.count(to) != 0))
+                    continue;
+
+                senders.insert(from);
+                _glowing.insert(to);
+                _bolts.insert(std::make_pair(from, to));
+            }
+        }
+
+        // The struck runes begin to glow when the bolt arrives (spell_azshara_activation_trigger)
+        for (Creature* rune : bursting)
+            if (senders.count(rune->GetGUID()))
+                rune->CastSpell(rune, SPELL_ACTIVATION_TRIGGER, true);
+
+        // Never a round without a burst
+        if (_glowing.empty())
+            Glow(runes, urand(FIRE_GLOWING_MIN, FIRE_GLOWING_MAX));
+
+        // The runes that smoked before and took no bolt go on smoking
+        for (Creature* rune : runes)
+            if (smokingBefore.count(rune->GetGUID()) && !_glowing.count(rune->GetGUID()))
+                Smoke(rune);
+
+        // Never a burst without a stack to be had: a quiet rune fizzles by itself
+        if (_smoking.empty())
+        {
+            ShuffleFireRunes(runes);
+            for (Creature* rune : runes)
+            {
+                if (_glowing.count(rune->GetGUID()))
+                    continue;
+
+                Smoke(rune);
+                break;
+            }
+        }
+
+        _darwinTimer = FIRE_DARWIN_DELAY;
+    }
+
+    // "She always jumps and moves to the safe spot"; "Darwin the apprentice isn't failproof"
+    void MoveDarwin()
+    {
+        Creature* darwin = me->FindNearestCreature(NPC_DARWIN, 80.0f);
+        if (!darwin)
+            return;
+
+        std::vector<Creature*> runes = GetRunes();
+        if (runes.empty())
+            return;
+
+        // The nearest smoking rune; before the first burst, the nearest that does not glow
+        Creature* goal = nullptr;
+        if (roll_chance_i(17))
+            goal = runes[urand(0, runes.size() - 1)];
+        else
+        {
+            for (Creature* rune : runes)
+            {
+                bool safe = _smoking.empty() ? !_glowing.count(rune->GetGUID()) : _smoking.count(rune->GetGUID()) != 0;
+                if (safe && (!goal || darwin->GetExactDist2dSq(rune) < darwin->GetExactDist2dSq(goal)))
+                    goal = rune;
+            }
+        }
+
+        if (!goal || darwin->GetExactDist2d(goal) < 1.5f)
+            return;
+
+        if (darwin->GetExactDist2d(goal) > 8.0f)
+            darwin->GetMotionMaster()->MoveJump(Position(goal->GetPositionX(), goal->GetPositionY(), goal->GetPositionZ()), 14.0f, 9.0f);
+        else
+        {
+            darwin->SetWalk(false);
+            darwin->GetMotionMaster()->MovePoint(1, goal->GetPositionX(), goal->GetPositionY(), goal->GetPositionZ());
+        }
+    }
+
+    uint32 _checkTimer;
+    uint32 _pulseTimer;
+    uint32 _darwinTimer;
+    bool _running;
+    std::set<ObjectGuid> _instructed;
+    std::set<ObjectGuid> _glowing;
+    std::set<ObjectGuid> _smoking;
+    std::set<ObjectGuid> _struck;
+    std::set<ObjectGuid> _struckLastBurst;
+    std::set<std::pair<ObjectGuid, ObjectGuid>> _bolts;
+};
+
+// 66194 - Activation Trigger
+// The bolt of a bursting rune: a missile (speed 20) to every "entry" within 12 yd of it, by the conditions table every fire
+// rune. Only the runes the controller picked for this rune are kept; each begins to glow (66189 Pre Strike, 4 s) when its bolt
+// arrives, about half a second later: "watch these bolts of fire closely to see which runes are not hit"
+class spell_azshara_activation_trigger : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_activation_trigger);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        npc_azshara_fire_pillar_controller* controller = nullptr;
+        if (Creature* creature = caster->FindNearestCreature(NPC_FIRE_PILLAR_CONTROLLER, 80.0f))
+            controller = CAST_AI(npc_azshara_fire_pillar_controller, creature->AI());
+
+        targets.remove_if([caster, controller](WorldObject* target)
+        {
+            return !controller || !controller->IsBoltTarget(caster->GetGUID(), target->GetGUID());
+        });
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        if (Creature* rune = GetHitCreature())
+        {
+            if (rune->GetEntry() == NPC_FIRE_PILLAR_BUNNY)
+            {
+                rune->RemoveAurasDueToSpell(SPELL_FIZZLE);
+                rune->CastSpell(rune, SPELL_PRE_STRIKE, true);
+            }
+        }
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_activation_trigger::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_activation_trigger::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 66222 - Fizzle
+// Effect 0 is the smoke (a 4 s aura on the rune). Effect 1 triggers Fire Dancing at the rune at once: held back, the
+// controller has the rune cast it when the burst it sits out comes. The effect aims at a point (the caster's), so the core
+// handles it at launch; the hook on the launch at a target is there in case a core change moves it
+class spell_azshara_fizzle : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_fizzle);
+
+    void HandleTrigger(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch += SpellEffectFn(spell_azshara_fizzle::HandleTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_azshara_fizzle::HandleTrigger, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+    }
+};
+
+// The living players within 5 yd of a rune, game masters left out
+static void SelectFireRunePlayers(Unit* rune, std::list<WorldObject*>& targets)
+{
+    targets.clear();
+
+    std::list<Player*> players;
+    rune->GetPlayerListInGrid(players, 5.0f);
+    for (Player* player : players)
+        if (IsTrialTarget(player))
+            targets.push_back(player);
+}
+
+// 66212 - Fire Dancing (effect 0, the counter), 71233 - Flame Strike (effect 0, the flames' 3 s mark; triggered by 66190)
+// Both take every unit within 5 yd of the rune (an area of "entries", which looks at no faction): Darwin, the controller and
+// pets too. The living players in reach are taken by hand
+class spell_azshara_fire_rune_players : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_fire_rune_players);
+
+    void SelectPlayers(std::list<WorldObject*>& targets)
+    {
+        SelectFireRunePlayers(GetCaster(), targets);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_fire_rune_players::SelectPlayers, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+    }
+};
+
+// 66190 - Flame Strike
+// The burst of a rune: 87 to 102 fire damage (effect 0) and a 3 s mark (effect 1) for whoever is within 5 yd, both areas of
+// "entries" like the above. Achievement 5448 starts over on a hit of this spell; the controller is told who was burned, and
+// takes Fire Dancing from a player burned at two bursts running
+class spell_azshara_flame_strike : public SpellScript
+{
+    PrepareSpellScript(spell_azshara_flame_strike);
+
+    void HandleDamage(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetHitPlayer();
+        if (!player)
+            return;
+
+        if (Creature* creature = GetCaster()->FindNearestCreature(NPC_FIRE_PILLAR_CONTROLLER, 80.0f))
+            if (npc_azshara_fire_pillar_controller* controller = CAST_AI(npc_azshara_fire_pillar_controller, creature->AI()))
+                controller->PlayerStruck(player);
+    }
+
+    void SelectPlayers(std::list<WorldObject*>& targets)
+    {
+        SelectFireRunePlayers(GetCaster(), targets);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_flame_strike::SelectPlayers, EFFECT_0, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_azshara_flame_strike::SelectPlayers, EFFECT_1, TARGET_UNIT_DEST_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_azshara_flame_strike::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+    }
+};
+
 static void AddScriptsB2a()
 {
     RegisterSpellScript(spell_azshara_see_trial_portal);
@@ -2694,6 +3183,11 @@ static void AddScriptsB2a()
     RegisterCreatureAI(npc_azshara_arcane_credit_bunny);
     RegisterSpellScript(spell_azshara_arcane_puzzle_credit_forcecast);
     new player_azshara_watch_your_step();
+    RegisterCreatureAI(npc_azshara_fire_pillar_controller);
+    RegisterSpellScript(spell_azshara_activation_trigger);
+    RegisterSpellScript(spell_azshara_fizzle);
+    RegisterSpellScript(spell_azshara_fire_rune_players);
+    RegisterSpellScript(spell_azshara_flame_strike);
 }
 } // namespace XylemTrials
 // --- end S-B2a ---
